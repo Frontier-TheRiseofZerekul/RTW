@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+config.json
+status.json
+status.tmp
+latest.jpg
+stuck.jpg
+check.jpg
+check.json
+*.log
