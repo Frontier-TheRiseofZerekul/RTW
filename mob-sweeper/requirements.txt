@@ -1,4 +1,4 @@
 rapidocr>=3.0
 onnxruntime
-opencv-python
+opencv-python-headless
 numpy
