@@ -1,15 +1,4 @@
 {
-  "paused": false,
-  "commanders": [],
-  "skip_commanders": [],
-  "max_level": 99,
-  "min_level": 1,
-  "commander_max_level": {},
-  "stop_at_commander_level": 50,
-  "min_army_power": 2000,
-  "min_power_percent": 60,
-  "lower_level_after_defeat": true,
-  "max_march_minutes": 20,
   "search_from_stationed_armies": true,
   "search_rings": 2,
   "spots_to_compare": 3,
@@ -19,5 +8,5 @@
   "adb_path": "",
   "adb_serial": "",
   "display_id": null,
-  "package": "com.familia.lotr"
+  "package": ""
 }

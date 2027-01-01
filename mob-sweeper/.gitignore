@@ -3,10 +3,13 @@
 .venv/
 __pycache__/
 config.json
+plan.json
+commands.json
+results.json
+state.json
+report.json
 status.json
-status.tmp
-latest.jpg
-stuck.jpg
-check.jpg
+*.tmp
+*.jpg
 check.json
 *.log

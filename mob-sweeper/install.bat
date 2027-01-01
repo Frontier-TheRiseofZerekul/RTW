@@ -32,7 +32,7 @@ if errorlevel 1 (echo Install failed. & pause & exit /b 1)
 if not exist config.json copy config.example.json config.json >nul
 rmdir /s /q .tmp >nul 2>nul
 echo.
-echo Installed. Open the game on the world map, then run check.bat.
+echo Installed. Open your emulator and the game on the world map, then run check.bat.
 pause
 exit /b 0
 

@@ -1,147 +1,63 @@
-"""Generic mob sweeper for LOTR: Rise to War style clients running in MuMu Player.
+"""Carries out a sweeping plan in LOTR: Rise to War style clients on an Android emulator.
 
-Reads the screen with text recognition and taps through ADB, so it does not use
-your mouse. Works from what is on screen: any faction, level or commanders.
+It makes no choices of its own about commanders, troops or mob levels. Those come from plan.json,
+written by Claude (or by hand). With no plan it waits. It reads the screen with text recognition
+and taps through ADB, so your mouse stays free.
 
   python sweeper.py           run
   python sweeper.py --check   test the connection and screen reading, tap nothing
 
-Settings: config.json (re-read while running). Progress: status.json, latest.jpg.
+plan.json      what to do; re-read while running
+config.json    how to connect and search
+report.json    what happened, and what the armies look like now
+commands.json  optional one-off taps and screenshots (answers go to results.json)
 """
-import json, logging, os, re, subprocess, sys, time, traceback
+import json, logging, os, re, sys, time, traceback, unicodedata
 import cv2, numpy as np
+from emulator import Device
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
-DEFAULTS = {
-    "paused": False,
-    "commanders": [],            # [] = every commander listed; or names, e.g. ["Kirun", "Witch-king"]
-    "skip_commanders": [],       # never send these
-    "max_level": 99,             # highest mob level to attack
-    "min_level": 1,              # lowest level to drop to rather than sit idle
-    "commander_max_level": {},   # {"Sunind": 30}: cap per commander
-    "stop_at_commander_level": 50,
-    "min_army_power": 2000,      # ignore nearly empty armies
-    "min_power_percent": 60,     # rest a commander whose army falls below this % of its best
-    "lower_level_after_defeat": True,
-    "max_march_minutes": 20,     # march time as shown in game; longer only if nothing else is left
+CONFIG = {
     "search_from_stationed_armies": True,
     "search_rings": 2,           # how far to look around the city: 0 to 3
     "spots_to_compare": 3,       # spots to check for a better level before settling
     "empty_spot_retry_minutes": 8,
     "report_check_minutes": 10,
     "lag_seconds": 0,            # raise if taps land before the game has loaded
-    "adb_path": "", "adb_serial": "", "display_id": None,
-    "package": "com.familia.lotr",
+    "adb_path": "", "adb_serial": "", "display_id": None, "package": "",
 }
+# One entry of plan["sweep"]
+RULE = {"min_level": 1, "max_level": 99, "min_stamina": 10, "min_power": 0, "max_march_minutes": 60, "avoid": []}
+
+
+def read_json(name):
+    """(data, ok). Missing file gives (None, True); a broken one (None, False)."""
+    for _ in range(3):
+        try:
+            with open(P(name), encoding="utf-8-sig") as f:
+                return json.load(f), True
+        except FileNotFoundError:
+            return None, True
+        except ValueError:
+            time.sleep(0.3)      # possibly mid-write
+    return None, False
+
+
+def write_json(name, data):
+    with open(P(name + ".tmp"), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+    os.replace(P(name + ".tmp"), P(name))
 
 
 def load_config():
-    cfg = dict(DEFAULTS)
-    for _ in range(3):
-        try:
-            with open(P("config.json"), encoding="utf-8-sig") as f:
-                cfg.update(json.load(f))
-            return cfg
-        except FileNotFoundError:
-            return cfg
-        except ValueError:
-            time.sleep(0.3)      # possibly mid-write
-    return None                  # broken file: caller keeps the old settings
+    data, ok = read_json("config.json")
+    return {**CONFIG, **(data or {})} if ok else None
 
 
-# ---------------------------------------------------------------- device
-class AdbDevice:
-    PORTS = (16384, 16416, 16448, 7555, 5555, 5557)
-
-    def __init__(self, cfg):
-        self.pkg, self.adb = cfg["package"], self._find_adb(cfg["adb_path"])
-        self.serial = cfg["adb_serial"] or self._connect()
-        self.display = cfg["display_id"] if cfg["display_id"] is not None else self._find_display()
-        self.capture_id = None
-        self.w = self.h = 0
-        self.shot()
-
-    @staticmethod
-    def _find_adb(given):
-        import shutil
-        cands = [given, shutil.which("adb")]
-        for drive in "CDEFG":
-            for base in (r"Program Files\Netease", r"Program Files (x86)\Netease", "Netease"):
-                for mm in ("MuMuPlayer", "MuMu Player 12", "MuMuPlayerGlobal-12.0", "MuMuPlayer-12.0"):
-                    for sub in ("nx_main", "shell", r"nx_device\15.0\shell", r"nx_device\12.0\shell"):
-                        cands.append(rf"{drive}:\{base}\{mm}\{sub}\adb.exe")
-        for c in cands:
-            if c and os.path.exists(c):
-                return c
-        raise SystemExit('adb.exe not found. Put its full path in config.json as "adb_path".')
-
-    def run(self, *a, timeout=20):
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        return subprocess.run([self.adb, *a], capture_output=True, timeout=timeout, creationflags=flags)
-
-    def sh(self, cmd, timeout=20):
-        return self.run("-s", self.serial, "exec-out", cmd, timeout=timeout).stdout
-
-    def _connect(self):
-        found = []
-        for port in self.PORTS:
-            try:
-                self.run("connect", f"127.0.0.1:{port}", timeout=6)
-            except subprocess.TimeoutExpired:
-                pass
-        for line in self.run("devices").stdout.decode(errors="ignore").splitlines()[1:]:
-            if line.strip().endswith("device"):
-                found.append(line.split()[0])
-        for s in found:
-            self.serial = s
-            if self.pkg.encode() in self.sh(f"pm list packages {self.pkg}"):
-                return s
-        raise SystemExit(f"Devices found: {found or 'none'}, but none has {self.pkg}. Is MuMu open, "
-                         "and is ADB turned on in its settings?")
-
-    def _find_display(self):
-        """MuMu can run each app on its own display; find the one showing the game."""
-        txt, cur = self.sh("dumpsys window displays").decode(errors="ignore"), 0
-        for line in txt.splitlines():
-            m = re.search(r"mDisplayId=(\d+)", line)
-            if m:
-                cur = int(m.group(1))
-            if self.pkg in line and ("mCurrentFocus" in line or "mFocusedApp" in line):
-                return cur
-        return 0
-
-    def _grab(self, cid):
-        raw = self.sh("screencap -p" + (f" -d {cid}" if cid is not None else ""))
-        i = raw.find(b"\x89PNG")
-        return cv2.imdecode(np.frombuffer(raw[i:], np.uint8), 1) if i >= 0 else None
-
-    def shot(self):
-        if self.capture_id is None:
-            opts = [None]
-            if self.display:
-                ids = re.findall(r"Display (\d+)", self.sh("dumpsys SurfaceFlinger --display-id").decode(errors="ignore"))
-                opts = [str(self.display)] + ids + [None]
-            for o in opts:
-                im = self._grab(o)
-                if im is not None and im.std() > 5:
-                    self.capture_id = (o,)
-                    break
-            else:
-                raise RuntimeError("could not take a screenshot of the game over ADB")
-        im = self._grab(self.capture_id[0])
-        if im is None:
-            raise RuntimeError("screenshot failed")
-        self.h, self.w = im.shape[:2]
-        return im
-
-    def tap(self, fx, fy):
-        d = f"-d {self.display} " if self.display else ""
-        self.sh(f"input {d}tap {int(fx * self.w)} {int(fy * self.h)}")
-
-    def swipe(self, a, b, ms=450):
-        d = f"-d {self.display} " if self.display else ""
-        self.sh(f"input {d}swipe {int(a[0]*self.w)} {int(a[1]*self.h)} {int(b[0]*self.w)} {int(b[1]*self.h)} {ms}")
+def plain(t):
+    """Lower case without accents, so Mümakil equals Mumakil."""
+    return "".join(c for c in unicodedata.normalize("NFD", t) if not unicodedata.combining(c)).lower().strip()
 
 
 # ---------------------------------------------------------------- screen reading
@@ -164,6 +80,17 @@ class Reader:
 
     def read(self, im, x0=18, y0=23, x1=1438, y1=819):
         """Text in a region as (text, x, y), in the 1456x819 measuring frame."""
+        box = (x0, y0, x1, y1)
+        # text in very thin strips can be missed, so read a larger area and keep what is inside the box
+        px, py = max(0, 320 - (x1 - x0)) / 2, max(0, 170 - (y1 - y0)) / 2
+        if px or py:
+            wide = self._read(im, max(18, x0 - px), max(23, y0 - py), min(1438, x1 + px), min(819, y1 + py))
+            wide = [o for o in wide if box[0] <= o[1] <= box[2] and box[1] <= o[2] <= box[3]]
+            if wide:
+                return wide
+        return self._read(im, *box)
+
+    def _read(self, im, x0, y0, x1, y1):
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
         c = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
@@ -176,7 +103,7 @@ class Reader:
         if not r.txts:
             return []
         return [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
-                for q, t in zip(r.boxes, r.txts)]
+               for q, t in zip(r.boxes, r.txts)]
 
     @staticmethod
     def num(t):
@@ -214,14 +141,49 @@ class Reader:
         return lv, start, i, n
 
     def card(self, im):
-        """Mob card: (level, coordinates), or None if it is not a mob."""
+        """Mob card: (level, coordinates, name), or None if it is not a mob."""
         txt = self.read(im, 480, 140, 890, 705)
         joined = " ".join(t for t, _, _ in txt)
         m = re.search(r"Lv\.?\s*(\d+)", joined)
         c = re.search(r"\((\d{1,4})\D{1,3}(\d{1,4})\)", joined)
         if "isappear" not in joined or not m or not c:
             return None
-        return int(m.group(1)), (int(c.group(1)), int(c.group(2)))
+        name = " ".join(t for t, _, y in txt if 185 < y < 222)
+        return int(m.group(1)), (int(c.group(1)), int(c.group(2))), name
+
+    def find_text(self, im, pattern, box=(18, 23, 1438, 819)):
+        """Position of the first text matching the pattern, or None."""
+        for t, x, y in self.read(im, *box):
+            if re.search(pattern, t.strip()):
+                return x, y
+        return None
+
+    def outfit(self, im):
+        """Outfit screen: (slots, command used, command limit). A slot is (row, count, most allowed)."""
+        txt, slots, used, cap = self.read(im, 340, 60, 1300, 360), [], None, None
+        for t, x, y in txt:
+            m = re.search(r"([\d,\.]+)\s*/\s*([\d,\.]+)", t)
+            if not m:
+                continue
+            a, b = self.num(m.group(1)), self.num(m.group(2))
+            while a and b and a > b and a >= 10:  # the unit icon can be read as a leading digit
+                a = int(str(a)[1:])
+            if x > 1000:
+                used, cap = a, b
+            else:
+                row = min(range(3), key=lambda r: abs(y - (114, 214, 315)[r]))
+                slots.append((row, a, b))
+        return sorted(slots), used, cap
+
+    def reserves(self, im):
+        """Units along the bottom of the Outfit screen: {name: number in reserve}."""
+        txt, out = self.read(im, 90, 735, 1290, 800), {}
+        for t, x, y in txt:
+            if y < 770 and len(re.findall(r"[^\W\d_]", t)) > 3 and 130 < x < 1150:
+                n = [self.num(re.sub(r"^\D+", "", u)) for u, ux, uy in txt if uy > 772 and abs(ux - x) < 60]
+                if n and n[0] is not None:
+                    out[t.strip()] = n[0]
+        return out
 
     def armies(self, im):
         """Rows of Choose Army: name, level, stamina, power and y position."""
@@ -283,16 +245,23 @@ class Reader:
 
 
 # ---------------------------------------------------------------- bot
+FRAME = (1280, 720)              # coordinate frame for commands.json
+SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders: y, left end, right end
+OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
+NEVER = r"exit the game|purchase|buy now|payment|password|log ?in"
+
+
 class Sweeper:
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep):
         self.d, self.r, self.cfg, self.now, self._sleep = dev, reader, cfg, clock, sleep
-        self.used, self.empty, self.home = {}, {}, None
-        self.cmd, self.caps, self.sent, self.log_lines = {}, {}, [], []
-        self.lost = {"defeats": 0, "draws": 0}
+        self.used, self.empty, self.plan, self.low = {}, {}, {}, 1
+        self.cmd, self.sent, self.log_lines, self.results = {}, [], [], []
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
         self.last_report, self.stuck, self.state = clock(), 0, "starting"
-        self.anchor, self.top_seen = None, 0
-        self.version = os.path.getmtime(os.path.abspath(__file__))
+        self.anchor, self.top_seen, self.last_im, self.bad = None, 0, None, set()
+        self.version = self.file_times()
+        st, _ = read_json("state.json")
+        self.st = {"outfit": {}, "armies": {}, "reserves": {}, "last_command": None, **(st or {})}
 
     # -- helpers
     def log(self, msg):
@@ -313,31 +282,72 @@ class Sweeper:
         self.wait(s)
 
     def shot(self):
-        im = self.d.shot()
-        self.last_im = im
-        return im
+        self.last_im = self.d.shot()
+        return self.last_im
 
-    def status(self, state=None):
+    def save_state(self):
+        try:
+            write_json("state.json", self.st)
+        except OSError:
+            pass
+
+    def report(self, state=None):
+        """Facts only: what was done and what the armies look like. Decisions are made elsewhere."""
         self.state = state or self.state
         t = self.now()
         idle = self.idle_total + (t - self.idle_since if self.idle_since else 0)
-        hour = [s for s in self.sent if t - s[0] < 3600]
         lv = {}
         for s in self.sent:
             lv[str(s[2])] = lv.get(str(s[2]), 0) + 1
         data = {"updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
-                "minutes_running": round((t - self.started) / 60, 1), "sweeps_total": len(self.sent),
-                "sweeps_last_hour": len(hour), "sweeps_by_mob_level": lv,
-                "minutes_ready_army_had_no_target": round(idle / 60, 1), **self.lost,
-                "level_caps_after_defeat": self.caps, "commanders": self.cmd, "log": self.log_lines[-40:]}
+                "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
+                "sweeps_total": len(self.sent), "sweeps_last_hour": len([s for s in self.sent if t - s[0] < 3600]),
+                "sweeps_by_mob_level": lv, "minutes_ready_army_had_no_target": round(idle / 60, 1),
+                "lost_or_drawn": self.results[-20:], "sweeping": self.cmd,
+                "outfit_results": self.st["outfit"].get(str(self.plan.get("plan_id")), {}),
+                "armies_last_scan": self.st["armies"], "reserves_last_scan": self.st["reserves"],
+                "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
+                "log": self.log_lines[-40:]}
         try:
-            with open(P("status.tmp"), "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=1, ensure_ascii=False)
-            os.replace(P("status.tmp"), P("status.json"))
-            if getattr(self, "last_im", None) is not None:
+            write_json("report.json", data)
+            if self.last_im is not None:
                 cv2.imwrite(P("latest.jpg"), self.last_im, [cv2.IMWRITE_JPEG_QUALITY, 70])
         except OSError:
             pass
+
+    @staticmethod
+    def file_times():
+        here = os.path.dirname(os.path.abspath(__file__))
+        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py")]
+
+    def updated(self):
+        return self.file_times() != self.version
+
+    def reload(self):
+        for name, attr in (("config.json", "cfg"), ("plan.json", "plan")):
+            data, ok = read_json(name)
+            if ok:
+                self.bad.discard(name)
+                setattr(self, attr, {**CONFIG, **(data or {})} if attr == "cfg" else (data or {}))
+            elif name not in self.bad:
+                self.bad.add(name)
+                self.log(f"{name} has a mistake in it; keeping the previous version")
+
+    def stop_now(self):
+        """True when whatever is going on should give way: pause, new plan, one-off commands or an update."""
+        before = self.plan.get("plan_id")
+        self.reload()
+        return bool(self.plan.get("paused") or self.plan.get("plan_id") != before or self.updated()
+                    or self.pending_commands())
+
+    def nap(self, s):
+        """Sleep in short steps. Returns True if something needs attention."""
+        while s > 0:
+            self._sleep(min(3, s))
+            s -= 3
+            if self.stop_now():
+                return True
+        return False
 
     def to_map(self):
         for n in range(8):
@@ -359,7 +369,7 @@ class Sweeper:
                         self.log("Connection message: reconnecting")
                         self.tap(pt(*b[0]), 10)
                         continue
-                if re.search(r"exit the game|purchase|buy|payment|password|log ?in", allt):
+                if re.search(NEVER, allt):
                     break                # never tap around on these
                 if n < 4:
                     self.tap(BACK, 3)    # back arrow is top left on every full screen
@@ -368,9 +378,56 @@ class Sweeper:
         self.stuck += 1
         cv2.imwrite(P("stuck.jpg"), self.last_im)
         self.log("Unknown screen, saved as stuck.jpg. Waiting before trying again.")
-        self.status("stuck")
+        self.report("stuck: unknown screen, see stuck.jpg")
         self.wait(min(120, 20 * self.stuck))
         return None
+
+    # -- one-off commands
+    def pending_commands(self):
+        data, ok = read_json("commands.json")
+        return data if ok and data and data.get("id") != self.st["last_command"] else None
+
+    def run_commands(self, data):
+        """{"id": "a1", "stay": true, "actions": [{"tap": [x, y]}, {"swipe": [x1, y1, x2, y2]},
+        {"wait": 2}, {"shot": "name"}, {"read": true}]} with positions on a 1280x720 picture.
+        With "stay", sweeping waits up to 5 minutes for the next commands."""
+        stay = True
+        while stay:
+            out = {"id": data.get("id"), "shots": [], "text": [], "error": None}
+            self.st["last_command"] = data.get("id")
+            self.save_state()
+            try:
+                for a in data.get("actions", [])[:60]:
+                    f = lambda x, y: (min(max(float(x), 0), FRAME[0] - 1) / FRAME[0], min(max(float(y), 0), FRAME[1] - 1) / FRAME[1])
+                    if "tap" in a:
+                        self.tap(f(*a["tap"]), 0.8)
+                    elif "swipe" in a:
+                        x1, y1, x2, y2 = a["swipe"]
+                        self.d.swipe(f(x1, y1), f(x2, y2), int(a.get("ms", 450)))
+                        self.wait(0.8)
+                    elif "wait" in a:
+                        self._sleep(min(30, float(a["wait"])))
+                    elif "shot" in a:
+                        name = "shot_" + re.sub(r"\W", "", str(a["shot"]))[:30] + ".jpg"
+                        cv2.imwrite(P(name), cv2.resize(self.shot(), FRAME, interpolation=cv2.INTER_AREA),
+                                    [cv2.IMWRITE_JPEG_QUALITY, 75])
+                        out["shots"].append(name)
+                    elif "read" in a:
+                        out["text"].append([[t, round(fx(x) * FRAME[0]), round(fy(y) * FRAME[1])]
+                                            for t, x, y in self.r.read(self.shot())])
+            except Exception as e:
+                out["error"] = repr(e)
+            write_json("results.json", out)
+            self.log(f"Commands {out['id']} done" + (f" with an error: {out['error']}" if out["error"] else ""))
+            stay, end = bool(data.get("stay")), self.now() + 300
+            while stay and self.now() < end:
+                self._sleep(1)
+                nxt = self.pending_commands()
+                if nxt:
+                    data = nxt
+                    break
+            else:
+                stay = False
 
     # -- finding mobs
     def anchors(self):
@@ -432,7 +489,7 @@ class Sweeper:
                 if new is None:
                     return None
                 lv = new
-            if lv is None or lv < self.cfg["min_level"]:
+            if lv is None or lv < self.low:
                 return None
             self.tap(GO, 2)
             n = None
@@ -456,7 +513,7 @@ class Sweeper:
         where it finds one; otherwise settles for the best of a few spots rather than search on
         while an army waits."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
-        top, tried, skipped = min(allowed_max, self.cfg["max_level"]), set(), {}
+        top, tried, skipped = allowed_max, set(), {}
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
         spots.sort(key=lambda a: a != self.anchor)
         best, looked = None, 0
@@ -505,75 +562,73 @@ class Sweeper:
                 if skipped[a] > 10:
                     queue.pop(0)
 
-    # -- choosing and sending
-    def note(self, row):
-        c = self.cmd.setdefault(row["name"], {"best_power": 0, "sweeps": 0})
-        c.update(stamina=row["stamina"], power=row["power"], seen=time.strftime("%H:%M:%S"))
-        if row["level"]:
-            c["level"] = row["level"]
-        c["best_power"] = max(c["best_power"], row["power"] or 0)
-        c["resting"] = ""
+    # -- sending
+    def rules(self):
+        return [{**RULE, **r} for r in self.plan.get("sweep", []) if r.get("commander")]
 
-    def usable(self, row, mob_level, cost=10):
-        n, cfg = row["name"], self.cfg
-        same = lambda a: a.lower() == n.lower()
-        if cfg["commanders"] and not any(map(same, cfg["commanders"])):
-            return False
-        if any(map(same, cfg["skip_commanders"])):
-            return False
+    def check_row(self, row, mob=None):
+        """(rule, '') if the plan lets this army sweep this mob now, otherwise (rule or None, why not)."""
+        rule = next((r for r in self.rules() if plain(r["commander"]) == plain(row["name"])), None)
+        if rule is None:
+            return None, "not in the plan"
+        c = self.cmd.setdefault(rule["commander"], {"sweeps": 0, "power_at_start": row["power"]})
+        c.update({k: row[k] for k in ("level", "stamina", "power") if row[k] is not None}, seen=time.strftime("%H:%M:%S"))
+        why = ""
         if row["stamina"] is None or row["power"] is None:
-            return False
-        self.note(row)
-        c, why = self.cmd[n], ""
-        cap = min([v for k, v in cfg["commander_max_level"].items() if same(k)] + [self.caps.get(n, 99)])
-        if row["stamina"] < cost:
+            why = "could not read stamina or power"
+        elif row["stamina"] < rule["min_stamina"]:
             why = "low stamina"
-        elif (row["level"] or 0) >= cfg["stop_at_commander_level"]:
-            why = "reached the level limit"
-        elif row["power"] < cfg["min_army_power"]:
-            why = "army too small"
-        elif row["power"] < c["best_power"] * cfg["min_power_percent"] / 100:
-            why = "needs more troops"
-        elif mob_level > cap:
-            why = f"capped at level {cap} mobs"
-        c["resting"] = why
-        return not why
+        elif row["power"] < rule["min_power"]:
+            why = "army below the plan's minimum power"
+        c["waiting_for"] = why
+        if not why and mob:
+            if not rule["min_level"] <= mob[0] <= rule["max_level"]:
+                why = "mob level"
+            elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
+                why = "mob type"
+        return rule, why
 
     def try_send(self, mob):
-        """Mob card is open. Returns 'sent', 'range' (out of reach), 'busy' (nobody free) or 'error'."""
-        level, where = mob
+        """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
+        whoever is free), far or error."""
+        level, where = mob[:2]
         self.tap(SWEEP, 3)
         im = self.shot()
         if self.r.screen(im) != "armies":
             self.to_map()
             return "error"
-        best, blocked, any_usable = None, 0, 0
-        for page in range(2):
+        best, blocked, unsuited, far = None, 0, 0, 0
+        for page in range(4):
             rows = [r for r in self.r.armies(im) if r["y"] < 640]
             for row in rows:
-                if not self.usable(row, level):
+                rule, why = self.check_row(row, mob)
+                if rule is None:
                     continue
-                any_usable += 1
+                if why:
+                    unsuited += why in ("mob level", "mob type")
+                    continue
                 self.tap(pt(243, row["y"] + 75), 1.5)
                 ok, secs, cost = self.r.order(self.shot())
                 if not ok:
                     blocked += 1
                 elif cost and row["stamina"] < cost:
-                    self.cmd[row["name"]]["resting"] = "low stamina"
+                    self.cmd[rule["commander"]]["waiting_for"] = "low stamina"
+                elif secs > rule["max_march_minutes"] * 60:
+                    far += 1
                 elif best is None or secs < best[1]:
-                    best = (row["name"], secs, page)
+                    best = (row["name"], secs, rule["commander"])
             if best or len(rows) < 3:
                 break
+            names = {r["name"] for r in rows}
             self.d.swipe(pt(243, 640), pt(243, 200))
             self.wait(1.5)
             im = self.shot()
+            if {r["name"] for r in self.r.armies(im) if r["y"] < 640} <= names:
+                break
         if best is None:
             self.tap(BACK, 2)
-            return "range" if blocked else "busy"
-        name, secs, _ = best
-        if secs > self.cfg["max_march_minutes"] * 60 and not getattr(self, "allow_far", False):
-            self.tap(BACK, 2)
-            return "far"
+            return "range" if blocked else "far" if far else "skip" if unsuited else "busy"
+        name, secs, who = best
         # select it again and confirm the highlighted army is the intended one before sending
         im = self.shot()
         row = next((r for r in self.r.armies(im) if r["name"] == name), None)
@@ -592,10 +647,9 @@ class Sweeper:
         if self.r.screen(self.shot()) == "armies":
             self.tap(BACK, 2)
             return "error"
-        self.sent.append((self.now(), name, level, where))
-        self.cmd[name]["sweeps"] += 1
-        self.cmd[name]["stamina"] -= 10
-        self.log(f"{name} -> level {level} mob at {where}, march {secs // 60}:{secs % 60:02d}, "
+        self.sent.append((self.now(), who, level, where))
+        self.cmd[who]["sweeps"] += 1
+        self.log(f"{who} -> level {level} {mob[2] or 'mob'} at {where}, march {secs // 60}:{secs % 60:02d}, "
                  f"stamina {row['stamina']}")
         return "sent"
 
@@ -613,80 +667,208 @@ class Sweeper:
             return
         self.tap(REPORTS, 5)
         im = self.shot()
-        if self.r.screen(im) != "reports":
-            self.to_map()
-            return
-        rows = self.r.read(im, 80, 150, 442, 640)
-        for t, x, y in rows:
-            word = t.strip().lower()
-            if word not in ("defeat", "draw"):
-                continue
-            age = " ".join(u for u, ux, uy in rows if abs(uy - y) < 14 and ux > 300).lower()
-            m = re.search(r"(\d+)\s*m", age)
-            if not ("now" in age or (m and int(m.group(1)) <= every)):
-                continue
-            self.lost["defeats" if word == "defeat" else "draws"] += 1
-            self.tap(pt(260, y + 20), 2)
-            txt = self.r.read(self.shot(), 480, 330, 1400, 385)
-            name = " ".join(u for u, ux, _ in txt if ux < 850 and not re.fullmatch(r"\d+", u))
-            name = re.sub(r"^\s*\d+\s*", "", name).strip()
-            lvs = [int(u) for u, ux, _ in txt if ux > 1050 and re.fullmatch(r"\d+", u)]
-            self.log(f"{word.capitalize()}: {name or 'unknown'} against level {lvs[0] if lvs else '?'}")
-            if word == "defeat" and name and lvs and self.cfg["lower_level_after_defeat"]:
-                self.caps[name] = min(self.caps.get(name, 99), lvs[0] - 1)
+        if self.r.screen(im) == "reports":
+            rows = self.r.read(im, 80, 150, 442, 640)
+            for t, x, y in rows:
+                word = t.strip().lower()
+                if word not in ("defeat", "draw"):
+                    continue
+                age = " ".join(u for u, ux, uy in rows if abs(uy - y) < 14 and ux > 300).lower()
+                m = re.search(r"(\d+)\s*m", age)
+                if not ("now" in age or (m and int(m.group(1)) <= every)):
+                    continue
+                self.tap(pt(260, y + 20), 2)
+                txt = self.r.read(self.shot(), 480, 330, 1400, 385)
+                name = " ".join(u for u, ux, _ in txt if ux < 850 and not re.fullmatch(r"\d+", u))
+                name = re.sub(r"^\s*\d+\s*", "", name).strip()
+                lvs = [int(u) for u, ux, _ in txt if ux > 1050 and re.fullmatch(r"\d+", u)]
+                self.results.append({"time": time.strftime("%H:%M"), "result": word, "commander": name or None,
+                                     "mob_level": lvs[0] if lvs else None})
+                self.log(f"{word.capitalize()}: {name or 'unknown'} against level {lvs[0] if lvs else '?'}")
         self.to_map()
 
+    # -- looking at and outfitting armies
+    def open_city_card(self):
+        if not self.go_anchor("home"):
+            return False
+        for _ in range(3):
+            im = self.shot()
+            if self.r.find_text(im, r"^Enter$", (850, 340, 1300, 420)):
+                return True
+            if self.r.screen(im) != "map":
+                self.tap(BACK, 2)
+            else:
+                self.tap(pt(728, 470), 3)        # the city fills the middle of the screen
+        return False
+
+    def open_army_screen(self):
+        if not self.open_city_card():
+            return False
+        x, y = self.r.find_text(self.last_im, r"^Enter$", (850, 340, 1300, 420))
+        self.tap(pt(x, y), 7)
+        at = self.r.find_text(self.shot(), r"^Army$", (150, 200, 900, 420))
+        if not at:
+            return False
+        self.tap(pt(at[0], at[1] - 70), 4)
+        return bool(self.r.find_text(self.shot(), r"Outfit", (1240, 760, 1438, 815)))
+
+    def each_army(self):
+        """Yield every army row on an army list, scrolling down. The row is on screen when yielded."""
+        seen = set()
+        for _ in range(12):
+            new = [r for r in self.r.armies(self.shot()) if r["y"] < 650 and plain(r["name"]) not in seen]
+            if not new:
+                return
+            for r in new:
+                seen.add(plain(r["name"]))
+                yield r
+            self.d.swipe(pt(243, 640), pt(243, 250), 700)
+            self.wait(1.5)
+
+    def scan(self):
+        """Record every army (level, stamina, power, troops) and the reserves. Changes nothing."""
+        self.log("Looking over the armies")
+        armies = {}
+        if self.open_city_card():
+            at = self.r.find_text(self.last_im, r"^Summon$", (850, 420, 1300, 510))
+            if at:                               # this list shows stamina for every army; only read it
+                self.tap(pt(*at), 3)
+                if self.r.screen(self.shot()) == "armies":
+                    for r in self.each_army():
+                        armies[r["name"]] = {k: r[k] for k in ("level", "stamina", "power")}
+        self.to_map()
+        reserves = {}
+        if self.open_army_screen():
+            for r in self.each_army():
+                self.tap(pt(243, r["y"] + 75), 2)
+                im = self.shot()
+                a = armies.setdefault(r["name"], {"level": r["level"], "stamina": None, "power": r["power"]})
+                a["in_city"] = True
+                a["troops"] = [self.r.num(t) for t, x, y in self.r.read(im, 640, 200, 1400, 460) if self.r.num(t)]
+                m = re.search(r"(\d+)\s*/\s*(\d+)", " ".join(t for t, _, _ in self.r.read(im, 1000, 130, 1160, 165)))
+                if m:
+                    a["command"] = f"{m.group(1)}/{m.group(2)}"
+            self.tap(OUTFIT, 4)
+            for _ in range(6):
+                got = self.r.reserves(self.shot())
+                if set(got) <= set(reserves):
+                    break
+                reserves.update(got)
+                self.d.swipe(pt(1050, 690), pt(300, 690), 700)
+                self.wait(1.5)
+        self.to_map()
+        self.st.update(armies=armies, reserves=reserves, scanned=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self.save_state()
+        self.log(f"Found {len(armies)} armies and {len(reserves)} kinds of reserve troops")
+
+    def outfit(self, job):
+        """Set the unit counts of one army as the plan says. Confirms only if every count is right."""
+        want, who = {plain(k): int(v) for k, v in job["units"].items()}, job["commander"]
+        if not self.open_army_screen():
+            return "could not open the army screen"
+        row = next((r for r in self.each_army() if plain(r["name"]) == plain(who)), None)
+        if row is None:
+            return "not in the city"
+        self.tap(pt(243, row["y"] + 75), 2)
+        self.tap(OUTFIT, 4)
+        im = self.shot()
+        slots, _, cap = self.r.outfit(im)
+        head = " ".join(t for t, _, _ in self.r.read(im, 1000, 35, 1300, 75))
+        if plain(who) not in plain(head):
+            return "the wrong army opened; nothing changed"
+        units = {}
+        for i, count, most in slots:             # tapping a count opens a card with the unit's name
+            self.tap(pt((453, 595, 846)[i], (114, 214, 315)[i]), 2)
+            title = self.r.read(self.shot(), 850, 190, 1290, 242)
+            self.tap(CARD_CLOSE, 2)
+            name = " ".join(t for t, _, _ in title)
+            units[plain(re.sub(r"^[IlVⅠ-Ⅴ1|]+\s+", "", name))] = (i, count, most)
+        missing = [k for k in want if k not in units]
+        if missing:
+            return f"not in this army yet, so nothing changed: {', '.join(missing)}. It has {', '.join(units)}"
+        for k in sorted(want, key=lambda k: want[k] - units[k][1]):      # reductions first, to free command
+            i, _, most = units[k]
+            y, a, b = SLOTS[i]
+            for _ in range(5):
+                now = {s[0]: s[1] for s in self.r.outfit(self.shot())[0]}.get(i)
+                if now is None or abs(now - want[k]) <= self.near(want[k]):
+                    break
+                pos = lambda n: pt(a + (b - a) * min(1, n / most), y)
+                self.d.swipe(pos(now), pos(want[k]), 900)
+                self.wait(1)
+        got, used, cap = self.r.outfit(self.shot())
+        got = {s[0]: s[1] for s in got}
+        final = {k: got.get(units[k][0]) for k in want}
+        if any(v is None or abs(v - want[k]) > self.near(want[k]) for k, v in final.items()):
+            self.to_map()
+            return f"could not reach those counts, so nothing was saved. Got {final}, command {used}/{cap}"
+        self.tap(CONFIRM, 4)
+        self.to_map()
+        return f"done: {final}, command {used}/{cap}"
+
+    @staticmethod
+    def near(n):
+        return max(50, n * 0.03)
+
+    def do_outfits(self):
+        pid = str(self.plan.get("plan_id"))
+        done = self.st["outfit"].setdefault(pid, {})
+        for job in self.plan.get("outfit", []):
+            if job["commander"] in done:
+                continue
+            self.report(f"outfitting {job['commander']}")
+            done[job["commander"]] = res = self.outfit(job)
+            self.log(f"Outfit {job['commander']}: {res}")
+            self.save_state()
+            if self.stop_now():
+                return
+        self.st["outfit"] = {k: v for k, v in list(self.st["outfit"].items())[-5:]}
+
     # -- main loop
-    def reload(self):
-        cfg = load_config()
-        if cfg is not None:
-            self.cfg, self.bad_cfg = cfg, False
-        elif not getattr(self, "bad_cfg", False):
-            self.bad_cfg = True
-            self.log("config.json has a mistake in it; keeping the previous settings")
-
-    def updated(self):
-        return os.path.getmtime(os.path.abspath(__file__)) != self.version
-
     def cycle(self):
         self.reload()
-        if self.cfg["paused"]:
-            self.status("paused")
-            self._sleep(10)
+        todo = self.pending_commands()
+        if todo:
+            self.run_commands(todo)
+            return
+        if self.plan.get("scan") and self.st.get("scan_done") != self.plan.get("plan_id"):
+            self.scan()
+            self.st["scan_done"] = self.plan.get("plan_id")
+            self.save_state()
+        if self.plan.get("paused"):
+            self.report("paused")
+            self.nap(15)
+            return
+        self.do_outfits()
+        rules = self.rules()
+        if not rules:
+            self.report("waiting for a plan")
+            self.nap(15)
             return
         if self.now() - self.last_report > self.cfg["report_check_minutes"] * 60:
             self.check_reports()
-        self.status("looking for a mob")
-        outcome = None
-        for mob in self.find(self.cfg["max_level"]):
+        self.report("looking for a mob")
+        self.low = min(r["min_level"] for r in rules)
+        outcomes = set()
+        for mob in self.find(max(r["max_level"] for r in rules)):
             outcome = self.try_send(mob)
-            self.reload()
-            if self.cfg["paused"]:
-                return
-            if outcome == "busy":
-                # The target is ready and centred. Hold it until an army is free.
-                caps = any("capped" in c.get("resting", "") for c in self.cmd.values())
-                if caps:
-                    low = min(self.caps.values(), default=self.cfg["max_level"])
-                    if mob[0] > low:
-                        continue
-                self.hold(mob)
-                return
+            outcomes.add(outcome)
             if outcome == "sent":
                 self.used[mob[1]] = self.now() + 1800
                 self.mark_idle(False)
-                self.allow_far = False
-                self.status("sent")
+                self.report("sent")
                 return
-            if outcome in ("range", "far"):
-                self.used[mob[1]] = self.now() + (7200 if outcome == "range" else 300)
-                self.mark_idle(True)
-            self.status()
-        self.allow_far = outcome == "far"
-        if not self.allow_far:
-            self.log("No reachable mobs at the allowed levels right now. Trying again in a minute.")
-            self.status("no mobs in reach")
-            self._sleep(60)
+            if self.stop_now():
+                return
+            if outcome == "busy":
+                self.hold(mob)               # the target is ready; wait for an army
+                return
+            self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
+            self.mark_idle(True)
+            self.report()
+        self.log("Nothing the plan allows is in reach right now. Trying again in a minute.")
+        self.report("no mobs in reach for this plan")
+        self.nap(60)
 
     def mark_idle(self, idle):
         if idle and self.idle_since is None:
@@ -697,29 +879,19 @@ class Sweeper:
 
     def hold(self, mob):
         self.mark_idle(False)
-        resting = {n: c["resting"] for n, c in self.cmd.items() if c.get("resting")}
-        self.log(f"Level {mob[0]} target ready at {mob[1]}; waiting for an army. " +
-                 (f"Resting: {resting}" if resting else ""))
+        waiting = {n: c["waiting_for"] for n, c in self.cmd.items() if c.get("waiting_for")}
+        self.log(f"Level {mob[0]} target ready at {mob[1]}; waiting for an army." +
+                 (f" Not available: {waiting}" if waiting else ""))
         end = self.now() + 900
         while self.now() < end:
-            self.reload()
-            if self.cfg["paused"] or self.updated():
-                return
             im = self.to_map()
             if im is None:
                 return
             t = self.r.timers(im)
-            self.status("target ready, waiting for an army")
-            if not t and all(c.get("resting") for c in self.cmd.values()):
-                nap = 120                    # everyone is out of stamina or troops
-            else:
-                nap = max(2, min(45, min(t, default=10)))
-            while nap > 0:                   # in short steps, so pausing takes effect quickly
-                self._sleep(min(5, nap))
-                nap -= 5
-                self.reload()
-                if self.cfg["paused"]:
-                    return
+            self.report("target ready, waiting for an army")
+            nobody = not t and self.cmd and all(c.get("waiting_for") for c in self.cmd.values())
+            if self.nap(120 if nobody else max(2, min(45, min(t, default=10)))):
+                return
             if self.now() - self.last_report > self.cfg["report_check_minutes"] * 60:
                 return
             self.tap(MOB_CENTRED, 2)
@@ -729,32 +901,31 @@ class Sweeper:
             out = self.try_send(mob)
             if out == "sent":
                 self.used[mob[1]] = self.now() + 1800
-                self.status("sent")
-                return
+                self.report("sent")
             if out != "busy":
                 return
 
     def run(self):
-        self.log("Started. Press Ctrl+C here to stop, or set paused to true in config.json.")
+        self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
         while True:
             try:
                 if self.updated():
                     self._sleep(3)
-                    self.log("sweeper.py was updated; restarting")
-                    sys.exit(3)          # start.bat starts it again
+                    self.log("The script was updated; restarting")
+                    sys.exit(3)              # start.bat starts it again
                 self.cycle()
                 fails = 0
             except KeyboardInterrupt:
                 self.log("Stopped.")
-                self.status("stopped")
+                self.report("stopped")
                 return
             except Exception as e:
                 fails += 1
                 self.log(f"Problem: {e!r}")
                 with open(P("errors.log"), "a", encoding="utf-8") as f:
                     f.write(traceback.format_exc() + "\n")
-                self.status("error, retrying")
+                self.report("error, retrying")
                 self._sleep(min(120, 5 * fails))
 
 
@@ -764,20 +935,18 @@ MOB_CENTRED = pt(945, 425)      # backing out of Choose Army leaves the mob here
 def check(dev, r):
     im = dev.shot()
     cv2.imwrite(P("check.jpg"), im)
-    info = {"adb": dev.adb, "device": dev.serial, "display": dev.display, "capture": dev.capture_id,
-            "picture": [dev.w, dev.h], "screen": r.screen(im), "timers": r.timers(im),
-            "text": [t for t, _, _ in r.read(im)]}
-    with open(P("check.json"), "w", encoding="utf-8") as f:
-        json.dump(info, f, indent=1, ensure_ascii=False)
+    info = {"adb": dev.adb, "emulator": dev.serial, "game": dev.package, "display": dev.display,
+            "picture": [dev.w, dev.h], "screen": r.screen(im), "text": [t for t, _, _ in r.read(im)]}
+    write_json("check.json", info)
     print(json.dumps({k: v for k, v in info.items() if k != "text"}, indent=1))
     print("OK: the game map was recognised." if info["screen"] == "map" else
-          "The game map was not recognised. Open the game on the world map and run this again.")
+          "Connected, but the game map was not recognised. Open the game on the world map and run this again.")
 
 
 if __name__ == "__main__":
     cfg = load_config()
     if cfg is None:
         raise SystemExit("config.json has a mistake in it (often a missing comma or quote).")
-    print("Connecting to MuMu and loading text recognition...", flush=True)
-    dev, reader = AdbDevice(cfg), Reader()
+    print("Connecting to the emulator and loading text recognition...", flush=True)
+    dev, reader = Device(cfg), Reader()
     check(dev, reader) if "--check" in sys.argv else Sweeper(dev, reader, cfg).run()

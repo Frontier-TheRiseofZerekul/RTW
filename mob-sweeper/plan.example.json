@@ -1,0 +1,12 @@
+{
+  "plan_id": "example-1",
+  "paused": false,
+  "scan": true,
+  "outfit": [
+    {"commander": "Kirun", "units": {"Halberdier": 2100, "Dragoon": 1050, "Corsair": 2800}}
+  ],
+  "sweep": [
+    {"commander": "Kirun", "min_level": 40, "max_level": 45, "min_stamina": 10, "min_power": 40000, "avoid": ["Mumakil"]},
+    {"commander": "Witch-king", "min_level": 35, "max_level": 45}
+  ]
+}

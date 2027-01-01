@@ -1,0 +1,235 @@
+"""Finds an Android emulator running the game and controls it through ADB.
+
+Works with any emulator that offers ADB. BlueStacks, LDPlayer, MuMu, Nox and MEmu are
+found automatically; for anything else set adb_serial (and adb_path if needed) in config.json.
+"""
+import glob, os, re, shutil, subprocess, sys
+import cv2, numpy as np
+
+# Where each emulator keeps its own adb, under an install folder on any drive.
+ADB_FILES = {
+    "BlueStacks": [r"BlueStacks_nxt\HD-Adb.exe", r"BlueStacks*\HD-Adb.exe", r"BlueStacks_nxt*\HD-Adb.exe"],
+    "LDPlayer": [r"LDPlayer*\adb.exe", r"LDPlayer\LDPlayer*\adb.exe", r"leidian\LDPlayer*\adb.exe",
+                 r"XuanZhi\LDPlayer*\adb.exe"],
+    "MuMu": [r"Netease\MuMu*\nx_main\adb.exe", r"Netease\MuMu*\shell\adb.exe", r"Netease\MuMu*\nx_device\*\shell\adb.exe"],
+    "Nox": [r"Nox\bin\nox_adb.exe", r"Nox\bin\adb.exe"],
+    "MEmu": [r"Microvirt\MEmu\adb.exe"],
+}
+# Ports their first few instances listen on.
+PORTS = {
+    "BlueStacks": [5555, 5565, 5575, 5585, 5595],
+    "LDPlayer": [5555, 5557, 5559, 5561],
+    "MuMu": [16384, 16416, 16448, 7555],
+    "Nox": [62001, 62025, 62026, 62027],
+    "MEmu": [21503, 21513, 21523],
+}
+
+
+def bluestacks_ports():
+    """BlueStacks writes each instance's real port in its settings file, and it can change."""
+    out = []
+    for base in (os.environ.get("ProgramData", r"C:\ProgramData"), *bluestacks_dirs()):
+        for conf in glob.glob(os.path.join(base, "BlueStacks_nxt*", "bluestacks.conf")) + \
+                glob.glob(os.path.join(base, "bluestacks.conf")):
+            try:
+                txt = open(conf, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            out += [int(p) for p in re.findall(r'adb_port="(\d+)"', txt)]
+    return list(dict.fromkeys(out))
+
+
+def bluestacks_dirs():
+    """Install and data folders from the registry, for custom locations."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    out = []
+    for key in (r"SOFTWARE\BlueStacks_nxt", r"SOFTWARE\WOW6432Node\BlueStacks_nxt"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                for name in ("InstallDir", "DataDir", "UserDefinedDir"):
+                    try:
+                        out.append(str(winreg.QueryValueEx(k, name)[0]))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return out
+
+
+def find_adbs(given=""):
+    """Every usable adb as (emulator name, path). The one named in config.json wins."""
+    if given:
+        if not os.path.exists(given):
+            raise SystemExit(f"adb_path in config.json does not exist: {given}")
+        return [("config.json", given)]
+    out = [("BlueStacks", os.path.join(d, "HD-Adb.exe")) for d in bluestacks_dirs()]
+    if os.name == "nt":
+        for drive in "CDEFGHIJ":
+            if not os.path.exists(drive + ":\\"):
+                continue
+            for name, pats in ADB_FILES.items():
+                for base in ("Program Files", "Program Files (x86)", ""):
+                    for p in pats:
+                        out += [(name, f) for f in glob.glob(os.path.join(drive + ":\\", base, p))]
+    elif sys.platform == "darwin":
+        out.append(("BlueStacks", "/Applications/BlueStacks.app/Contents/MacOS/hd-adb"))
+    out.append(("PATH", shutil.which("adb") or ""))
+    try:
+        import adbutils
+        out.append(("bundled", adbutils.adb_path()))
+    except Exception:
+        pass
+    seen, res = set(), []
+    for n, p in out:
+        k = os.path.normcase(p)
+        if p and os.path.isfile(p) and k not in seen:
+            seen.add(k)
+            res.append((n, p))
+    if not res:
+        raise SystemExit("No ADB program found. Run install.bat again, or set adb_path in config.json.")
+    return res
+
+
+class Device:
+    def __init__(self, cfg, log=print):
+        self.package, self.display, self.capture_id = None, 0, None
+        self.w = self.h = 0
+        self.connect(cfg, log)
+        if cfg.get("display_id") is not None:
+            self.display = cfg["display_id"]
+        self.shot()
+        ratio = self.w / self.h
+        if abs(ratio - 16 / 9) > 0.03:
+            log(f"Warning: the game picture is {self.w}x{self.h}. Set the emulator to a landscape 16:9 "
+                "resolution such as 1920x1080 or 1600x900, or taps will miss.")
+
+    # -- adb
+    def run(self, *a, timeout=20):
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return subprocess.run([self.adb, *a], capture_output=True, timeout=timeout, creationflags=flags)
+
+    def sh(self, cmd, timeout=20):
+        return self.run("-s", self.serial, "exec-out", cmd, timeout=timeout).stdout
+
+    def text(self, cmd):
+        try:
+            return self.sh(cmd).decode(errors="ignore")
+        except subprocess.TimeoutExpired:
+            return ""
+
+    def devices(self):
+        out = self.run("devices").stdout.decode(errors="ignore").splitlines()[1:]
+        return [l.split()[0] for l in out if l.strip().endswith("device")]
+
+    def connect(self, cfg, log):
+        """Pick the emulator whose game is on screen; failing that, any that has the game."""
+        ports = bluestacks_ports()
+        for v in PORTS.values():
+            ports += [p for p in v if p not in ports]
+        tried, holders = [], []
+        adbs = find_adbs(cfg.get("adb_path", ""))
+        # Keep to one adb: mixing versions makes them restart each other's server.
+        for name, self.adb in adbs:
+            try:
+                if cfg.get("adb_serial"):
+                    if ":" in cfg["adb_serial"]:
+                        self.run("connect", cfg["adb_serial"], timeout=8)
+                    found = [cfg["adb_serial"]]
+                else:
+                    for p in open_ports(ports):
+                        try:
+                            self.run("connect", f"127.0.0.1:{p}", timeout=6)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    found = self.devices()
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            for self.serial in found:
+                tried.append(self.serial)
+                pkg, disp, front = self.game(cfg.get("package", ""))
+                if pkg:
+                    holders.append((front, self.adb, self.serial, pkg, disp))
+            if holders:
+                break
+        if not holders:
+            raise SystemExit(
+                "Could not find the game.\n"
+                f"  Emulators answering: {', '.join(dict.fromkeys(tried)) or 'none'}\n"
+                "  1. Open your emulator and the game.\n"
+                "  2. Turn on ADB in the emulator's settings (BlueStacks: Settings > Advanced > Android Debug Bridge).\n"
+                "  3. If it still fails, set adb_serial in config.json, for example 127.0.0.1:5555.")
+        holders.sort(key=lambda h: not h[0])
+        if len([h for h in holders if h[0]]) > 1:
+            log(f"The game is open in several emulators; using {holders[0][2]}. Set adb_serial to choose another.")
+        _, self.adb, self.serial, self.package, self.display = holders[0]
+
+    def game(self, want):
+        """(package, display, is it in front) for the game on the current device."""
+        names = re.findall(r"package:(\S+)", self.text("pm list packages"))
+        if want:
+            names = [n for n in names if n == want]
+        else:
+            names = [n for n in names if "lotr" in n.lower()]
+        if not names:
+            return None, 0, False
+        cur = 0
+        for line in self.text("dumpsys window displays").splitlines() + self.text("dumpsys window").splitlines():
+            m = re.search(r"mDisplayId=(\d+)", line)
+            if m:
+                cur = int(m.group(1))
+            if "mCurrentFocus" in line or "mFocusedApp" in line:
+                for n in names:
+                    if n in line:
+                        return n, cur, True
+        return names[0], 0, False
+
+    # -- screen and touch. Positions are fractions of the picture, so any resolution works.
+    def grab(self, cid):
+        raw = self.sh("screencap -p" + (f" -d {cid}" if cid is not None else ""))
+        i = raw.find(b"\x89PNG")
+        return cv2.imdecode(np.frombuffer(raw[i:], np.uint8), 1) if i >= 0 else None
+
+    def shot(self):
+        if self.capture_id is None:
+            opts = [None]
+            if self.display:
+                ids = re.findall(r"Display (\d+)", self.text("dumpsys SurfaceFlinger --display-id"))
+                opts = [str(self.display)] + ids + [None]
+            for o in opts:
+                im = self.grab(o)
+                if im is not None and im.std() > 5:
+                    self.capture_id = (o,)
+                    break
+            else:
+                raise RuntimeError("could not take a screenshot over ADB")
+        im = self.grab(self.capture_id[0])
+        if im is None:
+            raise RuntimeError("screenshot failed")
+        self.h, self.w = im.shape[:2]
+        return im
+
+    def tap(self, x, y):
+        d = f"-d {self.display} " if self.display else ""
+        self.sh(f"input {d}tap {int(x * self.w)} {int(y * self.h)}")
+
+    def swipe(self, a, b, ms=450):
+        d = f"-d {self.display} " if self.display else ""
+        self.sh(f"input {d}swipe {int(a[0]*self.w)} {int(a[1]*self.h)} {int(b[0]*self.w)} {int(b[1]*self.h)} {ms}")
+
+
+def open_ports(ports):
+    """Only try ports something is listening on, so start-up is quick."""
+    import socket
+    out = []
+    for p in ports:
+        s = socket.socket()
+        s.settimeout(0.25)
+        try:
+            if s.connect_ex(("127.0.0.1", p)) == 0:
+                out.append(p)
+        finally:
+            s.close()
+    return out
