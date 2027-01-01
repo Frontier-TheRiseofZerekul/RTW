@@ -1,87 +1,117 @@
-# Mob Sweeper
+# RTW Mob Sweeper
 
-Sweeps mobs for XP and resources in LOTR: Rise to War clients running in an Android emulator on Windows. Works with BlueStacks, LDPlayer, MuMu, Nox, MEmu and other emulators that support ADB. Your mouse and keyboard stay free.
+A local Windows runner for sweeping mobs in LOTR: Rise to War through Android Debug Bridge (ADB). The runner uses local OCR and a validated plan. No AI account, API key, or AI credits are required. RTW still uses its normal game connection.
 
-**The script only carries out actions.** Which commanders sweep, which mobs they take and how their armies are outfitted all come from `plan.json`. Claude writes that file after looking at the script's report, or you can write it by hand. With no plan, the script does nothing.
+## Quick start
 
-> **Check your server's rules first.** Some servers ban automated play. You use this at your own risk.
+1. Get the `scripts` branch of this repository and open the `mob-sweeper` folder. Run `install.bat`. The launcher needs standard Python with Tk support. The console runner can work without Tk.
+2. Open RTW on the world map with English text and a landscape 16:9 game view. In BlueStacks Desktop, open **Settings → Advanced**, enable the loopback Android connection, and save. Use the port shown in your instance. [BlueStacks Desktop ADB setup](https://support.bluestacks.com/hc/en-us/articles/50160237316237-How-to-Use-BlueStacks-Desktop-with-AI-Agents).
+3. Open `settings.bat` if you want the settings window. Enter your ADB executable, serial, and any custom local ADB server port in **Connection**. Use `check.bat` to check screen recognition without tapping the game. The launcher does not appear when you start the console runner.
+4. In **Commanders**, select the roster and limits. Click **Save**, then **Dry run** to validate. If the plan is paused, use **Resume** when ready. **One sweep** attempts at most one dispatch and waits for its matching battle report. **Start** runs continuously. Use automation only where your server permits it.
 
-## Setup
+### BlueStacks Desktop and other ADB connections
 
-1. Get the files: `git clone -b scripts https://github.com/Frontier-TheRiseofZerekul/RTW.git`, then open the `mob-sweeper` folder. Or switch to the `scripts` branch on GitHub and use **Code > Download ZIP**.
-2. Set up your emulator:
-   - Turn on ADB. In BlueStacks it is **Settings > Advanced > Android Debug Bridge**. In others, look for ADB debugging in the settings.
-   - Use a landscape 16:9 resolution, such as 1920x1080 or 1600x900.
-   - Set the game to **English**.
-3. Run `install.bat`. You do not need Python: if no compatible version is found, it downloads one into this folder. Packages and temporary files stay here too.
-4. Open the game on the world map and run `check.bat`. It taps nothing and should say the map was recognised.
-5. Run `start.bat`. Press Ctrl+C in its window to stop.
+For BlueStacks Desktop on Windows, point to its bundled `HD-Adb.exe` inside the Desktop installation. On a typical install this is `C:\Program Files\BlueStacks_polar\HD-Adb.exe`. Use the Desktop loopback serial shown in Settings, such as `127.0.0.1:6610`, and set the ADB server port to `5038` when using the isolated Desktop ADB server. The ADB server port and Android serial port are distinct. Pin the exact executable and serial when more than one emulator is installed. Setting the package explicitly can help when the Android package name lacks `lotr`. The emulator must stay running.
 
-Do not play in the same emulator window while it runs, because it taps in the same game.
+Other emulators with working ADB may be discovered automatically. Pin their executable and serial if discovery selects the wrong instance. BlueStacks Desktop is the connection used for the read-only qualification below. Keep the game client in the same language, scale, and aspect ratio while it runs. Play in a different Android instance while the sweeper has control of this one.
 
-To update a copy made with `git clone`, run `update.bat`. Your settings and plan are kept, and a running sweeper restarts itself.
+## Launcher
 
-## The plan
+Run `settings.bat` explicitly to open the black-and-gold window. Opening it only reads local files. Saving, reloading, viewing status, and running a dry run do not tap the game.
 
-Copy `plan.example.json` to `plan.json` and edit it, or have Claude write it. Changes are picked up while the script runs.
+| Tab | What you can configure |
+| --- | --- |
+| Commanders | Named and excluded commanders, automatic fill, total and simultaneous slots, and individual sweep rules |
+| Risk & rewards | Allowed difficulty, comparable battle requirements, loss limits, reward weights, stamina and runtime caps |
+| Troops | Global and commander-specific inclusion, exclusion, manual counts, reserves, and refill planning |
+| Apothecary | Occupancy threshold, healing budgets, and owned speedup limits |
+| Barracks | Designated training queues, allowed troop types, priorities, batch sizes, reserves, and spend limits |
+| Connection | ADB routing, OCR width, capture mode, search range and retry settings |
+| Activity | Last reported state, verified rewards and XP, timers, unresolved actions, and skip reasons |
+| JSON | The same validated plan and config as raw JSON for advanced edits |
 
-| Field | Meaning |
-|---|---|
-| `plan_id` | Any text. **Change it whenever you want `scan` or `outfit` done again** |
-| `paused` | `true` stops all actions |
-| `scan` | Look over every army and the reserves once, and put them in `report.json` |
-| `outfit` | Unit counts per commander, done once per `plan_id` before sweeping |
-| `sweep` | Who may sweep. Nobody else is ever sent |
+The top of the window shows Mathom coins, gems, and verified sweeps. **Add**, **Edit**, **Remove**, and **Move up** manage lists. **Save** validates the current form or JSON view and uses the same local files as console mode. **Reload** adopts changes made by another editor. Validation errors appear in the window. Closing the settings window does not cancel a running job.
 
-Each `sweep` entry needs a `commander`. The rest is optional:
+**Pause** saves a pause instruction to the plan. **Resume** removes it. Neither recalls an army already dispatched. **Stop** asks the runner launched by this window to exit after its current operation reaches an input boundary. Stopping does not delete unresolved march information.
 
-| Field | Meaning |
-|---|---|
-| `min_level`, `max_level` | Range of mob levels |
-| `min_stamina` | Rest below this stamina |
-| `min_power` | Rest when the army's power falls below this |
-| `max_march_minutes` | Longest march, using the time shown in game |
-| `avoid` | Mob types to skip, e.g. `["Mumakil"]` |
+On the Apothecary or Barracks tab, **Read open panel** reads the matching screen already open inside Android without tapping. It can verify occupancy, barracks space, and aggregate queue counts. Individual jobs and timers are still unavailable.
 
-Outfitting changes the counts of units that are already in the army. It saves only if every count comes out right; otherwise it changes nothing and says why in the report. The commander has to be in the city.
+The Troops, Apothecary, and Barracks tabs expose **planning settings** for the new automated workflows. The live runner pauses on those requests until their screen and action adapters are qualified. Legacy explicit outfit jobs remain separately available.
 
-## What the script does by itself
+## Headless commands
 
-- Finds the highest-level mobs the plan allows, near your city and your stationed armies.
-- Sends whichever planned army is free and has the shortest march, after checking that the right one is highlighted.
-- Lines up the next mob while armies are out, so the first one back leaves again quickly.
+Run these from the sweeper folder. None opens the settings window.
 
-It never spends gems, uses items or allocates points.
-
-## Files it writes
-
-- `report.json`: stamina, army power, sweeps, defeats and draws, the last scan and recent activity.
-- `latest.jpg`: the last screen it looked at. `stuck.jpg`: a screen it did not know.
-
-## Using it with Claude
-
-Give Claude access to this folder and ask it to manage the sweeper. Claude reads `report.json`, decides who sweeps and how they are outfitted, and writes `plan.json`.
-
-For anything the script has no step for, such as adding a new unit type to an army, Claude can write one-off taps to `commands.json` and read `results.json`:
-
-```json
-{"id": "a1", "stay": true, "actions": [{"shot": "now"}, {"tap": [640, 360]}, {"wait": 2}, {"read": true}]}
+```bat
+check.bat
+start.bat --dry-run
+start.bat --once
+start.bat
+start.bat --status
+start.bat --watch-status
+start.bat --inspect-maintenance
 ```
 
-Positions are on a 1280x720 picture. Use a new `id` each time. With `stay`, sweeping waits up to 5 minutes for the next commands.
+- Copy `plan.example.json` to `plan.json` for a small manual roster. `plan.expanded.example.json` is a paused example with hybrid selection, session caps, and maintenance configuration. The launcher can create the plan without editing JSON.
+- `--dry-run` validates and prints the plan without connecting to Android. `--check` through `start.bat` or `check.bat` is a separate read-only screen check.
+- `--once` ignores legacy scan and outfit jobs. It skips an unknown or unsafe target. If an earlier dispatch is unresolved, it works on that dispatch first. An exit code of 0 means the run reached its verified completion condition. A timeout, a missing plan, or an unqualified condition can produce a nonzero exit.
+- `start.bat` loops continuously under the saved plan. Press Ctrl+C in its console to stop. A headless plan can be paused and resumed by atomically saving `paused` to `true` or `false`. Invalid edits pause input and show a diagnostic.
+- `--status` and `--watch-status` only read the local report. `--inspect-maintenance` reads an open Apothecary or Barracks screen without issuing actions. Continuous CLI starts can explicitly enable the legacy `commands.json` coordinate interface with `--allow-commands`. Normal runs and `--once` leave that interface off. Direct coordinates require verification of the intended screen.
+- Outside Windows, running `python sweeper.py --dry-run` or using the other Python flags may work in a compatible ADB environment, but this distribution and launcher were tested on Windows.
 
-## Settings
+## Choose a roster and define risk
 
-`config.json` only covers connecting and searching.
+| Choice | Configuration |
+| --- | --- |
+| Manual | Use `selection.include` with `auto_fill: false`, or list named `sweep` rules in a legacy plan |
+| Automatic | Set `include: []` and `auto_fill: true`. Set `session_id`, `max_total_commanders`, and safety evidence requirements |
+| Hybrid | Name required commanders in `include` and set `auto_fill: true`. Named commanders reserve slots even when unavailable |
+| Excluded | Use `exclude`. A name explicitly included and excluded makes the plan invalid |
 
-| Setting | Meaning |
-|---|---|
-| `search_from_stationed_armies` | Also search around armies stationed outside the city |
-| `search_rings` | How far to look around the city, 0 to 3 |
-| `spots_to_compare` | Spots to check for higher-level mobs before settling. Lower means less waiting |
-| `empty_spot_retry_minutes` | Wait before searching an empty area again |
-| `report_check_minutes` | How often to read battle reports |
-| `lag_seconds` | Extra wait after each tap on a slow connection |
-| `adb_serial` | Which emulator to use when several are open, e.g. `127.0.0.1:5555` |
-| `adb_path`, `display_id` | Only if the emulator is not found |
-| `package` | Only if the game's Android package name does not contain "lotr" |
+In this example, two slots belong to named commanders and up to three eligible commanders can fill the other slots. Accepted entry labels reflect the game language.
+
+```json
+{
+  "session_id": "my-season-session",
+  "selection": {
+    "include": ["Commander A", "Commander B"],
+    "exclude": ["Commander C"],
+    "auto_fill": true,
+    "max_total_commanders": 5,
+    "max_concurrent": 1,
+    "auto": {"min_level": 25, "max_level": 40, "min_stamina": 30, "min_power": 60000}
+  },
+  "safety": {
+    "allowed_difficulties": ["Evenly matched"],
+    "min_verified_battles": 5,
+    "min_supported_win_percent": 60,
+    "max_losses_per_battle": 80,
+    "max_session_losses": 280
+  },
+  "caps": {"max_stamina": 100, "max_runtime_minutes": 120, "stop_on_outcomes": ["defeat"]}
+}
+```
+
+Individual `sweep` rules can override roster defaults. They can set `min_level`, `max_level`, `min_stamina`, `min_power`, `max_march_minutes`, or an `avoid` list. Longer marches, unreadable stats, and a changed target are rejected at dispatch. The qualified difficulty label is **Evenly matched**. Unknown labels fail closed. A conservative lower bound from comparable verified battles supports the optional win threshold. It is evidence about past battles, not an estimate of a specific battle's odds.
+
+Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An unresolved dispatch may already have spent its reserved stamina. Session caps still account for it. If a cap or configured outcome stops the runner, check the report before changing the plan.
+
+Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build history, but only fields that the reader can verify become evidence. The gem shard in the battle report is qualified. Other icon-only rewards and detailed troop and resource costs may remain unreadable.
+
+## Troops, training, and healing
+
+Troop policy supports manual allocation with `manual`, automatic fill with `auto_fill`, and hybrid use of both. Required `include` types and prohibited `exclude` types apply before filling. `reserves` applies per troop type and `global_reserve` protects the total pool. A `troops.commanders` entry inherits required and excluded types and can increase reserve floors. Exact allocations outside verified capacity or stock are rejected. See [configuration examples](REQUIREMENTS.md#examples-and-local-commands).
+
+Refill uses the same planner with verified current composition and stock and a per-session unit cap. The apothecary planner requires known occupancy above its threshold, known costs, reserves, and spend caps. Owned speedups are optional and capped, with an inventory floor. The barracks planner uses designated queues and prioritised troop types, protects units and resources, and caps total training and resource spend. A timer signals when to refresh the observation. A new batch requires a fresh free-queue observation.
+
+**Live dispatch remains limited to one march.** Independent march identities, troop/refill actions, apothecary actions, and barracks enqueue operations are not yet qualified for live input. Their planners and queue reconciliation are covered by offline replays. The current runner does not use them to purchase, cancel, train, or heal. See [verification status](REQUIREMENTS.md).
+
+## Reports, recovery, and performance
+
+- `report.json` shows current status, mode, per-commander reasons, and actual verified outcomes. Reward entries show a known subtotal and the number of unreadable receipts. Zero is meaningful only when the underlying field was observed or no receipts exist. Missing values and unavailable net rates are not estimates.
+- `dispatch.json` carries the unresolved dispatch, verified battles, and session totals. Keep it when updating. If a report is missing, the runner blocks another dispatch before retrying the uncertain action. Inspect the existing march and report history before resolving a journal manually. Deleting the journal can remove protection against a repeat.
+- `search_cache.json` contains expiring local search and travel observations scoped to a session and emulator. `latest.jpg` and `stuck.jpg` are local debugging frames. Keep them and active settings out of shared commits.
+- The timing goal is at most 50 ms after a safe decision is ready. Inter-input time also includes capture, OCR, emulator work, and game readiness. A live report check measured raw capture around 0.9 seconds versus 1.3 seconds for PNG at 4K on the test instance. 1080p OCR read the same report identity and gem amount. `capture_mode: "raw"` is optional and falls back to PNG if the emulator layout is unsupported. `ocr_width: 1920` limits OCR input size while preserving Android tap coordinates. These measurements are from read-only capture, not an unattended live battle benchmark.
+- `python -m unittest` runs the local suite. `python benchmark_replay.py` reports local decision-ready, inter-input, and whole-replay timing. The virtual replay excludes ADB, OCR, network waits, and animation.
+
+If the screen check cannot connect, verify the exact loopback serial, bundled executable, and ADB server port. Confirm that the Android instance is running with the setting saved. If map recognition fails, close overlays and open the English world map. If a plan is invalid, the launcher highlights the first conflict and saves no new valid configuration until corrected. If the process reports an unknown screen or pending dispatch, inspect the Activity tab and verify the exact in-game state. Avoid retrying the operation manually until you know whether it already occurred.

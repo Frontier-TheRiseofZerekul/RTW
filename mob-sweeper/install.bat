@@ -30,9 +30,10 @@ if errorlevel 1 (echo Could not create the environment. & pause & exit /b 1)
 .venv\Scripts\python -m pip install -r requirements.txt
 if errorlevel 1 (echo Install failed. & pause & exit /b 1)
 if not exist config.json copy config.example.json config.json >nul
-rmdir /s /q .tmp >nul 2>nul
+if exist ".tmp\python.zip" del /q ".tmp\python.zip"
 echo.
 echo Installed. Open your emulator and the game on the world map, then run check.bat.
+echo Use settings.bat for the optional settings window or start.bat for headless mode.
 pause
 exit /b 0
 

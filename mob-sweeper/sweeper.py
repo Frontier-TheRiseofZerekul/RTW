@@ -12,9 +12,18 @@ config.json    how to connect and search
 report.json    what happened, and what the armies look like now
 commands.json  optional one-off taps and screenshots (answers go to results.json)
 """
-import json, logging, os, re, sys, time, traceback, unicodedata
+import argparse
+from collections import deque
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json, logging, os, re, sys, time, traceback
+from control import ControlChanged, atomic_json, read_object, runner_lock, validate_config, validate_plan
 import cv2, numpy as np
 from emulator import Device
+from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, exclusions, historical_gate,
+                    metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, roster_status, selection_lists,
+                    target_score)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
@@ -25,39 +34,30 @@ CONFIG = {
     "empty_spot_retry_minutes": 8,
     "report_check_minutes": 10,
     "lag_seconds": 0,            # raise if taps land before the game has loaded
-    "adb_path": "", "adb_serial": "", "display_id": None, "package": "",
+    "adb_path": "", "adb_serial": "", "adb_server_port": None, "display_id": None, "package": "",
 }
 # One entry of plan["sweep"]
 RULE = {"min_level": 1, "max_level": 99, "min_stamina": 10, "min_power": 0, "max_march_minutes": 60, "avoid": []}
 
 
-def read_json(name):
-    """(data, ok). Missing file gives (None, True); a broken one (None, False)."""
-    for _ in range(3):
-        try:
-            with open(P(name), encoding="utf-8-sig") as f:
-                return json.load(f), True
-        except FileNotFoundError:
-            return None, True
-        except ValueError:
-            time.sleep(0.3)      # possibly mid-write
-    return None, False
-
-
 def write_json(name, data):
-    with open(P(name + ".tmp"), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False)
-    os.replace(P(name + ".tmp"), P(name))
+    atomic_json(P(name), data)
 
 
 def load_config():
-    data, ok = read_json("config.json")
-    return {**CONFIG, **(data or {})} if ok else None
+    return {**CONFIG, **validate_config(read_object(P("config.json"), {}))}
 
 
-def plain(t):
-    """Lower case without accents, so Mümakil equals Mumakil."""
-    return "".join(c for c in unicodedata.normalize("NFD", t) if not unicodedata.combining(c)).lower().strip()
+def load_plan():
+    return validate_plan(read_object(P("plan.json"), {}))
+
+
+def plan_revision(plan):
+    content = json.dumps(plan, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+plain = normalized
 
 
 # ---------------------------------------------------------------- screen reading
@@ -77,6 +77,10 @@ class Reader:
         logging.disable(logging.WARNING)
         from rapidocr import RapidOCR
         self.ocr = RapidOCR()
+        self.frame = None
+        self.crops = {}
+        self.ocr_calls = 0
+        self.ocr_seconds = 0.0
 
     def read(self, im, x0=18, y0=23, x1=1438, y1=819):
         """Text in a region as (text, x, y), in the 1456x819 measuring frame."""
@@ -91,6 +95,15 @@ class Reader:
         return self._read(im, *box)
 
     def _read(self, im, x0, y0, x1, y1):
+        if im is not self.frame:
+            self.frame = im
+            self.crops.clear()
+        box = x0, y0, x1, y1
+        if box not in self.crops:
+            self.crops[box] = self._recognize(im, *box)
+        return self.crops[box]
+
+    def _recognize(self, im, x0, y0, x1, y1):
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
         c = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
@@ -99,7 +112,10 @@ class Reader:
             c = cv2.resize(c, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
         else:
             s = 1.0
-        r = self.ocr(c)
+        start = time.perf_counter()
+        r = self.ocr(c, use_det=True, use_cls=False, use_rec=True)
+        self.ocr_seconds += time.perf_counter() - start
+        self.ocr_calls += 1
         if not r.txts:
             return []
         return [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
@@ -226,6 +242,144 @@ class Reader:
         gold = b[2] > b[0] + 30          # gold = send, blue = target out of range
         return bool(gold and secs is not None and "outside" not in joined), secs, cost
 
+    def sweep_target(self, im):
+        """The army screen labels the map unit and combat level in separate regions."""
+        if self.screen(im) != "armies" or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95)):
+            return None
+        location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
+        order = " ".join(t for t, _, _ in self.read(im, 560, 665, 930, 752))
+        coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
+        level = re.search(r"\bLv\.?\s*(\d{1,2})\b", order)
+        if coords and level:
+            return int(level[1]), [int(coords[1]), int(coords[2])]
+        return None
+
+    def encounter_difficulty(self, im):
+        labels = {normalized(t) for t, _, _ in self.read(im, 690, 473, 1185, 542)}
+        matching = labels & VERIFIED_DIFFICULTIES
+        return next(iter(matching)) if len(matching) == 1 else None
+
+    @staticmethod
+    def panel_capacity(tokens, decimal=False, limit=None):
+        pattern = r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*/\s*(\d+(?:,\d{3})*)" if decimal else r"(\d+)\s*/\s*(\d+)"
+        candidates = []
+        for token, _, _ in tokens:
+            match = re.fullmatch(pattern, token.strip())
+            if not match:
+                continue
+            used = float(match[1].replace(",", "")) if decimal else int(match[1])
+            capacity = int(match[2].replace(",", ""))
+            if 0 <= used <= capacity and capacity and (limit is None or capacity <= limit):
+                candidates.append({"used": used, "capacity": capacity})
+        return candidates[0] if len(candidates) == 1 else None
+
+    def read_queue_counter(self, im, box):
+        # Direct recognition excludes the adjacent hourglass, which full-line OCR can read as an 8.
+        h, w = im.shape[:2]
+        x0, y0, x1, y1 = box
+        crop = im[int(fy(y0) * h):int(fy(y1) * h), int(fx(x0) * w):int(fx(x1) * w)]
+        if crop.size == 0:
+            return None
+        enlarged = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        padded = cv2.copyMakeBorder(enlarged, 6, 6, 6, 6, cv2.BORDER_REPLICATE)
+        start = time.perf_counter()
+        recognized = self.ocr(padded, use_det=False, use_cls=False, use_rec=True)
+        self.ocr_seconds += time.perf_counter() - start
+        self.ocr_calls += 1
+        return self.panel_capacity([(token, 0, 0) for token in recognized.txts or ()], limit=20)
+
+    def maintenance_status(self, im):
+        """Read display-level gauges. Aggregate queue counts do not qualify an enqueue."""
+        title = self.find_text(im, r"^Apothecary$", (115, 23, 550, 102))
+        if title:
+            occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
+            return {"panel": "apothecary", "occupancy": occupancy,
+                    "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None}
+        title = self.find_text(im, r"^Barracks$", (115, 23, 550, 102))
+        if title:
+            space = self.panel_capacity(self.read(im, 777, 23, 1040, 82), decimal=True)
+            conscript = self.read_queue_counter(im, (1310, 749, 1352, 775)) if self.find_text(
+                im, r"^Conscript$", (1250, 767, 1425, 814)) else None
+            hire = self.read_queue_counter(im, (1143, 750, 1174, 776)) if self.find_text(
+                im, r"^Hire$", (1100, 767, 1210, 814)) else None
+            return {"panel": "barracks", "space": space, "aggregate_queues": {"conscript": conscript, "hire": hire},
+                    "individual_queue_state": None}
+        return None
+
+    def observed_sweeping_marches(self, im):
+        # The live minimap timers do not identify an exact target and commander.
+        # Supply only independently verified march observations here.
+        return ()
+
+    def target_power(self, im):
+        tokens = self.read(im, 504, 690, 743, 738)
+        values = []
+        for token, _, _ in tokens:
+            match = re.fullmatch(r"[Xx×]?\s*(\d+(?:,\d{3})*)", token.strip())
+            if match:
+                values.append(int(match[1].replace(",", "")))
+        return values[0] if len(values) == 1 else None
+
+    def battle_evidence(self, im):
+        """Read explicitly labelled amounts and qualified icon amounts."""
+        rewards = {}
+        observations = self.read(im, 460, 478, 1438, 645)
+        text = [t.strip() for t, _, _ in observations]
+        labels = {"Commander EXP": "commander_xp", "Ring EXP": "ring_xp", "Mathom Coins": "mathom_coins",
+                  "Gems": "gems", "Wood": "wood", "Stone": "stone", "Ore": "ore", "Grain": "grain", "Gold": "gold"}
+        for label, key in labels.items():
+            matches = [match[1] for line in text if (match := re.fullmatch(
+                re.escape(label) + r"\s*[:+]?\s*([\d,]+)", line, re.IGNORECASE))]
+            if len(matches) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", matches[0]):
+                rewards[key] = int(matches[0].replace(",", ""))
+        if "gems" not in rewards and any(label == "Reward" for label in text):
+            gems = self.gem_reward(im, observations)
+            if gems is not None:
+                rewards["gems"] = gems
+        losses = [match[1] for line in text if (match := re.fullmatch(r"Total troop losses\s*:\s*(\d+(?:,\d{3})*)",
+                                                                    line, re.IGNORECASE))]
+        return rewards, int(losses[0].replace(",", "")) if len(losses) == 1 else None
+
+    @staticmethod
+    def gem_reward(im, observations):
+        """Require both the qualified shard signature and exactly one amount in its tile."""
+        height, width = im.shape[:2]
+        amounts = []
+        for x in (542, 665, 788, 911, 1033, 1156, 1279):
+            icon = im[round(fy(544) * height):round(fy(589) * height),
+                      round(fx(x - 27) * width):round(fx(x + 27) * width)]
+            if icon.size == 0:
+                continue
+            sampled = cv2.resize(icon, (9, 8), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(sampled, cv2.COLOR_BGR2GRAY)
+            differences = np.packbits((gray[:, 1:] > gray[:, :-1]).ravel())
+            signature = int.from_bytes(differences.tobytes(), "big")
+            blue, green, red = sampled.mean((0, 1))
+            if (signature ^ 0xF7FBF9F9F9F3E3E3).bit_count() > 4 or green - blue < 25 or green - red < 50:
+                continue
+            candidates = [t.strip() for t, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
+            if len(candidates) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", candidates[0]):
+                amounts.append(int(candidates[0].replace(",", "")))
+        return amounts[0] if len(amounts) == 1 else None
+
+    def battle_detail(self, im):
+        """Read the timestamp, location, displayed attacker and defender level."""
+        header = " ".join(t for t, _, _ in self.read(im, 915, 23, 1438, 97))
+        stamp = re.search(r"(\d{4})\s*[/.-]\s*(\d{2})\s*[/.-]\s*(\d{2})\s+(\d{2})\s*:\s*(\d{2})\s*:\s*(\d{2})\s*\(?UTC\)?", header)
+        coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", header)
+        names = self.read(im, 532, 341, 853, 388)
+        levels = self.read(im, 1070, 341, 1220, 396)
+        commanders = [re.sub(r"^\d{1,2}\s+", "", t.strip()) for t, _, _ in names if re.search(r"[^\W\d_]", t)]
+        numeric = [int(match[1]) for t, _, _ in levels if (match := re.match(r"^(\d{1,2})(?:\s|$)", t.strip()))]
+        if not (stamp and coords and len(commanders) == 1 and len(numeric) == 1):
+            return None
+        try:
+            when = datetime(*(int(part) for part in stamp.groups()), tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return None
+        return {"reported_at": when, "coordinates": [int(coords[1]), int(coords[2])],
+                "commander": commanders[0], "level": numeric[0]}
+
     def timers(self, im):
         out = []
         for t, x, y in self.read(im, 85, 340, 215, 700):
@@ -248,19 +402,47 @@ class Reader:
 FRAME = (1280, 720)              # coordinate frame for commands.json
 SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders: y, left end, right end
 OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
-NEVER = r"exit the game|purchase|buy now|payment|password|log ?in"
 
 
 class Sweeper:
-    def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep):
+    def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False, monotonic=time.monotonic):
         self.d, self.r, self.cfg, self.now, self._sleep = dev, reader, cfg, clock, sleep
+        self.monotonic = monotonic
         self.used, self.empty, self.plan, self.low = {}, {}, {}, 1
-        self.cmd, self.sent, self.log_lines, self.results = {}, [], [], []
+        self.once, self.commands = once, commands
+        self.stop_file = os.environ.get("RTW_SWEEPER_STOP_FILE")
+        self.revision = None
+        self.plan_error = None
+        self.last_snapshot = float("-inf")
+        self.capture_count = 0
+        self.capture_seconds = 0.0
+        self.ready_ms = deque(maxlen=256)
+        self.input_gap_ms = deque(maxlen=256)
+        self.readiness_ms = deque(maxlen=256)
+        self.previous_input = None
+        self.next_report_check = 0
+        self.travel_observations = {}
+        self.cache_key = None
+        self.journal = read_object(P("dispatch.json"), {"pending": None, "receipts": []})
+        self.journal.setdefault("sessions", {})
+        self.journal.setdefault("marches", [])
+        if (set(self.journal) != {"pending", "receipts", "sessions", "marches"}
+                or not isinstance(self.journal["sessions"], dict) or not isinstance(self.journal["marches"], list) or not isinstance(self.journal["receipts"], list)
+                or any(not isinstance(row, dict) for row in self.journal["receipts"])
+                or (self.journal["pending"] is not None and not isinstance(self.journal["pending"], dict))):
+            raise ValueError("Invalid dispatch journal; leave it in place and inspect it before restarting")
+        self.binding = [getattr(dev, name, None) for name in ("serial", "package", "display")]
+        self.finished_once = False
+        self.exit_code = 0
+        for receipt in self.journal["receipts"]:
+            if receipt["binding"] == self.binding and receipt["reported_at"] + 1800 > clock():
+                self.used[tuple(receipt["coordinates"])] = receipt["reported_at"] + 1800
+        self.cmd, self.sent, self.log_lines = {}, [], []
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
-        self.last_report, self.stuck, self.state = clock(), 0, "starting"
-        self.anchor, self.top_seen, self.last_im, self.bad = None, 0, None, set()
+        self.stuck, self.state = 0, "starting"
+        self.anchor, self.top_seen, self.last_im = None, 0, None
         self.version = self.file_times()
-        st, _ = read_json("state.json")
+        st = read_object(P("state.json"), {})
         self.st = {"outfit": {}, "armies": {}, "reserves": {}, "last_command": None, **(st or {})}
 
     # -- helpers
@@ -269,7 +451,10 @@ class Sweeper:
         print(line, flush=True)
         self.log_lines = (self.log_lines + [line])[-80:]
         try:
-            with open(P("sweeper.log"), "a", encoding="utf-8") as f:
+            path = P("sweeper.log")
+            if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
+                os.replace(path, P("sweeper.log.1"))
+            with open(path, "a", encoding="utf-8") as f:
                 f.write(time.strftime("%Y-%m-%d ") + line + "\n")
         except OSError:
             pass
@@ -277,19 +462,44 @@ class Sweeper:
     def wait(self, s):
         self._sleep(s + self.cfg["lag_seconds"])
 
-    def tap(self, p, s=1.5):
-        self.d.tap(*p)
-        self.wait(s)
+    def input(self, operation, *args, ready=None):
+        if ready is None:
+            ready = time.perf_counter_ns()
+        self.action_allowed()
+        invoked = time.perf_counter_ns()
+        self.ready_ms.append((invoked - ready) / 1_000_000)
+        if self.previous_input is not None:
+            self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
+        self.previous_input = invoked
+        operation(*args)
+
+    def tap(self, p, delay=0):
+        self.input(self.d.tap, *p)
+        if delay:
+            self.wait(delay)
+
+    def swipe(self, start, end, ms=450):
+        self.input(self.d.swipe, start, end, ms)
+
+    @staticmethod
+    def sample_summary(samples):
+        ordered = sorted(samples)
+        if not ordered:
+            return {"samples": 0, "p50_ms": None, "p95_ms": None}
+        return {"samples": len(ordered),
+                "p50_ms": round(ordered[(len(ordered) - 1) // 2], 3),
+                "p95_ms": round(ordered[(len(ordered) * 95 + 99) // 100 - 1], 3),
+                "max_ms": round(ordered[-1], 3), "over_50_ms": sum(value > 50 for value in ordered)}
 
     def shot(self):
-        self.last_im = self.d.shot()
+        start = self.monotonic()
+        self.last_im = recognition_frame(self.d.shot(), self.cfg.get("ocr_width"))
+        self.capture_seconds += self.monotonic() - start
+        self.capture_count += 1
         return self.last_im
 
     def save_state(self):
-        try:
-            write_json("state.json", self.st)
-        except OSError:
-            pass
+        write_json("state.json", self.st)
 
     def report(self, state=None):
         """Facts only: what was done and what the armies look like. Decisions are made elsewhere."""
@@ -299,46 +509,86 @@ class Sweeper:
         lv = {}
         for s in self.sent:
             lv[str(s[2])] = lv.get(str(s[2]), 0) + 1
-        data = {"updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
+        session_id = self.plan.get("session_id")
+        totals = self.session().get("totals") if session_id else None
+        if totals is None:
+            totals = metrics()
+            for battle in self.journal["receipts"]:
+                if battle["binding"] == self.binding and battle["reported_at"] >= self.started:
+                    record_metrics(totals, battle)
+        rewards = totals["rewards"]
+        requested_concurrency = self.concurrency()
+        active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        data = {"session_id": session_id, "verified_session": totals,
+                "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
+                "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
+                "maintenance": {"status": "screen verification unavailable",
+                                "apothecary_occupancy": None, "healed_troops": None,
+                                "refilled_troops": None, "speedups_used": None, "training": {"status": "unverified", "receipts": [], "spend": None}},
+                "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
+                "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
                 "sweeps_total": len(self.sent), "sweeps_last_hour": len([s for s in self.sent if t - s[0] < 3600]),
                 "sweeps_by_mob_level": lv, "minutes_ready_army_had_no_target": round(idle / 60, 1),
-                "lost_or_drawn": self.results[-20:], "sweeping": self.cmd,
+                "lost_or_drawn": [entry for entry in self.journal["receipts"] if entry["result"] != "victory"][-20:],
+                "battle_receipts": self.journal["receipts"][-20:], "pending_dispatch": self.journal["pending"],
+                "plan_error": self.plan_error, "sweeping": self.cmd,
                 "outfit_results": self.st["outfit"].get(str(self.plan.get("plan_id")), {}),
                 "armies_last_scan": self.st["armies"], "reserves_last_scan": self.st["reserves"],
                 "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
+                "timings": {"captures": self.capture_count,
+                            "capture_seconds": round(self.capture_seconds, 2),
+                            "ocr_calls": getattr(self.r, "ocr_calls", 0),
+                            "ocr_seconds": round(getattr(self.r, "ocr_seconds", 0.0), 2),
+                            "decision_ready_to_input": self.sample_summary(self.ready_ms),
+                            "inter_input": self.sample_summary(self.input_gap_ms),
+                            "screen_observation": self.sample_summary(self.readiness_ms)},
                 "log": self.log_lines[-40:]}
         try:
             write_json("report.json", data)
-            if self.last_im is not None:
-                cv2.imwrite(P("latest.jpg"), self.last_im, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if self.last_im is not None and t - self.last_snapshot >= 15:
+                cv2.imwrite(P("latest.jpg"), cv2.resize(self.last_im, FRAME, interpolation=cv2.INTER_AREA),
+                            [cv2.IMWRITE_JPEG_QUALITY, 70])
+                self.last_snapshot = t
         except OSError:
             pass
 
     @staticmethod
     def file_times():
         here = os.path.dirname(os.path.abspath(__file__))
-        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py")]
+        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py", "control.py", "policy.py", "maintenance.py")]
 
     def updated(self):
         return self.file_times() != self.version
 
     def reload(self):
-        for name, attr in (("config.json", "cfg"), ("plan.json", "plan")):
-            data, ok = read_json(name)
-            if ok:
-                self.bad.discard(name)
-                setattr(self, attr, {**CONFIG, **(data or {})} if attr == "cfg" else (data or {}))
-            elif name not in self.bad:
-                self.bad.add(name)
-                self.log(f"{name} has a mistake in it; keeping the previous version")
+        try:
+            plan = load_plan()
+        except (ValueError, OSError) as error:
+            self.plan, self.revision, self.plan_error = {}, None, str(error)
+        else:
+            self.plan, self.revision, self.plan_error = plan, plan_revision(plan), None
+
+    def stop_requested(self):
+        return bool(self.stop_file and os.path.isfile(self.stop_file))
+
+    def action_allowed(self):
+        """Check the live plan before each tap or swipe, without adopting edits mid-action."""
+        if self.stop_requested():
+            raise ControlChanged("Stop requested")
+        try:
+            fresh = load_plan()
+        except (ValueError, OSError) as error:
+            raise ControlChanged(f"Plan unreadable: {error}") from error
+        if fresh.get("paused") or plan_revision(fresh) != self.revision or self.updated():
+            raise ControlChanged("Plan paused or changed")
 
     def stop_now(self):
-        """True when whatever is going on should give way: pause, new plan, one-off commands or an update."""
-        before = self.plan.get("plan_id")
-        self.reload()
-        return bool(self.plan.get("paused") or self.plan.get("plan_id") != before or self.updated()
-                    or self.pending_commands())
+        try:
+            self.action_allowed()
+        except ControlChanged:
+            return True
+        return bool(self.pending_commands())
 
     def nap(self, s):
         """Sleep in short steps. Returns True if something needs attention."""
@@ -369,12 +619,8 @@ class Sweeper:
                         self.log("Connection message: reconnecting")
                         self.tap(pt(*b[0]), 10)
                         continue
-                if re.search(NEVER, allt):
-                    break                # never tap around on these
-                if n < 4:
-                    self.tap(BACK, 3)    # back arrow is top left on every full screen
-                else:
-                    self.wait(5)
+                # Unknown screens never license blind back taps.
+                break
         self.stuck += 1
         cv2.imwrite(P("stuck.jpg"), self.last_im)
         self.log("Unknown screen, saved as stuck.jpg. Waiting before trying again.")
@@ -384,8 +630,10 @@ class Sweeper:
 
     # -- one-off commands
     def pending_commands(self):
-        data, ok = read_json("commands.json")
-        return data if ok and data and data.get("id") != self.st["last_command"] else None
+        if not self.commands:
+            return None
+        data = read_object(P("commands.json"), {})
+        return data if data.get("id") and data["id"] != self.st["last_command"] else None
 
     def run_commands(self, data):
         """{"id": "a1", "stay": true, "actions": [{"tap": [x, y]}, {"swipe": [x1, y1, x2, y2]},
@@ -403,7 +651,7 @@ class Sweeper:
                         self.tap(f(*a["tap"]), 0.8)
                     elif "swipe" in a:
                         x1, y1, x2, y2 = a["swipe"]
-                        self.d.swipe(f(x1, y1), f(x2, y2), int(a.get("ms", 450)))
+                        self.swipe(f(x1, y1), f(x2, y2), int(a.get("ms", 450)))
                         self.wait(0.8)
                     elif "wait" in a:
                         self._sleep(min(30, float(a["wait"])))
@@ -422,6 +670,7 @@ class Sweeper:
             stay, end = bool(data.get("stay")), self.now() + 300
             while stay and self.now() < end:
                 self._sleep(1)
+                self.action_allowed()
                 nxt = self.pending_commands()
                 if nxt:
                     data = nxt
@@ -451,29 +700,38 @@ class Sweeper:
             if self.r.castle_icon(im):
                 self.tap(CASTLE, 3)
                 break
-            self.d.swipe(pt(700, 500), pt(1000, 350))      # step away so the button becomes the castle
+            self.swipe(pt(700, 500), pt(1000, 350))      # step away so the button becomes the castle
             self.wait(1.5)
             im = self.shot()
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
             for _ in range(2 * int(a[-1])):
-                self.d.swipe(pt(800 - x, 430 - y), pt(800 + x, 430 + y))
+                self.swipe(pt(800 - x, 430 - y), pt(800 + x, 430 + y))
                 self.wait(1.2)
         return True
 
     def open_search(self):
-        for _ in range(2):
-            self.tap(SEARCH, 2)
-            self.tap(MOB_TAB, 1)             # it can open on the resources or camps tab
-            self.tap(MOBS, 1.5)
-            self.d.swipe(SL_LEFT, SL_RIGHT)
-            self.wait(0.8)
-            im = self.shot()
-            if self.r.screen(im) == "search":
-                return self.r.panel(im)[0]
-            if self.to_map() is None:
+        def mob_tab(im):
+            return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
+
+        def finder(im):
+            return self.r.find_text(im, r"^(?:Mobs|Wood|Stone|Ore|Grain)$", (70, 23, 315, 590))
+
+        self.tap(SEARCH)
+        im = self.wait_for(finder, limit=3)
+        if im is None:
+            return None
+        if not mob_tab(im):
+            self.tap(MOB_TAB)
+            if self.wait_for(mob_tab, limit=3) is None:
                 return None
-        return None
+        self.tap(MOBS)
+        im = self.wait_for_screen("search")
+        if im is None:
+            return None
+        self.swipe(SL_LEFT, SL_RIGHT)
+        adjusted = self.wait_for(lambda frame: self.r.screen(frame) == "search" and self.r.panel(frame)[0] is not None)
+        return self.r.panel(adjusted)[0] if adjusted is not None else None
 
     def probe(self, a, top):
         """Search around one spot from the highest level down. Returns (level, number of mobs) or None.
@@ -491,13 +749,18 @@ class Sweeper:
                 lv = new
             if lv is None or lv < self.low:
                 return None
-            self.tap(GO, 2)
-            n = None
-            for _ in range(3):
-                n = self.r.panel(self.shot())[3]
-                if n:
-                    return lv, n
-                self.wait(0.7)
+            self.tap(GO)
+            def search_resolved(frame):
+                level, _, _, count = self.r.panel(frame)
+                if count:
+                    return level == lv
+                return self.r.find_text(frame, r"No suitable land tile", (565, 370, 950, 500))
+
+            result = self.wait_for(search_resolved, limit=3)
+            if result is not None:
+                actual, _, _, count = self.r.panel(result)
+                if count and actual == lv:
+                    return lv, count
             self.empty[(a, lv)] = self.now()
             lv = self.step_down(lv)
         return None
@@ -563,14 +826,109 @@ class Sweeper:
                     queue.pop(0)
 
     # -- sending
+    def concurrency(self):
+        return 1 if self.once else self.plan.get("selection", {}).get("max_concurrent", 1)
+
     def rules(self):
-        return [{**RULE, **r} for r in self.plan.get("sweep", []) if r.get("commander")]
+        selection = self.plan.get("selection", {})
+        includes, excludes = selection_lists(self.plan)
+        raw = {normalized(rule["commander"]): rule for rule in self.plan.get("sweep", [])}
+        rules = [{**RULE, **raw.get(name, {"commander": name})} for name in sorted(includes - excludes)]
+        if selection.get("auto_fill", selection.get("mode") == "auto"):
+            rules.append({**RULE, **selection.get("auto", {})})
+        return rules
+
+    def session(self):
+        session = self.journal["sessions"].get(self.plan.get("session_id"), {})
+        if session and session["binding"] != self.binding:
+            raise ValueError("This session ID belongs to another emulator")
+        return session
+
+    def restore_search(self):
+        session_id = self.plan.get("session_id")
+        key = [session_id, self.binding]
+        if key == self.cache_key:
+            return
+        self.cache_key = key
+        self.empty.clear()
+        self.travel_observations.clear()
+        cache = read_object(P("search_cache.json"), {})
+        if session_id and cache.get("key") == key:
+            for anchor, level, seen in cache.get("empty", []):
+                if self.now() - seen < self.cfg["empty_spot_retry_minutes"] * 60:
+                    self.empty[anchor, level] = seen
+            for name, x, y, seconds, seen in cache.get("travel", []):
+                if self.now() - seen < 300:
+                    self.travel_observations[name, x, y] = seconds, seen
+
+    def save_search(self):
+        if not self.plan.get("session_id"):
+            return
+        observed = sorted(self.empty.items(), key=lambda entry: entry[1])[-128:]
+        travel = sorted(self.travel_observations.items(), key=lambda entry: entry[1][1])[-128:]
+        write_json("search_cache.json", {"key": self.cache_key,
+                   "empty": [[anchor, level, seen] for (anchor, level), seen in observed],
+                   "travel": [[name, x, y, seconds, seen] for (name, x, y), (seconds, seen) in travel]})
+
+    def start_session(self):
+        session_id = self.plan.get("session_id")
+        if session_id and not self.session():
+            sessions = deepcopy(self.journal["sessions"])
+            sessions[session_id] = {"binding": self.binding, "started_at": self.now(),
+                                    "attempted_commanders": [], "reserved_stamina": 0, "totals": metrics()}
+            self.save_journal(self.journal["pending"], self.journal["receipts"], sessions)
+
+    def cap_reason(self, cost=0):
+        caps, session = self.plan.get("caps", {}), self.session()
+        if self.now() - session.get("started_at", self.now()) >= caps.get("max_runtime_minutes", float("inf")) * 60:
+            return "session runtime cap"
+        stamina = session.get("reserved_stamina", 0)
+        ceiling = caps.get("max_stamina", float("inf"))
+        if stamina >= ceiling or stamina + cost > ceiling:
+            return "session stamina cap"
+        outcomes = session.get("totals", {}).get("outcomes", {})
+        if any(outcomes.get(outcome, 0) for outcome in caps.get("stop_on_outcomes", [])):
+            return "session stopped after a configured battle outcome"
+        return ""
+
+    def matchup(self, row, mob, defender_power, cost, seconds, difficulty):
+        reason = self.cap_reason(cost)
+        if reason:
+            return reason, None
+        safety = self.plan.get("safety", {})
+        allowed = {normalized(label) for label in safety.get("allowed_difficulties", VERIFIED_DIFFICULTIES)}
+        if allowed and difficulty not in allowed:
+            return "encounter difficulty unreadable or disallowed", None
+        loss_counts = self.session().get("totals", metrics())["losses"]
+        remaining = None
+        if "max_session_losses" in safety and not loss_counts["unreadable_receipts"]:
+            reserved = sum(march.get("loss_reservation", 0) for march in self.journal["marches"]
+                           if march.get("session_id") == self.plan.get("session_id"))
+            remaining = safety["max_session_losses"] - loss_counts["known_total"] - reserved
+        history = [battle for battle in self.journal["receipts"] if battle["binding"] == self.binding]
+        comparable = comparable_reports(history, row, mob, defender_power)
+        reason = historical_gate(safety, comparable, mob, defender_power, remaining)
+        scoring = self.plan.get("scoring")
+        if reason or not scoring:
+            return reason, None
+        score = target_score(scoring, comparable, cost, seconds)
+        if score is None or score <= 0:
+            return "insufficient profitable reward evidence", None
+        return "", score
 
     def check_row(self, row, mob=None):
         """(rule, '') if the plan lets this army sweep this mob now, otherwise (rule or None, why not)."""
-        rule = next((r for r in self.rules() if plain(r["commander"]) == plain(row["name"])), None)
+        status = roster_status(self.plan, self.session().get("attempted_commanders", []), row["name"])
+        if status:
+            return None, status
+        if occupied(self.journal["marches"], row["name"], mob[1] if mob else None):
+            return None, "commander or target already marching"
+        rules = self.rules()
+        rule = next((r for r in rules if "commander" in r and plain(r["commander"]) == plain(row["name"])), None)
         if rule is None:
-            return None, "not in the plan"
+            rule = {**rules[-1], "commander": row["name"]}
+        elif rule["commander"] == normalized(row["name"]):
+            rule = {**rule, "commander": row["name"]}
         c = self.cmd.setdefault(rule["commander"], {"sweeps": 0, "power_at_start": row["power"]})
         c.update({k: row[k] for k in ("level", "stamina", "power") if row[k] is not None}, seen=time.strftime("%H:%M:%S"))
         why = ""
@@ -591,36 +949,57 @@ class Sweeper:
     def try_send(self, mob):
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
-        level, where = mob[:2]
-        self.tap(SWEEP, 3)
-        im = self.shot()
-        if self.r.screen(im) != "armies":
-            self.to_map()
+        if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
+            return "pending"
+        if occupied(self.journal["marches"], coordinates=mob[1]):
+            return "skip"
+        if self.r.card(self.shot()) != mob:
+            return "error"
+        self.tap(SWEEP, 1)
+        im = self.wait_for_screen("armies")
+        if im is None:
             return "error"
         best, blocked, unsuited, far = None, 0, 0, 0
+        x, y = mob[1]
         for page in range(4):
             rows = [r for r in self.r.armies(im) if r["y"] < 640]
-            for row in rows:
+            def recent_travel(row):
+                seconds, seen = self.travel_observations.get((normalized(row["name"]), x, y), (float("inf"), 0))
+                return seconds if self.now() - seen < 300 else float("inf")
+
+            for row in sorted(rows, key=recent_travel):
                 rule, why = self.check_row(row, mob)
                 if rule is None:
                     continue
                 if why:
-                    unsuited += why in ("mob level", "mob type")
+                    unsuited += why not in ("low stamina", "could not read stamina or power")
                     continue
-                self.tap(pt(243, row["y"] + 75), 1.5)
-                ok, secs, cost = self.r.order(self.shot())
-                if not ok:
+                selected = self.select_order(im, row["name"], row["y"])
+                if selected is None:
                     blocked += 1
-                elif cost and row["stamina"] < cost:
+                    continue
+                im = selected
+                ok, secs, cost = self.r.order(im)
+                if not ok or secs is None or cost is None or cost <= 0:
+                    blocked += 1
+                elif row["stamina"] < cost:
                     self.cmd[rule["commander"]]["waiting_for"] = "low stamina"
                 elif secs > rule["max_march_minutes"] * 60:
                     far += 1
-                elif best is None or secs < best[1]:
-                    best = (row["name"], secs, rule["commander"])
+                else:
+                    self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
+                    why, score = self.matchup(row, mob, self.r.target_power(im), cost, secs, self.r.encounter_difficulty(im))
+                    if why:
+                        unsuited += 1
+                        self.cmd[rule["commander"]]["waiting_for"] = why
+                        continue
+                    rank = (score if score is not None else 0, -secs)
+                    if best is None or rank > best[3]:
+                        best = (row["name"], secs, rule["commander"], rank)
             if best or len(rows) < 3:
                 break
             names = {r["name"] for r in rows}
-            self.d.swipe(pt(243, 640), pt(243, 200))
+            self.swipe(pt(243, 640), pt(243, 200))
             self.wait(1.5)
             im = self.shot()
             if {r["name"] for r in self.r.armies(im) if r["y"] < 640} <= names:
@@ -628,7 +1007,7 @@ class Sweeper:
         if best is None:
             self.tap(BACK, 2)
             return "range" if blocked else "far" if far else "skip" if unsuited else "busy"
-        name, secs, who = best
+        name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
         im = self.shot()
         row = next((r for r in self.r.armies(im) if r["name"] == name), None)
@@ -636,22 +1015,96 @@ class Sweeper:
             self.log("The army list changed while choosing; not sending")
             self.tap(BACK, 2)
             return "error"
-        self.tap(pt(243, row["y"] + 75), 1.5)
-        im = self.shot()
-        ok, secs2, _ = self.r.order(im)
-        if not ok or abs(secs2 - secs) > 30 or not self.highlighted(im, row["y"]):
-            self.log(f"Could not confirm {name} was selected; not sending")
-            self.tap(BACK, 2)
+        im = self.select_order(im, name, row["y"])
+        return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
+
+    def select_order(self, frame, commander, y):
+        def selected(im):
+            if self.r.screen(im) != "armies":
+                return False
+            return any(plain(row["name"]) == plain(commander) and self.highlighted(im, row["y"])
+                       for row in self.r.armies(im))
+
+        if selected(frame):
+            return frame
+        self.tap(pt(243, y + 75))
+        return self.wait_for(selected, limit=2.5)
+
+    def commit_dispatch(self, im, mob, commander, preview_seconds):
+        if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
+            return "pending"
+        level, coordinates, name = mob
+        if not name.strip() or self.r.sweep_target(im) != (level, list(coordinates)):
             return "error"
-        self.tap(SEND, 3)
-        if self.r.screen(self.shot()) == "armies":
-            self.tap(BACK, 2)
+        selected = [row for row in self.r.armies(im) if self.highlighted(im, row["y"])]
+        if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
             return "error"
-        self.sent.append((self.now(), who, level, where))
-        self.cmd[who]["sweeps"] += 1
-        self.log(f"{who} -> level {level} {mob[2] or 'mob'} at {where}, march {secs // 60}:{secs % 60:02d}, "
-                 f"stamina {row['stamina']}")
-        return "sent"
+        row = selected[0]
+        rule, reason = self.check_row(row, mob)
+        ok, seconds, cost = self.r.order(im)
+        defender_power = self.r.target_power(im)
+        if (rule is None or reason or not ok or seconds is None or cost is None or cost <= 0
+                or not 0 <= seconds <= rule["max_march_minutes"] * 60
+                or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
+            return "error"
+        difficulty = self.r.encounter_difficulty(im)
+        reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
+        if reason:
+            return "skip"
+        ready = time.perf_counter_ns()
+        self.action_allowed()
+        session_id = self.plan.get("session_id")
+        sessions = deepcopy(self.journal["sessions"])
+        prior_sessions = self.journal["sessions"]
+        if session_id:
+            session = sessions.setdefault(session_id, {"binding": self.binding, "started_at": self.now(),
+                                                       "attempted_commanders": [], "reserved_stamina": 0, "totals": metrics()})
+            session["reserved_stamina"] = session.get("reserved_stamina", 0) + cost
+            name_key = normalized(row["name"])
+            if name_key not in session["attempted_commanders"]:
+                session["attempted_commanders"].append(name_key)
+        intent = {"binding": self.binding, "plan_revision": self.revision, "plan_id": self.plan.get("plan_id"),
+                  "commander": row["name"], "coordinates": list(coordinates), "level": level,
+                  "mob": name, "stamina": row["stamina"], "cost": cost, "power": row["power"],
+                  "march_seconds": seconds, "attempted_at": self.now(), "session_id": session_id,
+                  "commander_level": row.get("level"), "defender_power": defender_power,
+                  "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
+                  "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
+        self.save_journal(intent, self.journal["receipts"], sessions)
+        try:
+            self.input(self.d.tap, *SEND, ready=ready)
+        except ControlChanged:
+            # action_allowed raised before the device input, so the reservation can be withdrawn.
+            self.save_journal(None, self.journal["receipts"], prior_sessions)
+            raise
+        # Any device timeout or unfamiliar screen leaves the intent pending.
+        self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
+        return "pending"
+
+    def save_journal(self, pending, receipts, sessions=None, marches=None):
+        if sessions is None:
+            sessions = self.journal["sessions"]
+        if marches is None:
+            marches = self.journal["marches"]
+        journal = {"pending": pending, "receipts": receipts[-100:], "sessions": sessions, "marches": marches}
+        write_json("dispatch.json", journal)
+        self.journal = journal
+
+    def wait_for_screen(self, expected, limit=5):
+        return self.wait_for(lambda im: self.r.screen(im) == expected, limit)
+
+    def wait_for(self, predicate, limit=5):
+        started = time.perf_counter_ns()
+        deadline = self.monotonic() + limit
+        while True:
+            im = self.shot()
+            if predicate(im):
+                self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
+                return im
+            if self.monotonic() >= deadline:
+                return None
+            self.action_allowed()
+            self._sleep(0.025)
 
     @staticmethod
     def highlighted(im, y):
@@ -661,31 +1114,80 @@ class Sweeper:
         return c.size > 0 and float(c.mean(axis=2).max(axis=1).mean()) > 150
 
     # -- battle reports
-    def check_reports(self):
-        every, self.last_report = (self.now() - self.last_report) / 60 + 1, self.now()
-        if self.to_map() is None:
-            return
-        self.tap(REPORTS, 5)
+    def check_reports(self, pending=None):
+        if pending is None:
+            pending = self.journal["pending"]
+        if pending is None or pending.get("binding") != self.binding:
+            return False
         im = self.shot()
-        if self.r.screen(im) == "reports":
-            rows = self.r.read(im, 80, 150, 442, 640)
-            for t, x, y in rows:
-                word = t.strip().lower()
-                if word not in ("defeat", "draw"):
-                    continue
-                age = " ".join(u for u, ux, uy in rows if abs(uy - y) < 14 and ux > 300).lower()
-                m = re.search(r"(\d+)\s*m", age)
-                if not ("now" in age or (m and int(m.group(1)) <= every)):
-                    continue
-                self.tap(pt(260, y + 20), 2)
-                txt = self.r.read(self.shot(), 480, 330, 1400, 385)
-                name = " ".join(u for u, ux, _ in txt if ux < 850 and not re.fullmatch(r"\d+", u))
-                name = re.sub(r"^\s*\d+\s*", "", name).strip()
-                lvs = [int(u) for u, ux, _ in txt if ux > 1050 and re.fullmatch(r"\d+", u)]
-                self.results.append({"time": time.strftime("%H:%M"), "result": word, "commander": name or None,
-                                     "mob_level": lvs[0] if lvs else None})
-                self.log(f"{word.capitalize()}: {name or 'unknown'} against level {lvs[0] if lvs else '?'}")
-        self.to_map()
+        screen = self.r.screen(im)
+        if screen == "map" and not self.r.panel(im)[0]:
+            self.tap(REPORTS, 0.8)
+            im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame), limit=6)
+        elif screen != "reports":
+            return False
+        if im is None:
+            return False
+
+        for y, result in self.report_rows(im):
+            if not self.report_highlighted(im, y):
+                self.tap(pt(235, y + 24), 0.65)
+                im = self.wait_for_screen("reports")
+                if im is None:
+                    return False
+            if not self.report_highlighted(im, y):
+                continue
+            battle = self.r.battle_detail(im)
+            if self.matches_report(pending, battle):
+                rewards, losses = self.r.battle_evidence(im)
+                self.record_receipt(pending, battle, result, rewards, losses)
+                return True
+        return False
+
+    def report_rows(self, im):
+        outcomes = {"victory": "victory", "failure": "defeat", "defeat": "defeat", "draw": "draw"}
+        rows = self.r.read(im, 65, 145, 438, 650)
+        return [(y, outcomes[t.strip().lower()]) for t, x, y in rows if x < 300 and t.strip().lower() in outcomes]
+
+    @staticmethod
+    def report_highlighted(im, y):
+        h, w = im.shape[:2]
+        strip = im[int(fy(y - 10) * h):int(fy(y + 50) * h), int(fx(78) * w):int(fx(87) * w)]
+        return strip.size > 0 and float(strip.mean(axis=2).max(axis=1).mean()) > 150
+
+    def matches_report(self, pending, battle):
+        if not battle or not (
+            plain(battle["commander"]) == plain(pending["commander"])
+            and battle["level"] == pending["level"]
+            and battle["coordinates"] == pending["coordinates"]
+            and pending["attempted_at"] <= battle["reported_at"] <= self.now() + 10
+        ):
+            return False
+        return not any(
+            receipt["binding"] == pending["binding"]
+            and receipt["reported_at"] == battle["reported_at"]
+            and receipt["coordinates"] == battle["coordinates"]
+            and plain(receipt["commander"]) == plain(battle["commander"])
+            for receipt in self.journal["receipts"]
+        )
+
+    def record_receipt(self, pending, battle, result, rewards, losses):
+        receipt = {**pending, "reported_at": battle["reported_at"], "result": result,
+                   "rewards": rewards, "losses": losses}
+        sessions = deepcopy(self.journal["sessions"])
+        session_id = pending.get("session_id")
+        if session_id in sessions:
+            record_metrics(sessions[session_id]["totals"], receipt)
+        remaining = [march for march in self.journal["marches"] if march != pending]
+        unresolved = self.journal["pending"]
+        self.save_journal(None if unresolved == pending else unresolved,
+                          [*self.journal["receipts"], receipt], sessions, remaining)
+        where = tuple(receipt["coordinates"])
+        self.sent.append((receipt["reported_at"], receipt["commander"], receipt["level"], where))
+        self.used[where] = self.now() + 1800
+        self.cmd.setdefault(receipt["commander"], {"sweeps": 0})["sweeps"] += 1
+        self.log(f"{result.capitalize()}: {receipt['commander']} against level {receipt['level']} at {where}")
+        self.finished_once = self.once
 
     # -- looking at and outfitting armies
     def open_city_card(self):
@@ -722,7 +1224,7 @@ class Sweeper:
             for r in new:
                 seen.add(plain(r["name"]))
                 yield r
-            self.d.swipe(pt(243, 640), pt(243, 250), 700)
+            self.swipe(pt(243, 640), pt(243, 250), 700)
             self.wait(1.5)
 
     def scan(self):
@@ -754,7 +1256,7 @@ class Sweeper:
                 if set(got) <= set(reserves):
                     break
                 reserves.update(got)
-                self.d.swipe(pt(1050, 690), pt(300, 690), 700)
+                self.swipe(pt(1050, 690), pt(300, 690), 700)
                 self.wait(1.5)
         self.to_map()
         self.st.update(armies=armies, reserves=reserves, scanned=time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -794,7 +1296,7 @@ class Sweeper:
                 if now is None or abs(now - want[k]) <= self.near(want[k]):
                     break
                 pos = lambda n: pt(a + (b - a) * min(1, n / most), y)
-                self.d.swipe(pos(now), pos(want[k]), 900)
+                self.swipe(pos(now), pos(want[k]), 900)
                 self.wait(1)
         got, used, cap = self.r.outfit(self.shot())
         got = {s[0]: s[1] for s in got}
@@ -814,7 +1316,7 @@ class Sweeper:
         pid = str(self.plan.get("plan_id"))
         done = self.st["outfit"].setdefault(pid, {})
         for job in self.plan.get("outfit", []):
-            if job["commander"] in done:
+            if job["commander"] in done or normalized(job["commander"]) in exclusions(self.plan):
                 continue
             self.report(f"outfitting {job['commander']}")
             done[job["commander"]] = res = self.outfit(job)
@@ -827,48 +1329,146 @@ class Sweeper:
     # -- main loop
     def cycle(self):
         self.reload()
+        if self.plan_error or self.plan.get("paused"):
+            self.report("invalid plan; paused" if self.plan_error else "paused")
+            if self.once:
+                self.finished_once, self.exit_code = True, 1
+            else:
+                self._sleep(3)
+            return
+        pending = self.journal["pending"]
+        if pending is not None:
+            self.reconcile_dispatch(pending)
+            return
+        marches = self.journal["marches"]
+        if any(march["binding"] != self.binding for march in marches):
+            self.report("confirmed marches belong to another emulator")
+            self.finished_once, self.exit_code = True, 1
+            return
+        if marches:
+            oldest = min(marches, key=lambda march: march["eta_at"])
+            if (self.once or self.now() >= oldest["eta_at"]) and self.now() >= self.next_report_check:
+                self.next_report_check = self.now() + 10
+                if self.check_reports(oldest):
+                    self.report("battle verified")
+                    return
+            if not available_commands(self.concurrency(), marches, None) or self.once or self.now() > oldest["eta_at"] + 120:
+                self.report("waiting for confirmed marches")
+                if self.once and self.now() > oldest["eta_at"] + 120:
+                    self.finished_once, self.exit_code = True, 1
+                else:
+                    self.nap(5)
+                return
+        self.start_session()
+        self.restore_search()
+        limit = self.cap_reason()
+        if limit:
+            self.report(limit)
+            self.finished_once = True
+            return
+        if any(self.plan.get(feature, {}).get("enabled") for feature in ("refill", "apothecary", "training")) or self.plan.get("troops"):
+            self.report("maintenance requested; verified screen adapter unavailable")
+            if self.once:
+                self.finished_once, self.exit_code = True, 1
+            else:
+                self.nap(15)
+            return
         todo = self.pending_commands()
         if todo:
             self.run_commands(todo)
             return
-        if self.plan.get("scan") and self.st.get("scan_done") != self.plan.get("plan_id"):
-            self.scan()
-            self.st["scan_done"] = self.plan.get("plan_id")
-            self.save_state()
-        if self.plan.get("paused"):
-            self.report("paused")
-            self.nap(15)
-            return
-        self.do_outfits()
+        if not self.once:
+            if self.plan.get("scan") and self.st.get("scan_done") != self.plan.get("plan_id"):
+                self.scan()
+                self.st["scan_done"] = self.plan.get("plan_id")
+                self.save_state()
+            self.do_outfits()
         rules = self.rules()
         if not rules:
             self.report("waiting for a plan")
-            self.nap(15)
+            if self.once:
+                self.finished_once, self.exit_code = True, 1
+            else:
+                self.nap(15)
             return
-        if self.now() - self.last_report > self.cfg["report_check_minutes"] * 60:
-            self.check_reports()
+
         self.report("looking for a mob")
-        self.low = min(r["min_level"] for r in rules)
-        outcomes = set()
-        for mob in self.find(max(r["max_level"] for r in rules)):
+        for mob in self.candidates(rules):
             outcome = self.try_send(mob)
-            outcomes.add(outcome)
-            if outcome == "sent":
-                self.used[mob[1]] = self.now() + 1800
+            if outcome == "pending":
                 self.mark_idle(False)
-                self.report("sent")
+                self.report("awaiting a matching battle report")
+                self.save_search()
                 return
             if self.stop_now():
                 return
-            if outcome == "busy":
-                self.hold(mob)               # the target is ready; wait for an army
+            if outcome == "busy" and not self.once:
+                self.hold(mob)
                 return
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
             self.mark_idle(True)
             self.report()
-        self.log("Nothing the plan allows is in reach right now. Trying again in a minute.")
+        self.save_search()
+        self.log("Nothing the plan allows is in reach right now.")
         self.report("no mobs in reach for this plan")
-        self.nap(60)
+        if self.once or self.plan.get("scoring"):
+            self.finished_once, self.exit_code = True, 1
+        else:
+            self.nap(60)
+
+    def reconcile_dispatch(self, pending):
+        if pending.get("binding") != self.binding:
+            self.report("pending dispatch belongs to another emulator")
+            if self.once:
+                self.finished_once, self.exit_code = True, 1
+            else:
+                self.nap(15)
+            return
+        age = self.now() - pending["attempted_at"]
+        if self.concurrency() > 1 and age < 30:
+            for observation in self.r.observed_sweeping_marches(self.shot()):
+                if (normalized(observation["commander"]) == normalized(pending["commander"])
+                        and observation["coordinates"] == pending["coordinates"]
+                        and 0 <= observation["remaining_seconds"] <= pending["march_seconds"] + 10):
+                    self.save_journal(None, self.journal["receipts"], marches=[
+                        *self.journal["marches"], {**pending, "eta_at": self.now() + observation["remaining_seconds"]}])
+                    self.report("march independently verified")
+                    return
+        first_check = min(30, pending["march_seconds"])
+        if age < first_check:
+            self.nap(min(10, first_check - age))
+            return
+        if self.check_reports():
+            self.report("battle verified")
+            return
+        stale = age > pending["march_seconds"] + 120
+        self.report("dispatch unverified; further sends blocked" if stale else "awaiting a matching battle report")
+        if self.once and stale:
+            self.finished_once, self.exit_code = True, 1
+        else:
+            self.nap(max(30, self.cfg["report_check_minutes"] * 60) if stale else 10)
+
+    def candidates(self, rules):
+        low = min(rule["min_level"] for rule in rules)
+        high = max(rule["max_level"] for rule in rules)
+        scoring = self.plan.get("scoring")
+        if not scoring:
+            self.low = low
+            yield from self.find(high)
+            return
+        session_names = self.session().get("attempted_commanders", [])
+        history = [battle for battle in self.journal["receipts"] if battle["binding"] == self.binding
+                   and not roster_status(self.plan, session_names, battle["commander"])]
+        ranks = profitable_targets(scoring, history)
+        levels = {}
+        for (level, _), score in ranks.items():
+            if low <= level <= high:
+                levels[level] = max(score, levels.get(level, 0))
+        for level in sorted(levels, key=levels.get, reverse=True):
+            self.low = level
+            for mob in self.find(level):
+                if mob[0] == level and (level, normalized(mob[2])) in ranks:
+                    yield mob
 
     def mark_idle(self, idle):
         if idle and self.idle_since is None:
@@ -892,48 +1492,70 @@ class Sweeper:
             nobody = not t and self.cmd and all(c.get("waiting_for") for c in self.cmd.values())
             if self.nap(120 if nobody else max(2, min(45, min(t, default=10)))):
                 return
-            if self.now() - self.last_report > self.cfg["report_check_minutes"] * 60:
-                return
             self.tap(MOB_CENTRED, 2)
             c = self.r.card(self.shot())
             if not c or c[1] != mob[1]:
                 return                       # mob gone or view moved: search again
             out = self.try_send(mob)
-            if out == "sent":
-                self.used[mob[1]] = self.now() + 1800
-                self.report("sent")
+            if out == "pending":
+                self.report("awaiting a matching battle report")
             if out != "busy":
                 return
 
     def run(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
-        while True:
+        while not self.finished_once:
+            if self.stop_requested():
+                self.report("stopped")
+                return 130
             try:
                 if self.updated():
                     self._sleep(3)
                     self.log("The script was updated; restarting")
-                    sys.exit(3)              # start.bat starts it again
+                    return 3                 # start.bat decides whether to restart
                 self.cycle()
                 fails = 0
+            except ControlChanged:
+                if self.stop_requested():
+                    self.report("stopped")
+                    return 130
+                self.report("plan paused or changed")
+                if self.once:
+                    return 1
             except KeyboardInterrupt:
                 self.log("Stopped.")
                 self.report("stopped")
-                return
+                return 130
             except Exception as e:
                 fails += 1
                 self.log(f"Problem: {e!r}")
-                with open(P("errors.log"), "a", encoding="utf-8") as f:
+                error_log = P("errors.log")
+                if os.path.exists(error_log) and os.path.getsize(error_log) > 1_000_000:
+                    os.replace(error_log, P("errors.log.1"))
+                with open(error_log, "a", encoding="utf-8") as f:
                     f.write(traceback.format_exc() + "\n")
                 self.report("error, retrying")
+                if self.once and fails >= 3:
+                    return 1
                 self._sleep(min(120, 5 * fails))
+        return self.exit_code
 
 
 MOB_CENTRED = pt(945, 425)      # backing out of Choose Army leaves the mob here
 
 
-def check(dev, r):
-    im = dev.shot()
+def recognition_frame(im, width=None):
+    if not width:
+        return im
+    h, w = im.shape[:2]
+    if w > width:
+        return cv2.resize(im, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
+    return im
+
+
+def check(dev, r, ocr_width=None):
+    im = recognition_frame(dev.shot(), ocr_width)
     cv2.imwrite(P("check.jpg"), im)
     info = {"adb": dev.adb, "emulator": dev.serial, "game": dev.package, "display": dev.display,
             "picture": [dev.w, dev.h], "screen": r.screen(im), "text": [t for t, _, _ in r.read(im)]}
@@ -943,10 +1565,75 @@ def check(dev, r):
           "Connected, but the game map was not recognised. Open the game on the world map and run this again.")
 
 
+def show_status(watch=False):
+    previous = None
+    while True:
+        report = read_object(P("report.json"), {})
+        if report != previous:
+            print(f"{report.get('updated', '')}  {report.get('state', 'No local run recorded')}")
+            if report.get("plan_error"):
+                print(f"Plan error: {report['plan_error']}")
+            session = report.get("verified_session", {})
+            print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
+            for name, value in report.get("premium_from_sweeps", {}).items():
+                print(f"{name}: {value['known_total']} verified  ({value['unreadable_receipts']} unreadable reports)")
+            for name, army in report.get("sweeping", {}).items():
+                print(f"{name}: {army.get('waiting_for') or 'no recorded block'}")
+            if report.get("pending_dispatch"):
+                pending = report["pending_dispatch"]
+                print(f"Awaiting verification: {pending['commander']} at {pending['coordinates']}")
+            if report.get("confirmed_marches"):
+                print(f"Confirmed active marches: {len(report['confirmed_marches'])}")
+            sys.stdout.flush()
+            previous = report
+        if not watch:
+            return 0
+        time.sleep(1)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run the local RTW mob sweeper.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="Read the current Android screen without tapping")
+    modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
+    modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
+    modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
+    modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
+    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks or Apothecary without tapping")
+    parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
+    args = parser.parse_args(argv)
+    if args.allow_commands and (args.once or args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance):
+        parser.error("--allow-commands requires continuous mode")
+    try:
+        if args.status or args.watch_status:
+            return show_status(args.watch_status)
+        if args.dry_run:
+            plan = load_plan()
+            print(json.dumps({**plan, "paused": plan.get("paused", False),
+                              "sweep": plan.get("sweep", [])}, indent=2))
+            return 0
+        cfg = load_config()
+        if args.inspect_maintenance:
+            dev = Device(cfg)
+            reader = Reader()
+            observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
+            if observed is None:
+                print("Open the Barracks or Apothecary inside Android first. No input was sent.")
+                return 1
+            print(json.dumps(observed, indent=2))
+            return 0
+        if args.check:
+            print("Connecting to the emulator for a read-only screen check...", flush=True)
+            check(Device(cfg), Reader(), cfg.get("ocr_width"))
+            return 0
+        with runner_lock(P("runner.lock")):
+            print("Connecting to the emulator and loading local text recognition...", flush=True)
+            dev = Device(cfg)
+            return Sweeper(dev, Reader(), cfg, once=args.once, commands=args.allow_commands).run()
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Sweeper stopped: {error}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    cfg = load_config()
-    if cfg is None:
-        raise SystemExit("config.json has a mistake in it (often a missing comma or quote).")
-    print("Connecting to the emulator and loading text recognition...", flush=True)
-    dev, reader = Device(cfg), Reader()
-    check(dev, reader) if "--check" in sys.argv else Sweeper(dev, reader, cfg).run()
+    sys.exit(main())

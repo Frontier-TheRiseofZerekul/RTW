@@ -3,7 +3,7 @@
 Works with any emulator that offers ADB. BlueStacks, LDPlayer, MuMu, Nox and MEmu are
 found automatically; for anything else set adb_serial (and adb_path if needed) in config.json.
 """
-import glob, os, re, shutil, subprocess, sys
+import glob, os, re, shutil, struct, subprocess, sys
 import cv2, numpy as np
 
 # Where each emulator keeps its own adb, under an install folder on any drive.
@@ -97,6 +97,12 @@ class Device:
     def __init__(self, cfg, log=print):
         self.package, self.display, self.capture_id = None, 0, None
         self.w = self.h = 0
+        port = cfg.get("adb_server_port")
+        if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError("adb_server_port must be an integer from 1 to 65535")
+        self.server = ["-P", str(port)] if port is not None else []
+        self.capture_mode = cfg.get("capture_mode", "png")
+        self.raw_supported = self.capture_mode == "raw"
         self.connect(cfg, log)
         if cfg.get("display_id") is not None:
             self.display = cfg["display_id"]
@@ -109,7 +115,7 @@ class Device:
     # -- adb
     def run(self, *a, timeout=20):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        return subprocess.run([self.adb, *a], capture_output=True, timeout=timeout, creationflags=flags)
+        return subprocess.run([self.adb, *self.server, *a], capture_output=True, timeout=timeout, creationflags=flags)
 
     def sh(self, cmd, timeout=20):
         return self.run("-s", self.serial, "exec-out", cmd, timeout=timeout).stdout
@@ -126,9 +132,11 @@ class Device:
 
     def connect(self, cfg, log):
         """Pick the emulator whose game is on screen; failing that, any that has the game."""
-        ports = bluestacks_ports()
-        for v in PORTS.values():
-            ports += [p for p in v if p not in ports]
+        ports = []
+        if not cfg.get("adb_serial"):
+            ports = bluestacks_ports()
+            for known_ports in PORTS.values():
+                ports += [port for port in known_ports if port not in ports]
         tried, holders = [], []
         adbs = find_adbs(cfg.get("adb_path", ""))
         # Keep to one adb: mixing versions makes them restart each other's server.
@@ -188,9 +196,27 @@ class Device:
 
     # -- screen and touch. Positions are fractions of the picture, so any resolution works.
     def grab(self, cid):
-        raw = self.sh("screencap -p" + (f" -d {cid}" if cid is not None else ""))
+        display = f" -d {cid}" if cid is not None else ""
+        if self.raw_supported:
+            im = self.decode_raw(self.sh("screencap" + display))
+            if im is not None:
+                return im
+            # An older emulator may not provide the verified RGBA layout.
+            self.raw_supported = False
+        raw = self.sh("screencap -p" + display)
         i = raw.find(b"\x89PNG")
         return cv2.imdecode(np.frombuffer(raw[i:], np.uint8), 1) if i >= 0 else None
+
+    @staticmethod
+    def decode_raw(raw):
+        if len(raw) < 16:
+            return None
+        width, height, pixel_format, _ = struct.unpack_from("<IIII", raw)
+        if not (0 < width <= 8192 and 0 < height <= 8192 and pixel_format == 1
+                and len(raw) == 16 + width * height * 4):
+            return None
+        rgba = np.frombuffer(raw, np.uint8, offset=16).reshape(height, width, 4)
+        return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
     def shot(self):
         if self.capture_id is None:
@@ -213,11 +239,17 @@ class Device:
 
     def tap(self, x, y):
         d = f"-d {self.display} " if self.display else ""
-        self.sh(f"input {d}tap {int(x * self.w)} {int(y * self.h)}")
+        self.checked_input(f"input {d}tap {int(x * self.w)} {int(y * self.h)}")
 
     def swipe(self, a, b, ms=450):
         d = f"-d {self.display} " if self.display else ""
-        self.sh(f"input {d}swipe {int(a[0]*self.w)} {int(a[1]*self.h)} {int(b[0]*self.w)} {int(b[1]*self.h)} {ms}")
+        self.checked_input(f"input {d}swipe {int(a[0]*self.w)} {int(a[1]*self.h)} {int(b[0]*self.w)} {int(b[1]*self.h)} {ms}")
+
+    def checked_input(self, command):
+        result = self.run("-s", self.serial, "shell", command)
+        if result.returncode or result.stderr.strip():
+            error = result.stderr.decode(errors="replace").strip()
+            raise RuntimeError(f"Android input response could not be verified: {error or result.returncode}")
 
 
 def open_ports(ports):

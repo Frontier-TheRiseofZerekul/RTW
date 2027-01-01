@@ -1,0 +1,145 @@
+import unittest
+
+from control import validate_plan
+from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
+                         reconcile_training, troop_override)
+from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, historical_gate, metrics,
+                    occupied, record_metrics, reward_rates, roster_status, supported_win_floor, target_score)
+
+
+SAFETY = {"allowed_difficulties": ["Evenly matched"], "min_verified_battles": 4, "min_supported_win_percent": 55,
+          "max_losses_per_battle": 50, "max_session_losses": 90}
+MOB = (40, (5, 6), "Marshal")
+ROW = {"name": "A", "level": 43, "power": 70940}
+BATTLE = {"commander": "A", "commander_level": 43, "mob": "Marshal", "defender_power": 51810, "power": 70940,
+          "level": 40, "observation_version": OBSERVATION_VERSION, "result": "victory",
+          "rewards": {"gems": 72, "mathom_coins": 1, "commander_xp": 4000}, "resource_costs": {"wood": 4},
+          "losses": 20, "cost": 20, "attempted_at": 100, "reported_at": 180}
+
+
+class CommanderPolicyTests(unittest.TestCase):
+    def test_manual_automatic_and_hybrid_rosters(self):
+        for selection, roster, expected in [
+            ({"include": ["A", "B"], "exclude": ["C"], "max_total_commanders": 5}, [], {"A", "B"}),
+            ({"include": [], "exclude": ["C"], "auto_fill": True, "max_total_commanders": 5}, [], {"A", "B", "D", "E", "F", "G"}),
+            ({"include": ["A", "B"], "exclude": ["C"], "auto_fill": True, "max_total_commanders": 5},
+             ["d", "e", "f"], {"A", "B", "D", "E", "F"}),
+            ({"include": ["A", "B"], "exclude": ["C"], "auto_fill": True, "max_total_commanders": 5},
+             ["d", "e", "f", "b"], {"A", "B", "D", "E", "F"}),
+        ]:
+            with self.subTest(selection=selection, roster=roster):
+                plan = validate_plan({"session_id": "fixture", "selection": selection, "safety": SAFETY})
+                actual = {name for name in "ABCDEFG" if not roster_status(plan, roster, name)}
+                self.assertEqual(actual, expected)
+
+    def test_rejects_overlap_excess_includes_and_missing_auto_evidence(self):
+        for plan in [
+            {"selection": {"include": ["Balín"], "exclude": ["Balin"]}},
+            {"selection": {"include": ["A", "B"], "max_total_commanders": 1}},
+            {"selection": {"max_total_commanders": 5, "auto_fill": True}},
+            {"safety": {"allowed_difficulties": ["made up difficulty"]}},
+        ]:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                validate_plan({"session_id": "fixture", **plan})
+
+    def test_legacy_roster_can_exclude_a_listed_commander(self):
+        plan = validate_plan({"sweep": [{"commander": "A"}], "selection": {"exclude": ["A"]}})
+        self.assertEqual(roster_status(plan, [], "A"), "commander excluded")
+
+    def test_ambiguous_march_does_not_release_capacity(self):
+        active = [{**BATTLE, "coordinates": [5, 6]}]
+        self.assertEqual(available_commands(2, active, {}), 0)
+        self.assertEqual(available_commands(2, active, None), 1)
+        self.assertTrue(occupied(active, "a", (2, 3)))
+        self.assertTrue(occupied(active, "B", (5, 6)))
+        self.assertFalse(occupied(active, "B", (2, 3)))
+
+    def test_calibration_requires_comparable_versioned_reports_and_keeps_unknown_unknown(self):
+        records = [BATTLE] * 4 + [{**BATTLE, "observation_version": 0}, {**BATTLE, "power": 60000}]
+        matched = comparable_reports(records, ROW, MOB, 51810)
+        self.assertEqual(len(matched), 4)
+        self.assertLess(supported_win_floor(4, 4), 1)
+        self.assertEqual(historical_gate(SAFETY, matched, MOB, 51810, 53), "")
+        self.assertIn("session loss", historical_gate(SAFETY, matched, MOB, 51810, 49))
+        self.assertIn("insufficient", historical_gate(SAFETY, matched[:2], MOB, 51810, 53))
+        self.assertIn("unavailable", historical_gate(SAFETY, matched[:3] + [{**BATTLE, "losses": None}], MOB, 51810, 53))
+        self.assertIn("exceed", historical_gate(SAFETY, matched[:3] + [{**BATTLE, "losses": 80}], MOB, 51810, 60))
+
+    def test_scoring_uses_weighted_verified_net_and_real_effort(self):
+        weights = {"reward_weights": {"gems": 4, "mathom_coins": 8, "commander_xp": 1},
+                   "resource_cost_weights": {"wood": 3}, "loss_weight": 5, "min_verified_battles": 2}
+        score = target_score(weights, [BATTLE, BATTLE], 20, 120)
+        self.assertAlmostEqual(score, (72 * 4 + 8 + 4000 - 4 * 3 - 20 * 5) / 22)
+        self.assertIsNone(target_score(weights, [BATTLE, {**BATTLE, "rewards": {"gems": 72}}], 20, 120))
+        self.assertIsNone(target_score(weights, [BATTLE, {**BATTLE, "resource_costs": {}}], 20, 120))
+
+    def test_metrics_keep_zero_and_unreadable_separate(self):
+        totals = metrics()
+        record_metrics(totals, BATTLE)
+        record_metrics(totals, {**BATTLE, "result": "draw", "rewards": {"gems": 0}, "losses": None})
+        self.assertEqual(totals["outcomes"], {"victory": 1, "defeat": 0, "draw": 1})
+        self.assertEqual(totals["rewards"]["gems"], {"known_total": 72, "verified_receipts": 2, "unreadable_receipts": 0})
+        self.assertEqual(totals["rewards"]["mathom_coins"]["unreadable_receipts"], 1)
+        self.assertEqual(totals["commanders"]["a"]["commander_xp"]["known_total"], 4000)
+        self.assertEqual(reward_rates(totals, 3700)["gems"]["per_hour"], 72)
+        self.assertIsNone(reward_rates(totals, 3700)["mathom_coins"]["per_hour"])
+
+
+class MaintenanceTests(unittest.TestCase):
+    def test_hybrid_exact_fill_respects_required_type_and_manual_quantities(self):
+        result = allocate_troops({"include": ["B"], "exclude": ["C"], "manual": {"A": 2}, "auto_fill": True,
+                                  "reserves": {"B": 2}, "global_reserve": 15},
+                                 17, {"A": 1}, {"A": 10, "B": 7, "C": 5, "D": 10},
+                                 {"A": 2, "B": 6, "C": 1, "D": 7}, {"A", "B", "C", "D"}, 5)
+        self.assertEqual(result, {"a": 1, "b": 1, "d": 1})
+
+    def test_manual_automatic_unavailable_and_impossible_allocations(self):
+        fixture = (10, {}, {"A": 10, "B": 10}, {"A": 1, "B": 3}, {"A", "B"}, 10)
+        self.assertEqual(allocate_troops({"manual": {"B": 3}}, *fixture), {"b": 3})
+        self.assertEqual(allocate_troops({"auto_fill": True}, *fixture), {"a": 1, "b": 3})
+        for policy in ({"include": ["C"]}, {"manual": {"B": 4}}, {"auto_fill": True, "exclude": ["A"]}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                allocate_troops(policy, *fixture)
+
+    def test_commander_override_preserves_global_reserve_floor_and_required_types(self):
+        policy = troop_override({"include": ["Militia"], "reserves": {"Militia": 100}, "manual": {"Militia": 2}},
+                                {"include": ["Dwarven Footmen"], "reserves": {"militia": 30}})
+        self.assertEqual(policy["reserves"]["militia"], 100)
+        self.assertEqual(set(policy["include"]), {"Militia", "Dwarven Footmen"})
+        self.assertEqual(policy["manual"], {"militia": 2})
+        with self.assertRaises(ValueError):
+            troop_override({"include": ["Militia"]}, {"exclude": ["militia"]})
+
+    def test_training_timer_requires_an_authoritative_free_read(self):
+        busy = {"id": "1", "state": "busy", "remaining_seconds": 240, "observed_at": 10}
+        free = {"id": "1", "state": "free", "observed_at": 250}
+        self.assertEqual(due_training_slot(busy, 10, []), ("wait", 250))
+        self.assertEqual(due_training_slot(free, 250, ["1"]), ("reconcile", None))
+        self.assertEqual(due_training_slot(free, 251, []), ("refresh", 251))
+        self.assertEqual(due_training_slot(free, 250, []), ("can_plan", None))
+
+    def test_training_batch_is_capped_and_needs_exact_queue_receipt(self):
+        config = {"auto_fill": True, "include": ["Militia"], "exclude": ["Other"], "max_units": 50,
+                  "resource_reserves": {"grain": 100}, "max_spend": {"grain": 30}, "unit_reserves": {"Militia": 5}}
+        batch = choose_training(config, {"Militia": 0}, {"grain": 130}, {"grain": 10}, {},
+                                {"Militia": 100}, {"Militia": {"grain": 2}})
+        self.assertEqual(batch, {"troop": "Militia", "quantity": 10, "spend": {"grain": 20}})
+        intent = {**batch, "queue_id": "1", "previous_job_id": "old", "at": 5}
+        self.assertIsNone(reconcile_training(intent, {"id": "1", "state": "busy"}))
+        self.assertIsNone(reconcile_training(intent, {**batch, "id": "1", "state": "busy", "job_id": "old", "observed_at": 7}))
+        verified = reconcile_training(intent, {**batch, "id": "1", "state": "busy", "job_id": "new", "observed_at": 7})
+        self.assertEqual(verified["observed_job_id"], "new")
+
+    def test_healing_threshold_reserve_and_owned_speedup_cap(self):
+        policy = {"enabled": True, "threshold_percent": 80, "max_resource_spend": {"grain": 25},
+                  "reserves": {"grain": 50}, "speedups": {"enabled": True, "max_items_per_session": 1, "keep_items": 3}}
+        observation = {"capacity": 100, "used": 80, "heal_cost": {"grain": 20}, "heal_units": 20,
+                       "resources": {"grain": 70}}
+        self.assertFalse(apothecary_due(policy, None, 100))
+        self.assertIsNone(choose_healing(policy, {**observation, "used": 79}, {}, 0))
+        self.assertIsNone(choose_healing(policy, observation, {"grain": 6}, 0))
+        self.assertEqual(choose_healing(policy, observation, {}, 0)["units"], 20)
+        active = {**observation, "job_active": True, "remaining_seconds": 60, "owned_speedups": 4}
+        self.assertEqual(choose_healing(policy, active, {}, 0), {"action": "owned_speedup", "items": 1})
+        self.assertIsNone(choose_healing(policy, active, {}, 1))
+        self.assertIsNone(choose_healing(policy, {**active, "owned_speedups": 3}, {}, 0))

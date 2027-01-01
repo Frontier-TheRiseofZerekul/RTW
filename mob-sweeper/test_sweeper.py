@@ -1,0 +1,393 @@
+"""Deterministic tests. No emulator, host input, or network access."""
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from control import ControlChanged, read_object, runner_lock, validate_plan
+import numpy as np
+import sweeper as s
+
+
+TIME = 1798801400
+MOB = 40, (120, 340), "Marshal"
+PLAN = {"plan_id": "test", "sweep": [{"commander": "Isildur", "min_level": 30, "max_level": 45,
+                                     "min_stamina": 30, "min_power": 60000, "max_march_minutes": 5}]}
+ROW = {"name": "Isildur", "y": 130, "stamina": 150, "power": 70940, "level": 43}
+
+
+class Device:
+    serial, package, display = "fixture", "com.familia.lotr", 0
+
+    def __init__(self):
+        self.taps = []
+        self.frame = "armies"
+        self.failure = None
+
+    def tap(self, x, y):
+        self.taps.append((x, y))
+        if self.failure:
+            raise self.failure
+        if (x, y) == s.SWEEP:
+            self.frame = "armies"
+        if (x, y) == s.SEND:
+            self.frame = "reports"
+
+    def shot(self):
+        return self.frame
+
+
+class Reader:
+    target = (40, [120, 340])
+    row = ROW
+    order_data = (True, 279, 20)
+    outcome = "Victory"
+
+    def screen(self, frame):
+        return frame
+
+    def card(self, frame):
+        return MOB if frame == "map" else None
+
+    def sweep_target(self, frame):
+        return self.target if frame == "armies" else None
+
+    def armies(self, frame):
+        return [self.row]
+
+    def order(self, frame):
+        return self.order_data
+
+    def observed_sweeping_marches(self, frame):
+        return ()
+
+    def encounter_difficulty(self, frame):
+        return "evenly matched"
+
+    def target_power(self, frame):
+        return 51810
+
+    def battle_evidence(self, frame):
+        return {"gems": 72, "commander_xp": 39988}, 20
+
+    def battle_detail(self, frame):
+        return {"commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 82}
+
+    def read(self, frame, *box):
+        return [(self.outcome, 200, 180)]
+
+
+class SweepTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        paths = patch.object(s, "HERE", folder.name)
+        paths.start()
+        self.addCleanup(paths.stop)
+        self.device, self.reader = Device(), Reader()
+        self.now = TIME
+        s.write_json("plan.json", PLAN)
+        self.bot = self.make_bot()
+
+    def make_bot(self, once=False):
+        bot = s.Sweeper(self.device, self.reader, s.CONFIG, clock=lambda: self.now,
+                        sleep=lambda seconds: None, once=once, monotonic=lambda: self.now)
+        bot.reload()
+        bot.highlighted = lambda frame, y: y == 130
+        bot.report_highlighted = lambda frame, y: y == 180
+        bot.last_snapshot = float("inf")
+        return bot
+
+    def commit(self):
+        return self.bot.commit_dispatch(self.device.frame, MOB, "Isildur", 279)
+
+    def journal(self):
+        return read_object(s.P("dispatch.json"), {})
+
+    def test_preview_or_unknown_ack_does_not_count_as_sent(self):
+        self.assertEqual(self.commit(), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(self.bot.sent, [])
+        self.assertEqual(self.journal()["pending"]["cost"], 20)
+        self.device.frame = "unknown"
+        self.now += 180
+        self.assertFalse(self.bot.check_reports())
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_lost_adb_response_and_restart_block_a_second_send(self):
+        self.device.failure = TimeoutError("response lost")
+        with self.assertRaises(TimeoutError):
+            self.commit()
+        self.bot = self.make_bot()
+        self.assertEqual(self.commit(), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertIsNotNone(self.journal()["pending"])
+
+    def test_receipt_survives_restart_and_duplicate_report_is_rejected(self):
+        self.commit()
+        restarted = self.make_bot(once=True)
+        self.now += 100
+        pending = self.journal()["pending"]
+        self.assertTrue(restarted.check_reports())
+        journal = self.journal()
+        self.assertIsNone(journal["pending"])
+        self.assertEqual(journal["receipts"][0]["result"], "victory")
+        self.assertTrue(restarted.finished_once)
+        later = self.make_bot()
+        self.assertFalse(later.matches_report(pending, self.reader.battle_detail("reports")))
+        self.assertFalse(later.check_reports())
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_unrelated_report_remains_unverified(self):
+        self.commit()
+        self.now += 100
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Isildur", "coordinates": [119, 340], "level": 40, "reported_at": TIME + 82}
+        self.assertFalse(self.bot.check_reports())
+        self.assertEqual(self.journal()["receipts"], [])
+
+    def test_old_report_cannot_confirm_current_dispatch(self):
+        self.commit()
+        self.now += 100
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME - 1}
+        self.assertFalse(self.bot.check_reports())
+
+    def test_defeat_and_draw_are_matched_to_the_dispatch(self):
+        for game_label, expected in (("Failure", "defeat"), ("Draw", "draw")):
+            with self.subTest(label=game_label):
+                self.device.frame = "armies"
+                self.reader.outcome = game_label
+                start = self.now
+                self.reader.battle_detail = lambda frame: {
+                    "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": start + 82}
+                self.assertEqual(self.commit(), "pending")
+                self.now += 100
+                self.assertTrue(self.bot.check_reports())
+                self.assertEqual(self.journal()["receipts"][-1]["result"], expected)
+
+    def test_wrong_screen_target_commander_and_unreadable_order_cannot_send(self):
+        cases = [
+            ("map", self.reader.target, ROW, self.reader.order_data),
+            ("armies", (39, [120, 340]), ROW, self.reader.order_data),
+            ("armies", (40, [121, 340]), ROW, self.reader.order_data),
+            ("armies", self.reader.target, {**ROW, "name": "Balin"}, self.reader.order_data),
+            ("armies", self.reader.target, {**ROW, "power": None}, self.reader.order_data),
+            ("armies", self.reader.target, {**ROW, "stamina": None}, self.reader.order_data),
+            ("armies", self.reader.target, ROW, (True, None, 20)),
+            ("armies", self.reader.target, ROW, (True, 279, None)),
+            ("armies", self.reader.target, ROW, (True, 279, 151)),
+            ("armies", self.reader.target, ROW, (True, 301, 20)),
+        ]
+        for frame, target, row, order in cases:
+            with self.subTest(frame=frame, target=target, row=row, order=order):
+                self.device.frame = frame
+                self.reader.target, self.reader.row, self.reader.order_data = target, row, order
+                self.assertEqual(self.commit(), "error")
+                self.assertEqual(self.journal(), {})
+                self.assertEqual(self.device.taps, [])
+
+    def test_cancel_while_writing_intent_never_calls_android(self):
+        original = self.bot.save_journal
+
+        def pause_after_save(pending, receipts, sessions=None):
+            original(pending, receipts, sessions)
+            if pending:
+                s.write_json("plan.json", {**PLAN, "paused": True})
+
+        self.bot.save_journal = pause_after_save
+        with self.assertRaises(ControlChanged):
+            self.commit()
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.device.taps, [])
+
+    def test_dispatch_journal_write_failure_keeps_game_untouched(self):
+        with patch.object(self.bot, "save_journal", side_effect=OSError("disk unavailable")):
+            with self.assertRaises(OSError):
+                self.commit()
+        self.assertEqual(self.device.taps, [])
+
+    def test_same_plan_id_edit_is_detected(self):
+        s.write_json("plan.json", {**PLAN, "sweep": [{"commander": "Balin"}]})
+        with self.assertRaises(ControlChanged):
+            self.commit()
+        self.assertEqual(self.device.taps, [])
+
+    def test_paused_and_malformed_plans_beat_scan_commands_and_outfit(self):
+        s.write_json("commands.json", {"id": "blocked", "actions": [{"tap": [50, 50]}]})
+        self.bot.commands = True
+        self.bot.scan = lambda: self.fail("scan ran")
+        self.bot.do_outfits = lambda: self.fail("outfit ran")
+        self.bot.run_commands = lambda todo: self.fail("commands ran")
+        s.write_json("plan.json", {**PLAN, "paused": True, "scan": True})
+        self.bot.cycle()
+        Path(s.P("plan.json")).write_text("{", encoding="utf-8")
+        self.bot.cycle()
+        self.assertEqual(self.bot.rules(), [])
+        self.assertIsNotNone(self.bot.plan_error)
+        self.assertEqual(self.device.taps, [])
+
+    def test_plan_schema_rejects_malformed_bounds(self):
+        invalid = [
+            {**PLAN, "paused": "false"},
+            {**PLAN, "outfit": [{"commander": "Isildur", "units": {"Unit": -1}}]},
+            {**PLAN, "sweep": [{"commander": "Isildur", "max_level": 1, "min_level": 20}]},
+            {**PLAN, "sweep": [{"commander": "Isildur", "min_stamina": True}]},
+        ]
+        for plan in invalid:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                validate_plan(plan)
+
+    def test_dry_run_uses_cli_without_connecting_and_rejects_bad_plan(self):
+        with patch.object(s, "Device", side_effect=AssertionError("connected")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.main(["--dry-run"]), 0)
+            Path(s.P("plan.json")).write_text("[]", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(s.main(["--dry-run"]), 1)
+
+    def test_once_exits_after_one_verified_battle(self):
+        self.replay_once()
+
+    def replay_once(self):
+        bot = self.make_bot(once=True)
+        self.device.frame = "map"
+        bot.find = lambda _: iter([MOB, MOB])
+        bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Isildur", "coordinates": [120, 340], "level": 40,
+            "reported_at": min(self.now, self.journal()["pending"]["attempted_at"] + 82)}
+        self.assertEqual(bot.run(), 0)
+        self.assertEqual(self.device.taps.count(s.SEND), 1)
+        self.assertTrue(bot.finished_once)
+        self.assertEqual(self.journal()["receipts"][0]["result"], "victory")
+        return bot
+
+    def test_unknown_confirmation_difficulty_blocks_dispatch(self):
+        self.reader.encounter_difficulty = lambda frame: None
+        self.assertEqual(self.commit(), "skip")
+        self.assertEqual(self.device.taps, [])
+
+    def test_session_stamina_and_commander_caps_survive_restart(self):
+        plan = {**PLAN, "session_id": "caps", "caps": {"max_stamina": 20},
+                "selection": {"include": ["Isildur"], "max_total_commanders": 1}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.start_session()
+        self.assertEqual(self.commit(), "pending")
+        self.now += 100
+        restarted = self.make_bot()
+        self.assertTrue(restarted.check_reports())
+        self.assertEqual(restarted.session()["reserved_stamina"], 20)
+        self.assertEqual(restarted.session()["attempted_commanders"], ["isildur"])
+        self.assertEqual(restarted.session()["totals"]["rewards"]["gems"]["known_total"], 72)
+        restarted.cycle()
+        self.assertEqual(restarted.state, "session stamina cap")
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_proven_march_releases_other_slots_but_not_same_commander_or_target(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2},
+                                  "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        self.reader.observed_sweeping_marches = lambda frame: [
+            {"commander": "Isildur", "coordinates": [120, 340], "remaining_seconds": 82},
+        ]
+        self.bot.reconcile_dispatch(self.journal()["pending"])
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(len(self.journal()["marches"]), 1)
+        self.device.frame = "armies"
+        self.assertEqual(self.commit(), "error")
+        self.reader.target = (40, [121, 340])
+        self.reader.row = {**ROW, "name": "Balin"}
+        self.assertEqual(self.bot.commit_dispatch("armies", (40, (121, 340), "Marshal"), "Balin", 279), "pending")
+        restarted = self.make_bot()
+        self.assertEqual(len(restarted.journal["marches"]), 1)
+        self.assertEqual(restarted.journal["pending"]["commander"], "Balin")
+        self.assertEqual(self.device.taps, [s.SEND, s.SEND])
+
+    def test_search_cache_restores_scoped_observations_and_expires(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "cache"})
+        self.bot.reload()
+        self.bot.restore_search()
+        self.bot.empty["home", 40] = self.now
+        self.bot.travel_observations["isildur", 120, 340] = (279, self.now)
+        self.bot.save_search()
+        other = self.make_bot()
+        other.restore_search()
+        self.assertIn(("home", 40), other.empty)
+        self.assertIn(("isildur", 120, 340), other.travel_observations)
+        self.now += 600
+        other = self.make_bot()
+        other.restore_search()
+        self.assertEqual(other.empty, {})
+        self.assertEqual(other.travel_observations, {})
+
+    def test_runner_lock_is_exclusive_across_processes(self):
+        lock = s.P("runner.lock")
+        command = [
+            sys.executable, "-c",
+            "import sys; from control import runner_lock; runner_lock(sys.argv[1]).__enter__()", lock,
+        ]
+        with runner_lock(lock):
+            blocked = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("already owns", blocked.stderr)
+        with runner_lock(lock):
+            pass
+
+
+class OcrTests(unittest.TestCase):
+    def test_receipt_parser_replays_observed_report_layout(self):
+        reader = s.Reader.__new__(s.Reader)
+        boxes = {
+            (915, 23, 1438, 97): [("2030/02/02 03:04:05 (UTC)", 1120, 72), ("(120,340)", 1350, 72)],
+            (532, 341, 853, 388): [("Isildur", 668, 359)],
+            (1070, 341, 1220, 396): [("40 Brigand", 1170, 369)],
+        }
+        reader.read = lambda im, *box: boxes[box]
+        result = reader.battle_detail("simulated report")
+        self.assertEqual(result["coordinates"], [120, 340])
+        self.assertEqual(result["commander"], "Isildur")
+        self.assertEqual(result["level"], 40)
+
+    def test_ocr_cache_reuses_only_the_same_frame_and_crop(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.frame, reader.crops = None, {}
+        calls = []
+        reader._recognize = lambda frame, *box: calls.append((frame, box)) or [("map", 300, 500)]
+        first, second = object(), object()
+        reader.read(first)
+        reader.read(first)
+        reader.read(first, 100, 100, 500, 500)
+        reader.read(second)
+        self.assertEqual(len(calls), 3)
+
+    def test_queue_counters_fail_closed_on_hourglass_prefix_or_missing_count(self):
+        self.assertEqual(s.Reader.panel_capacity([("0/4", 0, 0)], limit=20), {"used": 0, "capacity": 4})
+        self.assertIsNone(s.Reader.panel_capacity([("80/4", 0, 0)], limit=20))
+        self.assertIsNone(s.Reader.panel_capacity([], limit=20))
+        self.assertEqual(s.Reader.panel_capacity([("137.5/200", 0, 0)], decimal=True), {"used": 137.5, "capacity": 200})
+
+    def test_raw_screenshot_rejects_unqualified_header_and_preserves_pixels(self):
+        import struct
+        from emulator import Device
+        data = bytes([255, 0, 5, 255, 0, 7, 24, 255])
+        self.assertIsNone(Device.decode_raw(struct.pack("<IIII", 2, 1, 2, 0) + data))
+        self.assertIsNone(Device.decode_raw(struct.pack("<IIII", 2, 1, 1, 0) + data[:4]))
+        actual = Device.decode_raw(struct.pack("<IIII", 2, 1, 1, 0) + data)
+        self.assertEqual(actual.tolist(), [[[5, 0, 255], [24, 7, 0]]])
+
+    def test_highlight_requires_actual_brightness_in_expected_region(self):
+        image = np.zeros((796, 1420, 3), dtype=np.uint8)
+        self.assertFalse(s.Sweeper.report_highlighted(image, 177))
+        image[138:205, 63] = 225
+        self.assertTrue(s.Sweeper.report_highlighted(image, 177))
+        self.assertFalse(s.Sweeper.report_highlighted(image, 279))
+
+
+if __name__ == "__main__":
+    unittest.main()

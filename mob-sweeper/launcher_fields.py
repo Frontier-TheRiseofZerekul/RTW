@@ -1,0 +1,133 @@
+"""The form layout for the local sweeper launcher. Validation stays in control.py."""
+RULE = {
+    "min_level": ("Minimum mob level", "int"),
+    "max_level": ("Maximum mob level", "int"),
+    "min_stamina": ("Minimum stamina", "int"),
+    "min_power": ("Minimum army power", "int"),
+    "max_march_minutes": ("Maximum march minutes", "int"),
+    "avoid": ("Avoid mob types", "names"),
+}
+NAMED_RULE = {"commander": ("Commander", "commander"), **RULE}
+TROOP_FIELDS = {
+    "include": ("Required troops", "troops"),
+    "exclude": ("Excluded troops", "troops"),
+    "manual": ("Manual unit counts", "counts"),
+    "auto_fill": ("Automatically fill available capacity", "bool"),
+    "reserves": ("Reserve floors by troop type", "counts"),
+    "global_reserve": ("Total reserve floor", "int"),
+}
+PAGES = {
+    "Commanders": {
+        "": {
+            "plan_id": ("Plan name", "text"), "session_id": ("Session ID", "text"),
+            "paused": ("Plan paused", "bool"), "scan": ("Scan armies and reserves once", "bool"),
+        },
+        "selection": {
+            "include": ("Named commanders", "commanders"),
+            "exclude": ("Excluded commanders", "commanders"),
+            "auto_fill": ("Fill remaining slots automatically", "bool"),
+            "max_total_commanders": ("Total commander slots", "int"),
+            "max_concurrent": ("Requested simultaneous marches", "int"),
+        },
+        "selection.auto": RULE,
+        " ": {"sweep": ("Per-commander sweep rules", "rows", NAMED_RULE)},
+    },
+    "Risk & rewards": {
+        "safety": {
+            "allowed_difficulties": ("Allowed difficulty labels", "difficulty"),
+            "min_verified_battles": ("Minimum comparable battles", "int"),
+            "min_supported_win_percent": ("Minimum supported win rate (%)", "int"),
+            "max_losses_per_battle": ("Maximum troops lost per battle", "int"),
+            "max_session_losses": ("Session loss limit", "int"),
+        },
+        "scoring": {
+            "min_verified_battles": ("Minimum comparable reward reports", "int"),
+            "reward_weights": ("Reward priorities", "counts"),
+            "resource_cost_weights": ("Resource cost weights", "counts"),
+            "loss_weight": ("Troop loss weight", "int"),
+            "stamina_weight": ("Stamina weight", "int"),
+            "minute_weight": ("Time weight", "int"),
+        },
+        "caps": {
+            "max_stamina": ("Session stamina limit", "int"),
+            "max_runtime_minutes": ("Session runtime limit (minutes)", "int"),
+            "stop_on_outcomes": ("Stop on these battle outcomes", "outcomes"),
+        },
+    },
+    "Troops": {
+        "troops": {
+            **TROOP_FIELDS,
+            "commanders": ("Commander troop overrides", "records", TROOP_FIELDS),
+        },
+        "refill": {
+            "enabled": ("Request automatic refill", "bool"),
+            "reserves": ("Refill stock floors", "counts"),
+            "max_units_per_session": ("Session refill limit", "int"),
+        },
+        " ": {"outfit": ("Legacy explicit outfit jobs", "rows", {
+            "commander": ("Commander", "commander"), "units": ("Unit counts", "counts")})},
+    },
+    "Apothecary": {
+        "apothecary": {
+            "enabled": ("Request automatic healing", "bool"),
+            "threshold_percent": ("Occupancy threshold (%)", "int"),
+            "reserves": ("Healing resource reserves", "counts"),
+            "max_resource_spend": ("Healing spend limits", "counts"),
+        },
+        "apothecary.speedups": {
+            "enabled": ("Allow owned speedups in healing plan", "bool"),
+            "max_items_per_session": ("Speedup limit per session", "int"),
+            "keep_items": ("Protected speedups", "int"),
+        },
+    },
+    "Barracks": {
+        "training": {
+            "enabled": ("Request automatic training", "bool"),
+            "queues": ("Designated queues", "names"),
+            "include": ("Allowed troop types", "troops"),
+            "exclude": ("Excluded troop types", "troops"),
+            "priorities": ("Priority order", "troops"),
+            "quantities": ("Manual batch sizes", "counts"),
+            "auto_fill": ("Fill roster demand automatically", "bool"),
+            "unit_reserves": ("Desired unit reserves", "counts"),
+            "resource_reserves": ("Resource reserve floors", "counts"),
+            "max_spend": ("Session resource spend limits", "counts"),
+            "max_units": ("Session training unit limit", "int"),
+        },
+    },
+    "Connection": {
+        "": {
+            "adb_path": ("ADB executable", "file"),
+            "adb_serial": ("Android device or loopback serial", "text"),
+            "adb_server_port": ("Local ADB server port", "int"),
+            "display_id": ("Android display ID", "int"),
+            "package": ("Game package", "text"),
+            "capture_mode": ("ADB capture format", "choice", ("png", "raw")),
+            "ocr_width": ("OCR width limit (pixels)", "int"),
+            "lag_seconds": ("Extra wait after inputs (seconds)", "float"),
+            "search_from_stationed_armies": ("Search from stationed armies", "bool"),
+            "search_rings": ("Search rings", "int"),
+            "spots_to_compare": ("Spots to compare", "int"),
+            "empty_spot_retry_minutes": ("Retry empty spots after (minutes)", "int"),
+            "report_check_minutes": ("Retry overdue reports after (minutes)", "int"),
+        },
+    },
+}
+SECTION_NAMES = {
+    "": "Session", " ": "Named jobs", "selection": "Commander selection",
+    "selection.auto": "Rules for automatically filled slots", "safety": "Encounter requirements",
+    "scoring": "Verified reward scoring", "caps": "Session caps",
+    "troops": "Army composition", "refill": "Refill planner",
+    "apothecary": "Healing planner", "apothecary.speedups": "Owned speedups",
+    "training": "Training planner",
+}
+TOOLTIPS = {
+    "session_id": "Keep the same ID to carry session limits across a restart.",
+    "max_total_commanders": "Named commanders reserve slots. Automatic choices use only the remaining slots.",
+    "max_concurrent": "Live play stays at one march until independent routes can be verified.",
+    "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
+    "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
+    "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
+    "ocr_width": "Downscale the image for text recognition; Android input coordinates keep their original scale.",
+    "capture_mode": "Raw captures can be faster. Unsupported Android formats fall back to PNG.",
+}

@@ -13,3 +13,8 @@ status.json
 *.jpg
 check.json
 *.log
+
+dispatch.json
+runner.lock
+*.log.1
+search_cache.json

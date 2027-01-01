@@ -1,0 +1,153 @@
+"""Local plan validation, atomic storage, and single-runner locking."""
+import contextlib
+import json
+import os
+import tempfile
+
+
+class ControlChanged(Exception):
+    """The plan was changed or paused before an action."""
+
+
+def atomic_json(path, data):
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary_path = tempfile.mkstemp(prefix="sweeper-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=1, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
+
+
+@contextlib.contextmanager
+def runner_lock(path):
+    # Keep the lock file in place. The OS releases the byte lock when the process dies.
+    with open(path, "a+b") as lock:
+        lock.seek(0, os.SEEK_END)
+        if not lock.tell():
+            lock.write(b"\0")
+            lock.flush()
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("A sweeper already owns this folder's runner lock") from error
+        yield
+
+
+def fields(value, allowed, label):
+    if not isinstance(value, dict) or value.keys() - allowed:
+        raise ValueError(f"{label} must be an object with only documented fields")
+
+
+def integer(value, minimum, maximum, label):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError(f"{label} must be an integer from {minimum} to {maximum}")
+
+
+def text(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be nonempty text")
+
+
+def validate_plan(value):
+    from policy import check_policy
+    from maintenance import validate_maintenance
+    fields(value, {"plan_id", "session_id", "paused", "scan", "outfit", "sweep",
+                   "selection", "safety", "scoring", "caps", "refill", "apothecary", "troops", "training"}, "plan")
+    if "plan_id" in value:
+        text(value["plan_id"], "plan_id")
+    for key in ("paused", "scan"):
+        if key in value and type(value[key]) is not bool:
+            raise ValueError(f"{key} must be true or false")
+    for key in ("outfit", "sweep"):
+        jobs = value.get(key, [])
+        if not isinstance(jobs, list):
+            raise ValueError(f"{key} must be an array")
+        seen = set()
+        for row in jobs:
+            check_row(row, key)
+            name = row["commander"].strip().casefold()
+            if name in seen:
+                raise ValueError(f"{key} lists {row['commander']} more than once")
+            seen.add(name)
+    if (value.get("scan") or value.get("outfit")) and not value.get("plan_id"):
+        raise ValueError("scan and outfit require a plan_id")
+    check_policy(value, check_row)
+    validate_maintenance(value)
+    return value
+
+
+def check_row(row, key):
+    bounds = {
+        "min_level": (1, 99),
+        "max_level": (1, 99),
+        "min_stamina": (0, 200),
+        "min_power": (0, 1_000_000_000),
+        "max_march_minutes": (1, 1440),
+    }
+    allowed = {"commander", "units"} if key == "outfit" else {"commander", "avoid", *bounds}
+    fields(row, allowed, f"{key} entry")
+    text(row.get("commander"), "commander")
+    if key == "outfit":
+        units = row.get("units")
+        if not isinstance(units, dict) or not units:
+            raise ValueError("outfit units must be a nonempty object")
+        for name, count in units.items():
+            text(name, "unit name")
+            integer(count, 0, 1_000_000, f"count for {name}")
+        return
+    for name, (minimum, maximum) in bounds.items():
+        if name in row:
+            integer(row[name], minimum, maximum, name)
+    if row.get("min_level", 1) > row.get("max_level", 99):
+        raise ValueError("min_level exceeds max_level")
+    avoid = row.get("avoid", [])
+    if not isinstance(avoid, list):
+        raise ValueError("avoid must be an array")
+    for name in avoid:
+        text(name, "mob name")
+
+
+def read_object(path, default):
+    try:
+        with open(path, encoding="utf-8-sig") as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        return default
+    if not isinstance(value, dict):
+        raise ValueError(f"{os.path.basename(path)} must contain a JSON object")
+    return value
+
+def validate_config(config):
+    bounds = {"search_rings": (0, 3), "spots_to_compare": (1, 100),
+              "empty_spot_retry_minutes": (1, 1440), "report_check_minutes": (1, 1440),
+              "adb_server_port": (1, 65535), "display_id": (0, 1_000_000)}
+    optional = {"adb_server_port", "display_id"}
+    fields(config, {*bounds, "search_from_stationed_armies", "lag_seconds", "adb_path", "adb_serial",
+                    "package", "capture_mode", "ocr_width"}, "connection settings")
+    for key, (minimum, maximum) in bounds.items():
+        if key in config and not (key in optional and config[key] is None):
+            integer(config[key], minimum, maximum, key)
+    if "search_from_stationed_armies" in config and type(config["search_from_stationed_armies"]) is not bool:
+        raise ValueError("search_from_stationed_armies must be true or false")
+    lag = config.get("lag_seconds", 0)
+    if type(lag) not in (int, float) or not 0 <= lag <= 60:
+        raise ValueError("lag_seconds must be between 0 and 60")
+    for key in ("adb_path", "adb_serial", "package"):
+        if key in config and not isinstance(config[key], str):
+            raise ValueError(f"{key} must be text")
+    if config.get("capture_mode", "png") not in ("png", "raw"):
+        raise ValueError("capture_mode must be png or raw")
+    if config.get("ocr_width") is not None:
+        integer(config["ocr_width"], 1280, 3840, "ocr_width")
+    return config

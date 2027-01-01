@@ -1,0 +1,121 @@
+{
+  "plan_id": "hybrid-example",
+  "session_id": "example-season",
+  "paused": true,
+  "selection": {
+    "include": [
+      "Isildur",
+      "Gandalf the White"
+    ],
+    "exclude": [
+      "Balin"
+    ],
+    "auto_fill": true,
+    "max_total_commanders": 5,
+    "max_concurrent": 2,
+    "auto": {
+      "min_level": 25,
+      "max_level": 40,
+      "min_stamina": 30,
+      "min_power": 60000,
+      "max_march_minutes": 5,
+      "avoid": [
+        "Mumakil"
+      ]
+    }
+  },
+  "sweep": [
+    {
+      "commander": "Isildur",
+      "min_level": 35,
+      "max_level": 40,
+      "min_power": 70000
+    }
+  ],
+  "safety": {
+    "allowed_difficulties": [
+      "Evenly matched"
+    ],
+    "min_verified_battles": 5,
+    "min_supported_win_percent": 60,
+    "max_losses_per_battle": 80,
+    "max_session_losses": 280
+  },
+  "scoring": {
+    "min_verified_battles": 5,
+    "reward_weights": {
+      "mathom_coins": 25,
+      "gems": 5,
+      "commander_xp": 1
+    },
+    "resource_cost_weights": {
+      "wood": 1,
+      "grain": 1
+    },
+    "loss_weight": 4,
+    "stamina_weight": 1,
+    "minute_weight": 5
+  },
+  "caps": {
+    "max_stamina": 100,
+    "max_runtime_minutes": 120,
+    "stop_on_outcomes": [
+      "defeat"
+    ]
+  },
+  "refill": {
+    "enabled": false,
+    "reserves": {
+      "Militia": 2000
+    },
+    "max_units_per_session": 400
+  },
+  "apothecary": {
+    "enabled": false,
+    "threshold_percent": 80,
+    "reserves": {
+      "grain": 25000
+    },
+    "max_resource_spend": {
+      "grain": 10000
+    },
+    "speedups": {
+      "enabled": false,
+      "max_items_per_session": 2,
+      "keep_items": 10
+    }
+  },
+  "training": {
+    "enabled": false,
+    "queues": [
+      "barracks-1"
+    ],
+    "include": [
+      "Militia",
+      "Dwarven Footmen"
+    ],
+    "exclude": [
+      "Archer"
+    ],
+    "priorities": [
+      "Dwarven Footmen",
+      "Militia"
+    ],
+    "quantities": {
+      "Militia": 200
+    },
+    "auto_fill": true,
+    "unit_reserves": {
+      "Dwarven Footmen": 100
+    },
+    "resource_reserves": {
+      "grain": 25000,
+      "ore": 25000
+    },
+    "max_spend": {
+      "grain": 10000,
+      "ore": 10000
+    },
+    "max_units": 800
+  }
+}

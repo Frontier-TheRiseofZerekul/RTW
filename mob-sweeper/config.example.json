@@ -7,6 +7,9 @@
   "lag_seconds": 0,
   "adb_path": "",
   "adb_serial": "",
+  "adb_server_port": null,
+  "capture_mode": "png",
+  "ocr_width": null,
   "display_id": null,
   "package": ""
 }

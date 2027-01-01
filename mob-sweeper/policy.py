@@ -1,0 +1,359 @@
+"""Deterministic selection, evidence gates and sweep telemetry."""
+import math
+import unicodedata
+
+from control import fields, integer, text
+
+
+REWARDS = ("wood", "stone", "ore", "grain", "gold", "commander_xp", "ring_xp", "gems", "mathom_coins")
+OUTCOMES = ("victory", "defeat", "draw")
+VERIFIED_DIFFICULTIES = {"evenly matched"}
+OBSERVATION_VERSION = 1
+SCORE_REWARDS = ("mathom_coins", "gems", "commander_xp", "wood", "stone", "ore", "grain", "gold")
+
+
+def normalized(name):
+    decomposed = unicodedata.normalize("NFD", name)
+    return "".join(char for char in decomposed if unicodedata.category(char) != "Mn").casefold().strip()
+
+
+def enabled(value, label):
+    if type(value) is not bool:
+        raise ValueError(f"{label} must be true or false")
+
+
+def counts(value, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    for name, count in value.items():
+        text(name, label)
+        integer(count, 0, 1_000_000_000, name)
+
+
+def check_policy(plan, check_sweep_rule):
+    if "session_id" in plan:
+        text(plan["session_id"], "session_id")
+    selection = plan.get("selection", {})
+    fields(selection, {"mode", "include", "exclude", "auto_fill", "auto", "max_concurrent", "max_total_commanders"}, "selection")
+    mode = selection.get("mode", "specified")
+    if mode not in ("specified", "auto"):
+        raise ValueError("selection.mode must be specified or auto")
+    if "auto_fill" in selection:
+        enabled(selection["auto_fill"], "selection.auto_fill")
+        if "mode" in selection and selection["auto_fill"] != (mode == "auto"):
+            raise ValueError("selection.mode and auto_fill disagree")
+    auto_fill = selection.get("auto_fill", mode == "auto")
+    include, exclude = selection_lists(plan)
+    if "include" in selection and include & exclude:
+        raise ValueError("selection.include and selection.exclude overlap")
+    include -= exclude
+    if "max_concurrent" in selection:
+        integer(selection["max_concurrent"], 1, 40, "max_concurrent")
+    cap = selection.get("max_total_commanders")
+    if cap is not None:
+        integer(cap, 1, 40, "max_total_commanders")
+        text(plan.get("session_id"), "session_id is required with max_total_commanders")
+        if len(include) > cap:
+            raise ValueError("included commander count exceeds max_total_commanders")
+    if auto_fill:
+        if cap is None:
+            raise ValueError("auto_fill requires max_total_commanders")
+        auto = selection.get("auto", {})
+        fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "max_march_minutes", "avoid"}, "selection.auto")
+        check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
+        required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
+        if not isinstance(plan.get("safety"), dict) or not required <= plan["safety"].keys():
+            raise ValueError("auto_fill requires a supported win threshold, minimum evidence and per-battle loss limit")
+    elif "auto" in selection:
+        raise ValueError("selection.auto requires auto_fill")
+    if "include" in selection and any(normalized(row["commander"]) not in include for row in plan.get("sweep", [])):
+        raise ValueError("sweep overrides must name an included commander")
+
+    caps = plan.get("caps", {})
+    fields(caps, {"max_stamina", "max_runtime_minutes", "stop_on_outcomes"}, "caps")
+    if caps:
+        text(plan.get("session_id"), "session_id is required with session caps")
+    for key in ("max_stamina", "max_runtime_minutes"):
+        if key in caps:
+            integer(caps[key], 0, 1_000_000_000, key)
+    stop_on_outcomes = caps.get("stop_on_outcomes", [])
+    if not isinstance(stop_on_outcomes, list) or any(outcome not in OUTCOMES for outcome in stop_on_outcomes):
+        raise ValueError("stop_on_outcomes must list victory, defeat, or draw")
+
+    safety = plan.get("safety", {})
+    fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
+                    "max_session_losses", "allowed_difficulties"}, "safety")
+    for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
+                         ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000)):
+        if key in safety:
+            integer(safety[key], 1 if key == "min_verified_battles" else 0, maximum, key)
+    if safety:
+        allowed = safety.get("allowed_difficulties")
+        if not isinstance(allowed, list) or not allowed:
+            raise ValueError("safety requires allowed_difficulties")
+        for difficulty in allowed:
+            text(difficulty, "difficulty label")
+            if normalized(difficulty) not in VERIFIED_DIFFICULTIES:
+                raise ValueError(f"difficulty label has no verified observation: {difficulty}")
+    if "max_session_losses" in safety:
+        text(plan.get("session_id"), "session_id is required with max_session_losses")
+        if "max_losses_per_battle" not in safety:
+            raise ValueError("max_session_losses requires max_losses_per_battle")
+
+    scoring = plan.get("scoring", {})
+    fields(scoring, {"min_verified_battles", "reward_weights", "resource_cost_weights", "loss_weight",
+                     "stamina_weight", "minute_weight"}, "scoring")
+    if scoring:
+        if not safety.get("allowed_difficulties"):
+            raise ValueError("scoring requires allowed_difficulties")
+        integer(scoring.get("min_verified_battles", 3), 1, 100, "scoring.min_verified_battles")
+        for key, allowed in (("reward_weights", set(SCORE_REWARDS)),
+                             ("resource_cost_weights", {"wood", "stone", "ore", "grain", "gold"})):
+            weights = scoring.get(key, {})
+            fields(weights, allowed, key)
+            counts(weights, key)
+        for key in ("loss_weight", "stamina_weight", "minute_weight"):
+            integer(scoring.get(key, 0), 0, 1_000_000, key)
+        if not any(scoring.get("reward_weights", {}).values()):
+            raise ValueError("scoring requires at least one positive reward weight")
+        if scoring.get("stamina_weight", 1) + scoring.get("minute_weight", 1) == 0:
+            raise ValueError("scoring requires a positive stamina or minute weight")
+
+    refill = plan.get("refill", {})
+    fields(refill, {"enabled", "reserves", "max_units_per_session"}, "refill")
+    enabled(refill.get("enabled", False), "refill.enabled")
+    counts(refill.get("reserves", {}), "reserve troop type")
+    if "max_units_per_session" in refill:
+        integer(refill["max_units_per_session"], 0, 1_000_000, "max_units_per_session")
+    if refill.get("enabled") and (not refill.get("reserves") or "max_units_per_session" not in refill):
+        raise ValueError("automatic refill requires explicit reserves and a session refill cap")
+
+    apothecary = plan.get("apothecary", {})
+    fields(apothecary, {"enabled", "threshold_percent", "reserves", "max_resource_spend", "speedups"}, "apothecary")
+    enabled(apothecary.get("enabled", False), "apothecary.enabled")
+    counts(apothecary.get("reserves", {}), "healing reserve resource")
+    counts(apothecary.get("max_resource_spend", {}), "healing resource cap")
+    if apothecary.get("enabled") and not apothecary.get("max_resource_spend"):
+        raise ValueError("automatic healing requires explicit resource spend caps")
+    if "threshold_percent" in apothecary:
+        integer(apothecary["threshold_percent"], 1, 100, "threshold_percent")
+    if apothecary.get("enabled") and "threshold_percent" not in apothecary:
+        raise ValueError("automatic healing requires an apothecary fullness threshold")
+    speedups = apothecary.get("speedups", {})
+    fields(speedups, {"enabled", "max_items_per_session", "keep_items"}, "apothecary.speedups")
+    enabled(speedups.get("enabled", False), "apothecary.speedups.enabled")
+    for key in ("max_items_per_session", "keep_items"):
+        if key in speedups:
+            integer(speedups[key], 0, 1_000_000, key)
+    if speedups.get("enabled") and (
+        not apothecary.get("enabled") or not {"max_items_per_session", "keep_items"} <= speedups.keys()
+    ):
+        raise ValueError("speedups require healing, an item cap and a protected item reserve")
+
+
+def selection_lists(plan):
+    selection = plan.get("selection", {})
+    groups = []
+    for key in ("include", "exclude"):
+        values = selection.get(key, [row["commander"] for row in plan.get("sweep", [])] if key == "include" else [])
+        if not isinstance(values, list):
+            raise ValueError(f"selection.{key} must be an array")
+        for name in values:
+            text(name, f"selection.{key} commander")
+        names = {normalized(name) for name in values}
+        if len(names) != len(values):
+            raise ValueError(f"selection.{key} repeats a commander")
+        groups.append(names)
+    return groups
+
+
+def exclusions(plan):
+    return selection_lists(plan)[1]
+
+
+def roster_status(plan, names, commander):
+    include, exclude = selection_lists(plan)
+    name = normalized(commander)
+    selection = plan.get("selection", {})
+    auto_fill = selection.get("auto_fill", selection.get("mode") == "auto")
+    if name in exclude:
+        return "commander excluded"
+    if name not in include and not auto_fill:
+        return "not in the plan"
+    cap = selection.get("max_total_commanders")
+    if cap is not None and len(names) > cap:
+        return "previous commander reservations exceed the new session cap"
+    if cap is None or name in names:
+        return ""
+    reserved = include - exclude - set(names) - {name}
+    if len(names) + len(reserved) >= cap:
+        return "session commander limit (including reserved named slots)"
+    return ""
+
+
+def supported_win_floor(wins, samples):
+    """One-sided 95% Wilson lower bound on the observed sample, not a forecast."""
+    z = 1.6448536269514722
+    fraction = wins / samples
+    square = z * z
+    margin = z * math.sqrt((fraction * (1 - fraction) + square / (4 * samples)) / samples)
+    return max(0.0, (fraction + square / (2 * samples) - margin) / (1 + square / samples))
+
+
+def comparable_reports(receipts, row, mob, defender_power):
+    level, _, name = mob
+    return [battle for battle in receipts
+            if battle.get("observation_version") == OBSERVATION_VERSION
+            and normalized(battle["commander"]) == normalized(row["name"])
+            and normalized(battle["mob"]) == normalized(name) and battle["level"] == level
+            and battle.get("defender_power") == defender_power
+            and battle.get("power") == row["power"]
+            and row.get("level") is not None and battle.get("commander_level") == row["level"]]
+
+
+def historical_gate(criteria, comparable, mob, defender_power, remaining_losses):
+    if not criteria:
+        return ""
+    if type(defender_power) is not int or defender_power <= 0 or not mob[2].strip():
+        return "target stats unreadable"
+    if not ({"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"} & criteria.keys()):
+        return ""
+    need = criteria.get("min_verified_battles", 1)
+    if len(comparable) < need:
+        return "insufficient comparable verified battles"
+    minimum = criteria.get("min_supported_win_percent")
+    wins = sum(battle["result"] == "victory" for battle in comparable)
+    if minimum is not None and supported_win_floor(wins, len(comparable)) * 100 < minimum:
+        return "verified win history below threshold"
+    limit = criteria.get("max_losses_per_battle")
+    if limit is not None:
+        losses = [battle.get("losses") for battle in comparable]
+        if any(type(loss) is not int or loss < 0 for loss in losses):
+            return "verified loss counts unavailable"
+        if max(losses) > limit:
+            return "verified losses exceed limit"
+        if "max_session_losses" in criteria and (remaining_losses is None or remaining_losses < limit):
+            return "insufficient verified session loss budget"
+    return ""
+
+
+def target_score(settings, samples, stamina, seconds):
+    """Rank comparable verified returns. Missing values are not modeled as zero."""
+    if not settings:
+        return None
+    gains = {key: weight for key, weight in settings["reward_weights"].items() if weight}
+    costs = {key: weight for key, weight in settings.get("resource_cost_weights", {}).items() if weight}
+    loss_weight = settings.get("loss_weight", 0)
+    profits = []
+    for sample in samples:
+        earned = sample.get("rewards", {})
+        spent = sample.get("resource_costs", {})
+        loss = sample.get("losses")
+        amounts = [earned.get(key) for key in gains] + [spent.get(key) for key in costs]
+        if loss_weight:
+            amounts.append(loss)
+        if any(type(amount) is not int or amount < 0 for amount in amounts):
+            continue
+        profit = sum(weight * earned[key] for key, weight in gains.items())
+        profit -= sum(weight * spent[key] for key, weight in costs.items())
+        if loss_weight:
+            profit -= loss_weight * loss
+        profits.append(profit)
+    if len(profits) < settings.get("min_verified_battles", 3):
+        return None
+    effort = stamina * settings.get("stamina_weight", 1) + seconds / 60 * settings.get("minute_weight", 1)
+    return sum(profits) / len(profits) / effort if effort > 0 else None
+
+
+def metrics():
+    return {"completed": 0, "spent_stamina": 0, "first_dispatch_at": None, "last_battle_at": None, "outcomes": {outcome: 0 for outcome in OUTCOMES}, "commanders": {},
+            "rewards": {key: empty_total() for key in REWARDS},
+            "resource_costs": {key: empty_total() for key in REWARDS}, "losses": empty_total()}
+
+
+def empty_total():
+    return {"known_total": 0, "verified_receipts": 0, "unreadable_receipts": 0}
+
+
+def add_total(total, amount):
+    if type(amount) is int and amount >= 0:
+        total["known_total"] += amount
+        total["verified_receipts"] += 1
+    else:
+        total["unreadable_receipts"] += 1
+
+
+def record_metrics(totals, receipt):
+    totals["completed"] += 1
+    totals["spent_stamina"] = totals.get("spent_stamina", 0) + receipt["cost"]
+    first = totals.get("first_dispatch_at")
+    totals["first_dispatch_at"] = min(first, receipt["attempted_at"]) if first is not None else receipt["attempted_at"]
+    totals["last_battle_at"] = max(totals.get("last_battle_at") or 0, receipt["reported_at"])
+    totals["outcomes"][receipt["result"]] += 1
+    commander = totals["commanders"].setdefault(normalized(receipt["commander"]), {
+        "name": receipt["commander"], "completed": 0, "commander_xp": empty_total(), "losses": empty_total(),
+    })
+    commander["completed"] += 1
+    cost_totals = totals.setdefault("resource_costs", {})
+    for key in REWARDS:
+        add_total(totals["rewards"][key], receipt.get("rewards", {}).get(key))
+        if key not in cost_totals:
+            cost_totals[key] = empty_total()
+            cost_totals[key]["unreadable_receipts"] = totals["completed"] - 1
+        add_total(cost_totals[key], receipt.get("resource_costs", {}).get(key))
+    add_total(commander["commander_xp"], receipt.get("rewards", {}).get("commander_xp"))
+    add_total(totals["losses"], receipt.get("losses"))
+    add_total(commander["losses"], receipt.get("losses"))
+
+
+def reward_rates(totals, now):
+    first = totals.get("first_dispatch_at")
+    hours = max(0, now - first) / 3600 if first is not None else 0
+    stamina = totals.get("spent_stamina", 0)
+    by_type = {}
+    for key, entry in totals["rewards"].items():
+        complete = not entry["unreadable_receipts"]
+        verified = entry["known_total"]
+        costs = totals.get("resource_costs", {}).get(key)
+        net = verified - costs["known_total"] if complete and costs and not costs["unreadable_receipts"] else None
+        by_type[key] = {"per_stamina": verified / stamina if complete and stamina else None,
+                        "per_hour": verified / hours if complete and hours else None,
+                        "net_per_stamina": net / stamina if net is not None and stamina else None,
+                        "net_per_hour": net / hours if net is not None and hours else None}
+    return by_type
+
+
+def available_commands(requested, marches, pending):
+    """Only positively acknowledged marches may share an active dispatch session."""
+    if pending is not None:
+        return 0
+    return max(0, requested - len(marches))
+
+
+def occupied(marches, commander=None, coordinates=None):
+    return any(
+        (commander is not None and normalized(march["commander"]) == normalized(commander))
+        or (coordinates is not None and march["coordinates"] == list(coordinates))
+        for march in marches
+    )
+
+
+def profitable_targets(settings, history):
+    """Order target classes by comparable verified net return. Recheck current stats before sending."""
+    groups = {}
+    for battle in history:
+        if battle.get("observation_version") != OBSERVATION_VERSION or not battle.get("defender_power"):
+            continue
+        key = (normalized(battle["commander"]), normalized(battle["mob"]), battle["level"],
+               battle.get("commander_level"), battle["power"], battle["defender_power"])
+        groups.setdefault(key, []).append(battle)
+    wanted = {}
+    for key, reports in groups.items():
+        units = len(reports)
+        stamina = sum(report["cost"] for report in reports) / units
+        seconds = sum(max(1, report["reported_at"] - report["attempted_at"]) for report in reports) / units
+        score = target_score(settings, reports, stamina, seconds)
+        if score is not None and score > 0:
+            target = key[2], key[1]
+            wanted[target] = max(score, wanted.get(target, 0))
+    return wanted

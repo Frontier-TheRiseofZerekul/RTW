@@ -1,0 +1,255 @@
+"""Deterministic troop, healing and training planners. No game input."""
+from control import fields, integer, text
+from policy import counts, enabled, normalized
+
+
+TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "reserves", "global_reserve"}
+
+
+def troop_policy(raw):
+    fields(raw, TROOP_FIELDS, "troops")
+    names = {}
+    for key in ("include", "exclude"):
+        collection = raw.get(key, [])
+        if not isinstance(collection, list):
+            raise ValueError(f"troops.{key} must be an array")
+        for name in collection:
+            text(name, f"troops.{key}")
+        names[key] = {normalized(name) for name in collection}
+        if len(names[key]) != len(collection):
+            raise ValueError(f"troops.{key} repeats a troop type")
+    enabled(raw.get("auto_fill", False), "troops.auto_fill")
+    for key in ("manual", "reserves"):
+        counts(raw.get(key, {}), f"troops.{key}")
+        if len({normalized(name) for name in raw.get(key, {})}) != len(raw.get(key, {})):
+            raise ValueError(f"troops.{key} repeats a troop type")
+    if names["include"] & names["exclude"]:
+        raise ValueError("included and excluded troop types overlap")
+    manual = raw.get("manual", {})
+    if any(normalized(name) in names["exclude"] for name in manual):
+        raise ValueError("manual allocation uses an excluded troop")
+    if any(count == 0 and normalized(name) in names["include"] for name, count in manual.items()):
+        raise ValueError("required troops must have a positive allocation")
+    integer(raw.get("global_reserve", 0), 0, 1_000_000_000, "troops.global_reserve")
+
+
+def troop_override(base, override):
+    merged = {**base, **override}
+    for key in ("include", "exclude"):
+        combined = {normalized(name): name for name in (*base.get(key, []), *override.get(key, []))}
+        merged[key] = list(combined.values())
+    reserves = {normalized(name): count for name, count in base.get("reserves", {}).items()}
+    for name, count in override.get("reserves", {}).items():
+        key = normalized(name)
+        reserves[key] = max(count, reserves.get(key, 0))
+    merged["reserves"] = reserves
+    merged["manual"] = {normalized(name): count
+                        for rules in (base.get("manual", {}), override.get("manual", {}))
+                        for name, count in rules.items()}
+    merged["global_reserve"] = max(base.get("global_reserve", 0), override.get("global_reserve", 0))
+    troop_policy(merged)
+    return merged
+
+
+def validate_maintenance(plan):
+    troops = plan.get("troops", {})
+    fields(troops, {*TROOP_FIELDS, "commanders"}, "troops")
+    base = {key: value for key, value in troops.items() if key != "commanders"}
+    troop_policy(base)
+    overrides = troops.get("commanders", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("troops.commanders must be an object")
+    if len({normalized(name) for name in overrides}) != len(overrides):
+        raise ValueError("troops.commanders repeats a commander")
+    for name, override in overrides.items():
+        text(name, "commander")
+        fields(override, TROOP_FIELDS, name)
+        troop_policy(override)
+        troop_override(base, override)
+
+    training = plan.get("training", {})
+    fields(training, {"enabled", "include", "exclude", "quantities", "auto_fill", "priorities", "queues",
+                      "unit_reserves", "resource_reserves", "max_spend", "max_units"}, "training")
+    enabled(training.get("enabled", False), "training.enabled")
+    troop_policy({key: training[key] for key in ("include", "exclude", "auto_fill") if key in training}
+                 | {"manual": training.get("quantities", {})})
+    for key in ("quantities", "unit_reserves", "resource_reserves", "max_spend"):
+        counts(training.get(key, {}), f"training.{key}")
+    queues = training.get("queues", [])
+    priorities = training.get("priorities", [])
+    for key, values in (("queues", queues), ("priorities", priorities)):
+        if not isinstance(values, list):
+            raise ValueError(f"training.{key} must be an array")
+        for value in values:
+            text(value, f"training.{key}")
+        if len(set(values)) != len(values):
+            raise ValueError(f"training.{key} repeats a name")
+    if "max_units" in training:
+        integer(training["max_units"], 0, 1_000_000, "training.max_units")
+    if training.get("enabled"):
+        text(plan.get("session_id"), "training requires a session_id")
+        if not queues or not training.get("max_spend") or "max_units" not in training:
+            raise ValueError("training needs designated queues and per-session spend and unit limits")
+
+
+def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):
+    """Plan increments using verified inventory, capacity, and an exact refill budget."""
+    troop_policy(policy)
+    integer(capacity, 1, 100_000, "verified army command capacity")
+    integer(refill_remaining, 0, 1_000_000, "remaining refill budget")
+    counts(army, "current army")
+    counts(stock, "stock")
+    counts(command_cost, "command cost")
+    eligible = {normalized(name) for name in eligible}
+    army, stock, command_cost = (
+        {normalized(name): count for name, count in mapping.items()} for mapping in (army, stock, command_cost))
+    include, exclude = ({normalized(name) for name in policy.get(key, [])} for key in ("include", "exclude"))
+    if exclude & {name for name, number in army.items() if number}:
+        raise ValueError("existing army contains an excluded troop; no automatic replacement")
+    floors = {normalized(name): count for name, count in policy.get("reserves", {}).items()}
+    available = {name: max(0, count - floors.get(name, 0)) for name, count in stock.items()
+                 if name in eligible and name not in exclude and command_cost.get(name, 0) > 0}
+    if any(name not in command_cost or command_cost[name] <= 0 for name, count in army.items() if count):
+        raise ValueError("unverified command cost for existing troops")
+    left = capacity - sum(count * command_cost.get(name, 0) for name, count in army.items())
+    budget = min(refill_remaining, max(0, sum(stock.values()) - policy.get("global_reserve", 0)))
+    manual = {normalized(name): count for name, count in policy.get("manual", {}).items()}
+    target = dict(manual)
+    for name in include:
+        target[name] = max(1, target.get(name, 0))
+    increments = {}
+    for name, count in target.items():
+        add = count - army.get(name, 0)
+        if add < 0 and name in manual:
+            raise ValueError("manual allocation would remove existing troops")
+        if add <= 0:
+            continue
+        if add > available.get(name, 0):
+            raise ValueError(f"required stock or eligibility is unavailable for {name}")
+        increments[name] = add
+        available[name] -= add
+        left -= add * command_cost[name]
+        budget -= add
+    if left < 0 or budget < 0:
+        raise ValueError("manual allocations exceed verified command, stock or budget")
+    if not policy.get("auto_fill") or not left:
+        return increments
+
+    # Bounded knapsack in integer command units. Store the fewest reserve troops used
+    # for each reachable capacity so an exact solution can respect the global floor.
+    # Immutable predecessor chains avoid reusing a bundle during reconstruction.
+    empty = (0, None)
+    best = [None] * (left + 1)
+    best[0] = empty
+    for name, amount in sorted(available.items()):
+        if name in manual:
+            continue
+        remaining = min(amount, budget, left // command_cost[name])
+        size = 1
+        while remaining:
+            take = min(size, remaining)
+            weight = command_cost[name] * take
+            for slot in range(left, weight - 1, -1):
+                source = best[slot - weight]
+                if source is None or source[0] + take > budget:
+                    continue
+                units = source[0] + take
+                if best[slot] is None or units < best[slot][0]:
+                    best[slot] = units, (name, take, source[1])
+            remaining -= take
+            size *= 2
+    if best[left] is None:
+        raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
+    chain = best[left][1]
+    while chain is not None:
+        name, amount, chain = chain
+        increments[name] = increments.get(name, 0) + amount
+    return increments
+
+
+def due_training_slot(queue, now, pending_ids):
+    """Schedule from a timer, but require a fresh authoritative free-slot read."""
+    if queue["id"] in pending_ids:
+        return "reconcile", None
+    state = queue.get("state")
+    if state == "busy":
+        remaining = queue.get("remaining_seconds")
+        if type(remaining) is int and remaining > 0:
+            return "wait", now + remaining
+        return "refresh", now
+    if state == "free" and queue.get("observed_at") == now:
+        return "can_plan", None
+    return "refresh", now
+
+
+def choose_training(config, stock, resources, spent, trained, demand, recipes):
+    """Return a batch only when costs and reserves for every resource are known."""
+    excluded = {normalized(name) for name in config.get("exclude", [])}
+    declared = config.get("quantities", {})
+    included = {normalized(name) for name in config.get("include", [])}
+    allowed = list(dict.fromkeys([*config.get("priorities", []), *declared, *sorted(demand)]))
+    for name in allowed:
+        key = normalized(name)
+        if key in excluded or (included and key not in included) or name not in recipes or name not in stock:
+            continue
+        need = declared.get(name)
+        if need is None and config.get("auto_fill"):
+            need = max(0, demand.get(name, 0) + config.get("unit_reserves", {}).get(name, 0) - stock[name])
+        if type(need) is not int or need <= 0:
+            continue
+        quantity = min(need, max(0, config["max_units"] - sum(trained.values())))
+        cost = recipes[name]
+        if not cost or any(type(amount) is not int or amount <= 0 or resource not in resources
+                           or resource not in config["max_spend"] for resource, amount in cost.items()):
+            continue
+        for resource, amount in cost.items():
+            pocket = resources[resource] - config.get("resource_reserves", {}).get(resource, 0)
+            allowance = config["max_spend"][resource] - spent.get(resource, 0)
+            quantity = min(quantity, max(0, min(pocket, allowance) // amount))
+        if quantity:
+            return {"troop": name, "quantity": quantity, "spend": {key: quantity * value for key, value in cost.items()}}
+    return None
+
+
+def apothecary_due(config, used, capacity):
+    if not config.get("enabled") or type(used) is not int or type(capacity) is not int or not 0 <= used <= capacity or not capacity:
+        return False
+    return used * 100 >= capacity * config["threshold_percent"]
+
+
+def choose_healing(config, observation, spent, used_speedups):
+    """Plan healing and owned speedups only with an exact verified observation."""
+    if not apothecary_due(config, observation.get("used"), observation.get("capacity")):
+        return None
+    if observation.get("job_pending"):
+        return None
+    if observation.get("job_active"):
+        settings = config.get("speedups", {})
+        owned = observation.get("owned_speedups")
+        remaining = observation.get("remaining_seconds")
+        if (settings.get("enabled") and type(owned) is int and owned > settings["keep_items"]
+                and type(remaining) is int and remaining > 0 and used_speedups < settings["max_items_per_session"]):
+            return {"action": "owned_speedup", "items": 1}
+        return None
+    costs = observation.get("heal_cost")
+    amount = observation.get("heal_units")
+    resources = observation.get("resources", {})
+    if not costs or type(amount) is not int or amount <= 0:
+        return None
+    for key, cost in costs.items():
+        if (type(cost) is not int or cost < 0 or type(resources.get(key)) is not int
+                or key not in config["max_resource_spend"]
+                or resources[key] - cost < config.get("reserves", {}).get(key, 0)
+                or spent.get(key, 0) + cost > config["max_resource_spend"][key]):
+            return None
+    return {"action": "heal", "units": amount, "spend": costs}
+
+
+def reconcile_training(intent, observation):
+    """A busy queue alone does not prove the proposed batch was started."""
+    if (observation.get("id") == intent["queue_id"] and observation.get("state") == "busy"
+            and observation.get("job_id") and observation["job_id"] != intent.get("previous_job_id")
+            and observation.get("troop") == intent["troop"] and observation.get("quantity") == intent["quantity"]
+            and observation.get("spend") == intent["spend"] and observation.get("observed_at", 0) >= intent["at"]):
+        return {**intent, "observed_job_id": observation["job_id"], "verified_at": observation["observed_at"]}
+    return None
