@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from control import ControlChanged, read_object, runner_lock, validate_plan
+from copy import deepcopy
 import numpy as np
 import sweeper as s
 
@@ -86,6 +87,32 @@ class Reader:
 
     def read(self, frame, *box):
         return [(self.outcome, 200, 180)]
+
+
+class RoutingMaintenanceDriver:
+    def __init__(self, test, previews, proofs):
+        self.test, self.previews, self.proofs = test, previews, proofs
+        self.kinds = {kind for kind, _ in previews}
+        self.observations, self.inputs = [], []
+        self.restore = True
+
+    def observe(self, kind, subject):
+        self.observations.append((kind, subject))
+        frame = self.previews.get((kind, subject))
+        return {"observed_at": self.test.now, **deepcopy(frame)} if frame is not None else None
+
+    def submit(self, kind, intent):
+        subject = s.normalized(intent["commander"]) if kind == "refill" else intent["queue_id"] if kind == "training" else None
+        slot = kind, subject
+        self.test.assertEqual(read_object(s.P("maintenance_receipts.json"), {})["pending"], intent)
+        self.inputs.append(slot)
+        self.previews[slot] = self.proofs[slot]
+
+    def return_to_sweep(self, check_control):
+        check_control()
+        if self.restore:
+            self.test.device.frame = "map"
+        return self.restore
 
 
 class SweepTests(unittest.TestCase):
@@ -185,7 +212,7 @@ class SweepTests(unittest.TestCase):
         self.path = Path(s.P("maintenance_receipts.json"))
         self.clock = TIME
         driver = FixtureDriver(self, "training", TRAINING, None)
-        s.write_json("plan.json", MAINTENANCE_PLAN)
+        s.write_json("plan.json", {"session_id": "test", "training": MAINTENANCE_PLAN["training"]})
         self.bot.maintenance_driver = driver
         self.bot.cycle()
         self.assertIsNotNone(self.bot.maintenance.pending)
@@ -200,6 +227,119 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})
         self.assertEqual(report["maintenance"]["training"]["spend"], {"grain": 12})
         self.assertEqual(driver.inputs, ["training"])
+
+    def test_hybrid_sweep_hands_verified_auto_candidate_to_refill_before_send_across_restart(self):
+        from test_maintenance_flow import REFILL, REFILL_PROOF
+
+        self.assertEqual(self.commit(), "pending")
+        self.now += 100
+        self.assertTrue(self.bot.check_reports())
+        plan = {"session_id": "hybrid", "selection": {"include": ["Balin"], "exclude": ["Bilbo"],
+                "auto_fill": True, "max_total_commanders": 2},
+                "safety": {"allowed_difficulties": ["Evenly matched"], "min_verified_battles": 1,
+                           "min_supported_win_percent": 10, "max_losses_per_battle": 25},
+                "refill": {"enabled": True, "reserves": {"Militia": 4}, "max_units_per_session": 6},
+                "troops": {"manual": {"Militia": 4}, "commanders": {"Isildur": {"manual": {"Militia": 5}}}}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.device.frame = "armies"
+        mob = 40, (121, 340), "Marshal"
+        self.reader.target = (40, [121, 340])
+        self.reader.card = lambda frame: mob if frame == "map" else None
+        driver = RoutingMaintenanceDriver(self, {("refill", "isildur"): {**REFILL, "commander": "Isildur"}},
+                                         {("refill", "isildur"): {**REFILL_PROOF, "commander": "Isildur"}})
+        self.bot.maintenance_driver = driver
+        self.assertEqual(self.bot.maintenance_roster()["verified_auto"], set())
+        self.assertEqual(self.bot.commit_dispatch("armies", mob, "Isildur", 279), "maintenance")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertFalse(self.journal()["pending"])
+        self.assertEqual(self.bot.session()["refill_reservations"], ["isildur"])
+        restarted = self.make_bot()
+        restarted.maintenance_driver = driver
+        restarted.find = lambda _: iter([mob])
+        self.assertEqual(restarted.maintenance_roster()["verified_auto"], {"isildur"})
+        self.assertIn("limit", s.roster_status(restarted.plan, restarted.commander_reservations(), "Faramir"))
+        restarted.cycle()
+        self.assertEqual(driver.inputs, [("refill", "isildur")])
+        self.assertEqual(driver.observations[:2], [("refill", "balin"), ("refill", "isildur")])
+        self.assertEqual(restarted.maintenance.data["receipts"][0]["allocation"], {"militia": 3})
+        self.assertEqual(self.device.taps, [s.SEND, s.SWEEP, s.SEND])
+        self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
+        returned = self.make_bot()
+        returned.maintenance_driver = driver
+        self.now += 100
+        self.reader.battle_detail = lambda _: {"commander": "Isildur", "coordinates": [121, 340],
+                                              "level": 40, "reported_at": self.now}
+        self.assertTrue(returned.check_reports())
+        self.assertEqual(returned.qualify_refill("Isildur"), "maintenance")
+        s.write_json("plan.json", {**plan, "plan_id": "changed"})
+        restarted.reload()
+        self.assertEqual(restarted.maintenance_roster()["verified_auto"], set())
+
+    def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
+
+        training = {**MAINTENANCE_PLAN["training"], "queues": ["consign-1", "consign-2"],
+                    "max_units": 12, "max_spend": {"grain": 36}}
+        plan = {**PLAN, "session_id": "timers", "training": training,
+                "apothecary": {**MAINTENANCE_PLAN["apothecary"], "speedups": {"enabled": False}}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        start = self.now
+        march = {**self.journal()["pending"], "eta_at": start + 200}
+        self.bot.save_journal(None, [], marches=[march])
+        busy = {"job": {"id": "consign-1", "state": "busy", "job_id": "already-training", "remaining_seconds": 90}}
+        free_2 = {**TRAINING, "job": {"id": "consign-2", "state": "free", "job_id": "prior-2"}}
+        proof_2 = {"job": {**TRAINING_PROOF["job"], "id": "consign-2", "remaining_seconds": 30}}
+        heal_proof = {"job": {**HEAL_PROOF["job"], "remaining_seconds": 45}}
+        first, second, healing = ("training", "consign-1"), ("training", "consign-2"), ("heal", None)
+        driver = RoutingMaintenanceDriver(self, {first: busy, second: free_2, healing: HEAL}, {second: proof_2, healing: heal_proof})
+        self.bot.maintenance_driver = driver
+        self.bot.cycle()
+        self.assertEqual(driver.inputs, [second])
+        self.assertEqual(driver.observations, [first, second, second])
+        self.assertEqual(self.bot.next_maintenance_check, 0)
+        self.now += 5
+        restarted = self.make_bot()
+        restarted.maintenance_driver = driver
+        restarted.cycle()
+        self.assertEqual(driver.inputs, [second, healing])
+        self.assertEqual(driver.observations[-2:], [healing, healing])
+        schedule = restarted.maintenance.schedule("timers", restarted.revision)["entries"]
+        self.assertEqual(schedule["training"]["consign-1"]["at"], start + 90)
+        self.assertEqual(schedule["training"]["consign-2"]["at"], start + 30)
+        self.assertEqual(schedule["heal"][""]["at"], start + 50)
+        self.now = start + 30
+        driver.previews[second] = {"job": {**proof_2["job"], "remaining_seconds": 5}}
+        restarted.cycle()
+        self.assertEqual(driver.inputs, [second, healing])
+        self.assertEqual(restarted.next_maintenance_check, start + 35)
+        self.now += 5
+        driver.previews[second] = {**free_2, "job": {**free_2["job"], "job_id": "next"}}
+        driver.proofs[second] = {"job": {**proof_2["job"], "job_id": "next-2"}}
+        restarted.cycle()
+        self.assertEqual(driver.inputs, [second, healing, second])
+        self.assertEqual(restarted.maintenance.totals("timers")["trained"], {"Militia": 8})
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(restarted.state, "waiting for confirmed marches")
+        with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(s.time, "time", return_value=self.now):
+            self.assertEqual(s.show_status(), 0)
+        self.assertIn("Maintenance training (consign-1): verified job active | next check in 55s", output.getvalue())
+
+    def test_maintenance_view_must_restore_safe_sweep_boundary(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        s.write_json("plan.json", {**PLAN, "session_id": "test", "training": MAINTENANCE_PLAN["training"]})
+        slot = "training", "consign-1"
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
+        driver.restore = False
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: self.fail("sweep must not run while a maintenance view is open")
+        self.bot.cycle()
+        self.assertEqual(driver.inputs, [slot])
+        self.assertEqual(self.bot.state, "maintenance check stopped; sweep screen not verified")
+        self.assertEqual(self.device.taps, [])
 
     def test_lost_adb_response_and_restart_block_a_second_send(self):
         self.device.failure = TimeoutError("response lost")
@@ -507,6 +647,13 @@ class OcrTests(unittest.TestCase):
         reader.invalidate()
         reader.read(inside, *box)
         self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 1))
+
+    def test_treatment_rows_pair_selected_with_exact_labels_and_leave_truncation_unreadable(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = lambda im, *box: [("Treat wounded soldiers 0/1,322", 997, 360), ("II Guard of...", 655, 405),
+                                       ("Treat wounded soldiers 25/700", 998, 472), ("III Herald", 646, 518),
+                                       ("III", 646, 519), ("Treat wounded soldiers 901/700", 996, 535), ("II Militia", 649, 580)]
+        self.assertEqual(reader.treatment_rows(None), {"Herald": {"selected": 25, "wounded": 700}})
 
     def test_queue_counters_fail_closed_on_hourglass_prefix_or_missing_count(self):
         self.assertEqual(s.Reader.panel_capacity([("0/4", 0, 0)], limit=20), {"used": 0, "capacity": 4})

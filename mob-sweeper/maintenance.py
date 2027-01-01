@@ -177,8 +177,10 @@ def due_training_slot(queue, now, pending_ids):
     state = queue.get("state")
     if state == "busy":
         remaining = queue.get("remaining_seconds")
-        if type(remaining) is int and remaining > 0:
-            return "wait", now + remaining
+        observed_at = queue.get("observed_at", now)
+        if (type(remaining) is int and remaining > 0 and type(observed_at) in (int, float)
+                and isfinite(observed_at) and observed_at <= now < observed_at + remaining):
+            return "wait", observed_at + remaining
         return "refresh", now
     if state == "free" and queue.get("observed_at") == now:
         return "can_plan", None

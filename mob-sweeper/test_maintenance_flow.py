@@ -28,7 +28,7 @@ TRAINING = {"ready": True, "job": {"id": "consign-1", "state": "free", "job_id":
 TRAINING_PROOF = {"job": {"id": "consign-1", "state": "busy", "job_id": "next", **TRAINING["preview"]}}
 REFILL = {"ready": True, "commander": "Balin", "army": {"militia": 2}, "stock": {"militia": 7},
           "capacity": 5, "command_cost": {"militia": 1}, "eligible": ["militia"],
-          "complete_roster": True, "selection": {"militia": 3}}
+          "complete_roster": True, "in_town": True, "selection": {"militia": 3}}
 REFILL_PROOF = {"saved": True, "commander": "Balin", "capacity": 5, "army": {"militia": 5}, "stock": {"militia": 4}}
 HEAL = {"ready": True, "job": {"id": "heal-1", "state": "free"}, "used": 192.1, "capacity": 200,
         "selection": {"Militia": 2}, "wounded": {"Militia": 9}, "duration_seconds": 10,
@@ -45,12 +45,19 @@ class FixtureDriver:
     def __init__(self, test, kind, preview, proof):
         self.test, self.kinds, self.frame, self.proof = test, {kind}, preview, proof
         self.inputs = []
+        self.observations = []
         self.failure = None
 
-    def observe(self, kind):
+    def observe(self, kind, subject):
+        self.observations.append((kind, subject))
         if self.frame is None:
             return None
-        return {"observed_at": self.test.clock, **deepcopy(self.frame)}
+        clock = self.test.now if hasattr(self.test, "now") else self.test.clock
+        return {"observed_at": clock, **deepcopy(self.frame)}
+
+    def return_to_sweep(self, check_control):
+        check_control()
+        return True
 
     def submit(self, kind, intent):
         self.test.assertEqual(read_object(self.test.path, {})["pending"], intent)
@@ -92,7 +99,7 @@ class FlowTests(unittest.TestCase):
     def test_unknown_preview_malformed_budget_or_wrong_selection_never_submits(self):
         for kind, preview in [
             ("refill", {**REFILL, "complete_roster": False}), ("refill", {**REFILL, "commander": "Bilbo"}),
-            ("refill", {**REFILL, "commander": "Gandalf"}),
+            ("refill", {**REFILL, "commander": "Gandalf"}), ("refill", {**REFILL, "in_town": False}),
             ("refill", {**REFILL, "selection": {"militia": 4}}), ("training", None),
             ("training", {**TRAINING, "job": {"state": "free"}}), ("training", {**TRAINING, "observed_at": 3}),
             ("training", {**TRAINING, "resources": {"grain": "2.0m"}}), ("heal", {**HEAL, "used": 189.999}),
@@ -102,7 +109,8 @@ class FlowTests(unittest.TestCase):
                 driver = FixtureDriver(self, kind, preview, None)
                 self.assertIn("outside plan limits", self.step(kind, driver))
                 self.assertEqual(driver.inputs, [])
-                self.assertFalse(self.path.exists())
+                self.assertIsNone(self.journal().pending)
+                self.assertFalse(self.journal().data["receipts"])
 
     def test_lost_response_and_wrong_job_block_retries_until_exact_proof(self):
         driver = FixtureDriver(self, "training", TRAINING, None)
@@ -126,6 +134,16 @@ class FlowTests(unittest.TestCase):
         self.assertIn("no exact receipt", self.step("refill", driver))
         self.assertEqual(self.journal().totals("test")["refill_units"], 0)
         self.assertEqual(driver.inputs, ["refill"])
+
+    def test_refill_verifies_an_already_compliant_army_without_submitting(self):
+        driver = FixtureDriver(self, "refill", {**REFILL, "army": {"militia": 5}, "selection": {}}, None)
+        self.assertEqual(self.step("refill", driver), "army composition verified")
+        flow = self.journal()
+        self.assertEqual(flow.next_check("test", "revision-a", "refill", "balin")["reason"],
+                         "army composition verified")
+        self.assertEqual(flow.next_check("test", "revision-b", "refill", "balin"), {})
+        self.assertEqual(flow.data["receipts"], [])
+        self.assertEqual(driver.inputs, [])
 
     def test_speedup_does_not_infer_completion_from_the_timer_or_inventory(self):
         driver = FixtureDriver(self, "owned_speedup", SPEEDUP, {"job": HEAL_PROOF["job"], "owned_speedups": 2})

@@ -1,3 +1,10 @@
+# Roster refill and maintenance scheduling
+
+- Connected named and verified automatic commander picks to the same refill planner with per-commander troop rules. Refill verification is cleared before dispatch so the returning army gets a fresh check.
+- Persisted timers by training queue and treatment job. Fixtures verify training and healing while a march occupies the sweep slot, timer recovery after restart, and an immediate stop when the maintenance receipt or return to the map cannot be verified.
+- Added partial read-only Apothecary draft row recognition for readable troop labels and their paired quantities. Live refill, training, treatment, owned speedups, and independent march identities still require qualification.
+- Passed 72 offline tests and the normal headless launcher's plan validation. No live actions were submitted.
+
 # Live capture and recognition profiling
 
 - Added `benchmark_capture.py` for read-only map and battle-summary benchmarks. It reports transport, decode, resize, recognition, and total latency without printing battle details or saving frames. Runtime status now includes separate transport and decode timings.

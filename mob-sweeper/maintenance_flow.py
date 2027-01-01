@@ -3,8 +3,8 @@ from copy import deepcopy
 from math import isfinite
 
 from control import ControlChanged, atomic_json, read_object
-from maintenance import allocate_troops, choose_healing, choose_training, reconcile_training, troop_override
-from policy import normalized, selection_lists
+from maintenance import allocate_troops, choose_healing, choose_training, due_training_slot, reconcile_training, troop_override
+from policy import normalized, roster_status, selection_lists
 
 
 KINDS = ("refill", "training", "heal", "owned_speedup")
@@ -34,43 +34,53 @@ def fresh(observed, now):
     return type(stamp) in (int, float) and isfinite(stamp) and now - 5 <= stamp <= now
 
 
-def proposal(kind, plan, observed, totals):
+def refill_preview(plan, observed, totals, subject, roster):
+    settings = plan.get("refill", {})
+    commander = observed.get("commander")
+    include, _ = selection_lists(plan)
+    roster = roster or {"named": include, "verified_auto": set(), "reserved": []}
+    if (plan.get("paused") or observed.get("ready") is not True or not settings.get("enabled")
+            or not name(commander) or observed.get("in_town") is not True):
+        return None
+    key = normalized(commander)
+    if ((subject is not None and key != subject) or key not in roster["named"] | roster["verified_auto"]
+            or roster_status(plan, roster["reserved"], commander)):
+        return None
+    army, stock, costs = (observed.get(key) for key in ("army", "stock", "command_cost"))
+    if not all(count_map(data) for data in (army, stock, costs)) or observed.get("complete_roster") is not True:
+        return None
+    if any(normalized(k) != k for data in (army, stock, costs) for k in data):
+        return None
+    if not isinstance(observed.get("eligible"), (list, tuple)) or not all(map(name, observed["eligible"])):
+        return None
+    troop_settings = plan.get("troops", {})
+    base = {k: v for k, v in troop_settings.items() if k != "commanders"}
+    shared = troop_override({"reserves": settings["reserves"]}, base)
+    overrides = {normalized(k): v for k, v in troop_settings.get("commanders", {}).items()}
+    policy = troop_override(shared, overrides.get(key, {}))
+    try:
+        allocation = allocate_troops(policy, observed.get("capacity"), army, stock, costs,
+                                     observed["eligible"], settings["max_units_per_session"] - totals["refill_units"])
+    except ValueError:
+        return None
+    if not count_map(observed.get("selection")) or observed["selection"] != allocation:
+        return None
+    return {"commander": commander, "capacity": observed["capacity"], "allocation": allocation,
+            "army_before": army, "stock_before": stock}
+
+
+def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
     """Build the intent from a complete observed preview and the live plan's budgets."""
     if plan.get("paused") or observed.get("ready") is not True:
         return None
     if kind == "refill":
-        settings = plan.get("refill", {})
-        commander = observed.get("commander")
-        include, exclude = selection_lists(plan)
-        if not settings.get("enabled") or not name(commander) or normalized(commander) not in include - exclude:
-            return None
-        army, stock, costs = (observed.get(key) for key in ("army", "stock", "command_cost"))
-        if not all(count_map(data) for data in (army, stock, costs)) or observed.get("complete_roster") is not True:
-            return None
-        for data in (army, stock, costs):
-            if any(normalized(k) != k for k in data):
-                return None
-        if not isinstance(observed.get("eligible"), (list, tuple)) or not all(map(name, observed["eligible"])):
-            return None
-        troop_settings = plan.get("troops", {})
-        base = {k: v for k, v in troop_settings.items() if k != "commanders"}
-        shared = troop_override({"reserves": settings["reserves"]}, base)
-        overrides = {normalized(k): v for k, v in troop_settings.get("commanders", {}).items()}
-        policy = troop_override(shared, overrides.get(normalized(commander), {}))
-        try:
-            allocation = allocate_troops(policy, observed.get("capacity"), army, stock, costs,
-                                         observed["eligible"], settings["max_units_per_session"] - totals["refill_units"])
-        except ValueError:
-            return None
-        if allocation and count_map(observed.get("selection")) and observed["selection"] == allocation:
-            return {"commander": commander, "capacity": observed["capacity"], "allocation": allocation,
-                    "army_before": army, "stock_before": stock}
-        return None
+        return refill_preview(plan, observed, totals, subject, roster)
 
     job = observed.get("job")
     if kind == "training":
         settings = plan.get("training", {})
-        if not settings.get("enabled") or not exact_job(job, "free") or job["id"] not in settings["queues"]:
+        if (not settings.get("enabled") or not exact_job(job, "free") or job["id"] not in settings["queues"]
+                or (subject is not None and job["id"] != subject)):
             return None
         if not all(count_map(observed.get(key)) for key in ("stock", "resources", "demand")):
             return None
@@ -181,16 +191,29 @@ def valid_session(value):
                      else type(totals[key]) is int and totals[key] >= 0) for key, default in defaults.items()))
 
 
+def valid_schedule(value):
+    return value is None or (
+        isinstance(value, dict) and isinstance(value.get("binding"), list) and len(value["binding"]) == 3
+        and name(value.get("session_id")) and name(value.get("revision")) and isinstance(value.get("entries"), dict)
+        and all(kind in KINDS and isinstance(subjects, dict)
+                and all(isinstance(subject, str) and isinstance(entry, dict) and name(entry.get("reason"))
+                        and type(entry.get("at")) in (int, float) and isfinite(entry["at"]) and entry["at"] >= 0
+                        for subject, entry in subjects.items()) for kind, subjects in value["entries"].items())
+    )
+
+
 class MaintenanceFlow:
     """The supplied driver must provide a qualified observation and exact submit for each kind."""
 
     def __init__(self, path, binding, now):
         self.path, self.binding, self.now = path, binding, now
         self.data = read_object(path, {"pending": None, "receipts": [], "sessions": {}})
-        if (set(self.data) != {"pending", "receipts", "sessions"} or not isinstance(self.data["receipts"], list)
+        self.data.setdefault("schedule", None)
+        if (set(self.data) != {"pending", "receipts", "sessions", "schedule"} or not isinstance(self.data["receipts"], list)
                 or not isinstance(self.data["sessions"], dict)
                 or any(not valid_session(row) for row in self.data["sessions"].values())
                 or any(not valid_intent(row) or not isinstance(row.get("proof"), dict) for row in self.data["receipts"])
+                or not valid_schedule(self.data["schedule"])
                 or (self.pending is not None and not valid_intent(self.pending))):
             raise ValueError("Invalid maintenance journal. Inspect it before restarting")
 
@@ -208,17 +231,63 @@ class MaintenanceFlow:
         atomic_json(self.path, data)
         self.data = data
 
-    def step(self, kind, plan, revision, driver, check_control):
+    def schedule(self, session, revision):
+        scope = {"binding": self.binding, "session_id": session, "revision": revision}
+        saved = self.data["schedule"] or {}
+        if all(saved.get(key) == value for key, value in scope.items()):
+            return saved
+        return {**scope, "entries": {}}
+
+    def next_check(self, session, revision, kind, subject):
+        return self.schedule(session, revision)["entries"].get(kind, {}).get(subject or "", {})
+
+    def updated_schedule(self, session, revision, kind, subject, at, reason):
+        schedule = deepcopy(self.schedule(session, revision))
+        schedule["entries"].setdefault(kind, {})[subject or ""] = {"at": at, "reason": reason}
+        if kind == "owned_speedup" and reason == "maintenance verified":
+            schedule["entries"].pop("heal", None)
+        return schedule
+
+    def invalidate_refill(self, session, revision, commander):
+        entry = self.next_check(session, revision, "refill", commander)
+        if entry:
+            schedule = self.updated_schedule(session, revision, "refill", commander, self.now(), "refill check required after sweep")
+            self.save({**self.data, "schedule": schedule})
+
+    def deferred_check(self, kind, subject, observed):
+        now = self.now()
+        if not fresh(observed, now):
+            return now + 15, "preview unreadable or outside plan limits"
+        job = observed.get("job")
+        if (kind in ("training", "heal") and exact_job(job, "busy") and name(job.get("job_id"))
+                and (subject is None or job["id"] == subject)):
+            state, at = due_training_slot({**job, "observed_at": observed["observed_at"]}, now, ())
+            if state == "wait" and at > now:
+                return at, "verified job active"
+        return now + 15, "preview unreadable or outside plan limits"
+
+    def step(self, kind, plan, revision, driver, check_control, *, subject=None, roster=None):
         if self.pending is not None:
             return self.reconcile(driver)
         session = plan.get("session_id")
         if driver is None or kind not in driver.kinds or not name(session):
             return "adapter or session unavailable"
-        observed = driver.observe(kind)
-        details = proposal(kind, plan, observed, self.totals(session)) if fresh(observed, self.now()) else None
+        observed = driver.observe(kind, subject)
+        details = (proposal(kind, plan, observed, self.totals(session), subject=subject, roster=roster)
+                   if fresh(observed, self.now()) else None)
         if details is None:
+            if kind != "refill" or subject is not None:
+                at, reason = self.deferred_check(kind, subject, observed)
+                schedule = self.updated_schedule(session, revision, kind, subject, at, reason)
+                self.save({**self.data, "schedule": schedule})
+                return reason
             return "preview unreadable or outside plan limits"
         check_control()
+        if kind == "refill" and not details["allocation"]:
+            commander = normalized(details["commander"])
+            schedule = self.updated_schedule(session, revision, kind, commander, self.now() + 15, "army composition verified")
+            self.save({**self.data, "schedule": schedule})
+            return "army composition verified"
         intent = deepcopy({**details, "kind": kind, "binding": self.binding, "session_id": session,
                            "revision": revision, "at": self.now()})
         self.save({**self.data, "pending": intent})
@@ -239,7 +308,8 @@ class MaintenanceFlow:
         kind = intent["kind"]
         if intent["binding"] != self.binding or driver is None or kind not in driver.kinds:
             return "pending maintenance needs its qualified adapter and emulator"
-        observed = driver.observe(kind)
+        subject = (normalized(intent["commander"]) if kind == "refill" else intent["queue_id"] if kind == "training" else None)
+        observed = driver.observe(kind, subject)
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
             return "pending maintenance has no exact receipt"
@@ -260,6 +330,9 @@ class MaintenanceFlow:
         else:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": observed["observed_at"]}
+        at, _ = self.deferred_check(kind, subject, observed)
+        schedule = self.updated_schedule(session, intent["revision"], kind, subject, at, "maintenance verified")
         self.save({"pending": None, "receipts": [*self.data["receipts"], receipt][-100:],
-                   "sessions": {**self.data["sessions"], session: {"binding": self.binding, "totals": totals}}})
+                   "sessions": {**self.data["sessions"], session: {"binding": self.binding, "totals": totals}},
+                   "schedule": schedule})
         return "maintenance verified"

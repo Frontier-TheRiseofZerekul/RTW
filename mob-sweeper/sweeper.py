@@ -334,9 +334,13 @@ class Reader:
         title = self.find_text(im, r"^Apothecary$", (115, 23, 550, 102))
         if title:
             occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
+            draft = self.treatment_draft(im)
+            if draft is not None:
+                draft["visible_rows"] = self.treatment_rows(im)
+                draft["complete_selection"] = False
             return {"panel": "apothecary", "occupancy": occupancy,
                     "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None,
-                    "draft": self.treatment_draft(im)}
+                    "draft": draft}
         title = self.find_text(im, r"^Barracks$", (115, 23, 550, 102))
         if title:
             space = self.panel_capacity(self.read(im, 777, 23, 1040, 82), decimal=True)
@@ -395,6 +399,27 @@ class Reader:
         if len(cost) != 1 or len(durations) != 1 or bool(cost[0]) != bool(durations[0]):
             return None
         return {"grain_cost": cost[0], "duration_seconds": durations[0]}
+
+    def treatment_rows(self, im):
+        """Pair complete, visible troop labels with their own draft quantity row."""
+        tokens = self.read(im, 520, 95, 1210, 598)
+        labels, amounts = [], []
+        names = r"(?:IV|III|II|I|[\u2160-\u2163])\s*([^\W\d_]+(?:[ '\u2019-][^\W\d_]+)*)"
+        number = r"\d+(?:,\d{3})*"
+        for token, x, y in tokens:
+            raw = token.strip()
+            if 555 <= x <= 760 and (label := re.fullmatch(names, raw)) and raw not in ("I", "II", "III", "IV"):
+                labels.append((label[1], y))
+            if 785 <= x <= 1160 and (match := re.fullmatch(rf"Treat wounded soldiers ({number})/({number})", token.strip())):
+                selected, wounded = (int(value.replace(",", "")) for value in match.groups())
+                if 0 <= selected <= wounded:
+                    amounts.append((selected, wounded, y))
+        result = {}
+        for label, y in labels:
+            nearby = [(selected, wounded) for selected, wounded, row_y in amounts if 32 <= y - row_y <= 60]
+            if len(nearby) == 1 and sum(normalized(other) == normalized(label) for other, _ in labels) == 1:
+                result[label] = {"selected": nearby[0][0], "wounded": nearby[0][1]}
+        return result
 
     def observed_sweeping_marches(self, im):
         # The live minimap timers do not identify an exact target and commander.
@@ -572,6 +597,7 @@ class Sweeper:
         self.binding = [getattr(dev, name, None) for name in ("serial", "package", "display")]
         self.maintenance = MaintenanceFlow(P("maintenance_receipts.json"), self.binding, clock)
         self.maintenance_driver = maintenance_driver
+        self.next_maintenance_check = None
         self.finished_once = False
         self.exit_code = 0
         for receipt in self.journal["receipts"]:
@@ -670,12 +696,14 @@ class Sweeper:
         maintenance_totals = ledger.get("totals", {}) if ledger.get("binding") == self.binding else {}
         maintenance_receipts = [row for row in maintenance["receipts"]
                                 if row["binding"] == self.binding and row["session_id"] == session_id]
+        maintenance_schedule = self.maintenance.schedule(session_id, self.revision)["entries"]
         data = {"session_id": session_id, "verified_session": totals,
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
                 "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
                 "maintenance": {"status": "pending verification" if self.maintenance.pending else
                                 "adapter available" if self.maintenance_driver else "live adapter unavailable",
                                 "pending": self.maintenance.pending, "receipts": maintenance_receipts[-20:],
+                                "scheduled_checks": maintenance_schedule,
                                 "healed_troops_submitted": maintenance_totals.get("heal_units"),
                                 "healing_spend": maintenance_totals.get("heal_spend"),
                                 "refilled_troops": maintenance_totals.get("refill_units"),
@@ -1014,6 +1042,10 @@ class Sweeper:
             raise ValueError("This session ID belongs to another emulator")
         return session
 
+    def commander_reservations(self):
+        session = self.session()
+        return list(dict.fromkeys([*session.get("attempted_commanders", []), *session.get("refill_reservations", [])]))
+
     def restore_search(self):
         session_id = self.plan.get("session_id")
         key = [session_id, self.binding]
@@ -1088,7 +1120,7 @@ class Sweeper:
 
     def check_row(self, row, mob=None):
         """(rule, '') if the plan lets this army sweep this mob now, otherwise (rule or None, why not)."""
-        status = roster_status(self.plan, self.session().get("attempted_commanders", []), row["name"])
+        status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
         if occupied(self.journal["marches"], row["name"], mob[1] if mob else None):
@@ -1221,6 +1253,11 @@ class Sweeper:
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
+        if self.plan.get("refill", {}).get("enabled"):
+            readiness = self.qualify_refill(row["name"])
+            if readiness:
+                return readiness
+            self.maintenance.invalidate_refill(self.plan["session_id"], self.revision, normalized(row["name"]))
         ready = time.perf_counter_ns()
         self.action_allowed()
         session_id = self.plan.get("session_id")
@@ -1250,6 +1287,29 @@ class Sweeper:
         # Any device timeout or unfamiliar screen leaves the intent pending.
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
+
+    def qualify_refill(self, commander):
+        """Hand off only a candidate that passed the order, roster and encounter guards."""
+        session_id = self.plan.get("session_id")
+        if self.once or not session_id or not self.maintenance_driver or "refill" not in self.maintenance_driver.kinds:
+            return "skip"
+        key = normalized(commander)
+        entry = self.maintenance.next_check(session_id, self.revision, "refill", key)
+        if entry.get("reason") in ("army composition verified", "maintenance verified"):
+            return None
+        self.action_allowed()
+        self.start_session()
+        session = self.session()
+        if session.get("verified_commanders", {}).get(key) != self.revision:
+            sessions = deepcopy(self.journal["sessions"])
+            scoped = sessions[session_id]
+            scoped.setdefault("verified_commanders", {})[key] = self.revision
+            reserved = scoped.setdefault("refill_reservations", [])
+            if key not in reserved:
+                reserved.append(key)
+            self.save_journal(None, self.journal["receipts"], sessions)
+        self.cmd.setdefault(commander, {})["waiting_for"] = "verified army refill preview"
+        return "skip" if entry.get("at", 0) > self.now() else "maintenance"
 
     def save_journal(self, pending, receipts, sessions=None, marches=None):
         if sessions is None:
@@ -1375,8 +1435,11 @@ class Sweeper:
                    "rewards": rewards, "losses": losses, "casualties": casualties}
         sessions = deepcopy(self.journal["sessions"])
         session_id = pending.get("session_id")
+        commander = normalized(pending["commander"])
         if session_id in sessions:
-            record_metrics(sessions[session_id]["totals"], receipt)
+            session = sessions[session_id]
+            record_metrics(session["totals"], receipt)
+            session.setdefault("verified_commanders", {})[commander] = pending["plan_revision"]
         remaining = [march for march in self.journal["marches"] if march != pending]
         unresolved = self.journal["pending"]
         self.save_journal(None if unresolved == pending else unresolved,
@@ -1528,30 +1591,91 @@ class Sweeper:
         self.st["outfit"] = {k: v for k, v in list(self.st["outfit"].items())[-5:]}
 
     # -- main loop
+    def maintenance_roster(self):
+        included, _ = selection_lists(self.plan)
+        session = self.session()
+        reserved = self.commander_reservations()
+        session_id = self.plan.get("session_id")
+        verified = {name for name, revision in session.get("verified_commanders", {}).items() if revision == self.revision}
+        if session_id:
+            verified.update(normalized(row["commander"]) for row in self.journal["receipts"]
+                            if row["binding"] == self.binding and row.get("session_id") == session_id
+                            and row.get("plan_revision") == self.revision)
+        available = {name for name in included | verified if not roster_status(self.plan, reserved, name)
+                     and not occupied(self.journal["marches"], commander=name)}
+        return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
+
     def handle_maintenance(self):
+        self.next_maintenance_check = None
         if self.maintenance.pending is not None:
             reason = self.maintenance.reconcile(self.maintenance_driver)
-        else:
-            feature_for_kind = {"heal": "apothecary", "owned_speedup": "apothecary"}
-            kinds = [kind for kind in KINDS if self.plan.get(feature_for_kind.get(kind, kind), {}).get("enabled")]
-            if not kinds and not self.plan.get("troops"):
-                return False
-            eligible = [kind for kind in kinds if self.maintenance_driver and kind in self.maintenance_driver.kinds]
-            if not eligible:
-                reason = "maintenance requested; qualified live adapter unavailable"
+            self.report(reason)
+            if self.maintenance.pending is not None or self.once:
+                self.finished_once, self.exit_code = True, 1
+            elif not self.maintenance_driver.return_to_sweep(self.action_allowed):
+                self.report("maintenance receipt saved; sweep screen not verified")
+                self.finished_once, self.exit_code = True, 1
+            return True
+
+        heal = self.plan.get("apothecary", {})
+        enabled = {"refill": self.plan.get("refill", {}).get("enabled"),
+                   "training": self.plan.get("training", {}).get("enabled"), "heal": heal.get("enabled"),
+                   "owned_speedup": heal.get("enabled") and heal.get("speedups", {}).get("enabled")}
+        kinds = {kind for kind, active in enabled.items() if active}
+        troops_requested = bool(self.plan.get("troops"))
+        if not kinds and not troops_requested:
+            return False
+        session_id = self.plan.get("session_id")
+        driver = self.maintenance_driver
+        reason = None
+        if driver is None or not kinds <= driver.kinds:
+            reason = "maintenance requested; qualified live adapter unavailable"
+        elif self.once:
+            reason = "maintenance requested; use continuous mode"
+        elif not session_id:
+            reason = "maintenance needs a session ID for durable budgets"
+        elif troops_requested and "refill" not in kinds:
+            reason = "troop policy requires qualified refill"
+        if reason:
+            self.report(reason)
+            if self.once:
+                self.finished_once, self.exit_code = True, 1
             else:
-                for kind in eligible:
-                    reason = self.maintenance.step(kind, self.plan, self.revision, self.maintenance_driver, self.action_allowed)
-                    if reason == "maintenance verified" or self.maintenance.pending is not None:
-                        break
-        self.report(reason)
-        if self.once:
+                self.nap(15)
+            return True
+
+        roster = self.maintenance_roster()
+        subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
+                    "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,)}
+        tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
+
+        def due(task):
+            return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
+
+        inspected = False
+        for kind, subject in sorted(tasks, key=due):
+            if due((kind, subject)) > self.now():
+                break
+            inspected = True
+            reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
+                                           subject=subject, roster=roster)
+            if self.maintenance.pending is not None:
+                self.report(reason)
+                self.finished_once, self.exit_code = True, 1
+                return True
+            if reason == "maintenance verified":
+                break
+        if inspected and not driver.return_to_sweep(self.action_allowed):
+            self.report("maintenance check stopped; sweep screen not verified")
             self.finished_once, self.exit_code = True, 1
-        elif not self.maintenance.pending and reason != "maintenance verified":
-            self.nap(15)
-        elif reason != "maintenance verified":
-            self.finished_once, self.exit_code = True, 1
-        return True
+            return True
+        self.next_maintenance_check = min((due(task) for task in tasks), default=None)
+        return False
+
+    def nap_until_work(self, seconds):
+        if self.next_maintenance_check is not None:
+            seconds = min(seconds, max(0, self.next_maintenance_check - self.now()))
+        return self.nap(seconds)
 
     def cycle(self):
         self.reload()
@@ -1570,6 +1694,7 @@ class Sweeper:
             self.reconcile_dispatch(pending)
             return
         marches = self.journal["marches"]
+        must_wait = False
         if any(march["binding"] != self.binding for march in marches):
             self.report("confirmed marches belong to another emulator")
             self.finished_once, self.exit_code = True, 1
@@ -1581,21 +1706,24 @@ class Sweeper:
                 if self.check_reports(oldest):
                     self.report("battle verified")
                     return
-            if not available_commands(self.concurrency(), marches, None) or self.once or self.now() > oldest["eta_at"] + 120:
-                self.report("waiting for confirmed marches")
-                if self.once and self.now() > oldest["eta_at"] + 120:
-                    self.finished_once, self.exit_code = True, 1
-                else:
-                    self.nap(5)
-                return
+            must_wait = not available_commands(self.concurrency(), marches, None) or self.once or self.now() > oldest["eta_at"] + 120
         self.start_session()
         self.restore_search()
         limit = self.cap_reason()
         if limit:
+            self.next_maintenance_check = None
+        if not limit and self.handle_maintenance():
+            return
+        if must_wait:
+            self.report("waiting for confirmed marches")
+            if self.once and self.now() > oldest["eta_at"] + 120:
+                self.finished_once, self.exit_code = True, 1
+            else:
+                self.nap_until_work(5)
+            return
+        if limit:
             self.report(limit)
             self.finished_once = True
-            return
-        if self.handle_maintenance():
             return
         todo = self.pending_commands()
         if todo:
@@ -1613,7 +1741,7 @@ class Sweeper:
             if self.once:
                 self.finished_once, self.exit_code = True, 1
             else:
-                self.nap(15)
+                self.nap_until_work(15)
             return
 
         self.report("looking for a mob")
@@ -1623,6 +1751,9 @@ class Sweeper:
                 self.mark_idle(False)
                 self.report("awaiting a matching battle report")
                 self.save_search()
+                return
+            if outcome == "maintenance":
+                self.report("qualified commander awaiting refill inspection")
                 return
             if self.stop_now():
                 return
@@ -1638,7 +1769,7 @@ class Sweeper:
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
-            self.nap(60)
+            self.nap_until_work(60)
 
     def reconcile_dispatch(self, pending):
         if pending.get("binding") != self.binding:
@@ -1680,7 +1811,7 @@ class Sweeper:
             self.low = low
             yield from self.find(high)
             return
-        session_names = self.session().get("attempted_commanders", [])
+        session_names = self.commander_reservations()
         history = [battle for battle in self.journal["receipts"] if battle["binding"] == self.binding
                    and not roster_status(self.plan, session_names, battle["commander"])]
         ranks = profitable_targets(scoring, history)
@@ -1714,7 +1845,10 @@ class Sweeper:
             t = self.r.timers(im)
             self.report("target ready, waiting for an army")
             nobody = not t and self.cmd and all(c.get("waiting_for") for c in self.cmd.values())
-            if self.nap(120 if nobody else max(2, min(45, min(t, default=10)))):
+            wait_seconds = 120 if nobody else max(2, min(45, min(t, default=10)))
+            if self.nap_until_work(wait_seconds):
+                return
+            if self.next_maintenance_check is not None and self.now() >= self.next_maintenance_check:
                 return
             self.tap(MOB_CENTRED, 2)
             c = self.r.card(self.shot())
@@ -1808,6 +1942,16 @@ def show_status(watch=False):
                 print(f"Awaiting verification: {pending['commander']} at {pending['coordinates']}")
             if report.get("confirmed_marches"):
                 print(f"Confirmed active marches: {len(report['confirmed_marches'])}")
+            maintenance = report.get("maintenance", {})
+            if pending := maintenance.get("pending"):
+                subject = pending.get("commander") or pending.get("queue_id")
+                print(f"Maintenance awaiting verification: {pending['kind']} ({subject})")
+            now = time.time()
+            for kind, checks in maintenance.get("scheduled_checks", {}).items():
+                for subject, check in checks.items():
+                    remaining = max(0, check["at"] - now)
+                    label = f"{kind} ({subject})" if subject else kind
+                    print(f"Maintenance {label}: {check['reason']} | next check in {remaining:.0f}s")
             sys.stdout.flush()
             previous = report
         if not watch:
