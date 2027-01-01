@@ -1,3 +1,10 @@
+# Training drafts and labelled report inspection
+
+- The training planner now rejects batches below an observed minimum without raising the order past its limits. The Conscript inspection read a 50-Militia, 40-second draft from both the queue preview and the slider. Four idle slots were verified after discarding it.
+- Battle inspection now matches an open Commander or Fellowship EXP tooltip against the amount on its reward tile. The game showed no reports under the Mobs filter. Historical land-battle rewards validate the reader, and provide no comparable loss receipt for a sweep.
+- The capped check ended with zero orders and zero spend. The [qualification results](REQUIREMENTS.md#capped-live-qualification-results) document the remaining gates.
+- Passed 80 offline tests and headless launcher validation.
+
 # Live preview and reward verification
 
 - Fixed safe difficulty recognition when the client splits **Evenly matched** across two aligned OCR tokens. Fixed report identity when OCR attaches a level to the commander name.

@@ -87,8 +87,12 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         recipes = observed.get("recipes")
         if not isinstance(recipes, dict) or not all(name(k) and count_map(v) for k, v in recipes.items()):
             return None
+        minimum_batches = observed.get("minimum_batches", {})
+        if (not count_map(minimum_batches) or not minimum_batches.keys() <= recipes.keys()
+                or any(not 1 <= size <= 1_000_000 for size in minimum_batches.values())):
+            return None
         batch = choose_training(settings, observed["stock"], observed["resources"], totals["training_spend"],
-                                totals["trained"], observed["demand"], recipes)
+                                totals["trained"], observed["demand"], recipes, minimum_batches=minimum_batches)
         preview = observed.get("preview")
         if (batch and isinstance(preview, dict) and type(preview.get("quantity")) is int
                 and count_map(preview.get("spend")) and preview == batch):

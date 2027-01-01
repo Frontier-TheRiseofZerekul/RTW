@@ -722,11 +722,43 @@ class OcrTests(unittest.TestCase):
                   ("00:00:40", 172, 749), ("Idle", 394, 710)]
         reader.read = lambda im, *box: tokens
         reader.find_text = lambda im, pattern, box: None
-        self.assertEqual(reader.conscript_status(None), {"panel": "conscript", "empty_draft": None,
+        self.assertEqual(reader.conscript_status(None), {"panel": "conscript", "empty_draft": None, "draft": None,
                          "visible_slots": {"upper_left": "idle", "upper_right": None,
                                            "lower_left": None, "lower_right": "idle"}})
         tokens.pop(0)
         self.assertIsNone(reader.conscript_status(None))
+
+    def test_conscript_draft_needs_matching_quantity_and_timer_above_a_slider(self):
+        reader = s.Reader.__new__(s.Reader)
+        queue = [("Queue", 99, 642), ("+50", 139, 679), ("00:00:40", 173, 700),
+                 ("Idle", 393, 691), ("Idle", 173, 747), ("Idle", 393, 748)]
+        slider = [("+50", 165, 304), ("00:00:40", 274, 302)]
+        reader.read = lambda im, *box: queue if box == (43, 625, 495, 774) else slider
+        reader.find_text = lambda im, pattern, box: None
+        self.assertEqual(reader.conscript_status(None)["draft"],
+                         {"position": "upper_left", "quantity": 50, "duration_seconds": 40})
+        self.assertIsNone(reader.conscript_status(None)["visible_slots"]["upper_left"])
+        slider[1] = ("00:00:49", 274, 302)
+        self.assertIsNone(reader.conscript_status(None)["draft"])
+        slider[1] = ("00:00:40", 274, 302)
+        slider.extend([("+50", 630, 370), ("00:00:40", 727, 370)])
+        self.assertIsNone(reader.conscript_status(None)["draft"])
+
+    def test_open_experience_tooltip_requires_title_gain_and_matching_tile_amount(self):
+        reader = s.Reader.__new__(s.Reader)
+        title = ("Fellowship EXP", 492, 381)
+        label = ("3998 Fellowship EXP gained", 453, 492)
+        tokens = [title, label]
+        amounts = [("39,988", 545, 611), ("3,998", 673, 610), ("10,950", 791, 611)]
+        reader.read = lambda im, *box: tokens if box == (140, 308, 1400, 518) else amounts
+        self.assertEqual(reader.open_experience_tooltip(None), {"type": "fellowship_xp", "amount": 3998})
+        tokens[1] = ("3998 Commander EXP gained", 453, 492)
+        self.assertIsNone(reader.open_experience_tooltip(None))
+        tokens[1] = label
+        amounts[1] = ("3,,998", 673, 610)
+        self.assertIsNone(reader.open_experience_tooltip(None))
+        amounts[1] = ("3,998", 741, 610)
+        self.assertIsNone(reader.open_experience_tooltip(None))
 
     def test_unsubmitted_treatment_uses_exact_cost_and_ignores_rounded_stock(self):
         reader = s.Reader.__new__(s.Reader)

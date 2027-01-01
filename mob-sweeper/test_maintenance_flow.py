@@ -102,6 +102,9 @@ class FlowTests(unittest.TestCase):
             ("refill", {**REFILL, "commander": "Gandalf"}), ("refill", {**REFILL, "in_town": False}),
             ("refill", {**REFILL, "selection": {"militia": 4}}), ("training", None),
             ("training", {**TRAINING, "job": {"state": "free"}}), ("training", {**TRAINING, "observed_at": 3}),
+            ("training", {**TRAINING, "minimum_batches": {"Militia": 50}}),
+            ("training", {**TRAINING, "minimum_batches": {"Militia": 0}}),
+            ("training", {**TRAINING, "minimum_batches": {"Other": 4}}),
             ("training", {**TRAINING, "resources": {"grain": "2.0m"}}), ("heal", {**HEAL, "used": 189.999}),
             ("heal", {**HEAL, "resources": {"grain": 47}}), ("owned_speedup", {**SPEEDUP, "uses_owned_item": False}),
         ]:

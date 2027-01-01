@@ -143,6 +143,22 @@ class MaintenanceTests(unittest.TestCase):
         verified = reconcile_training(intent, {**batch, "id": "1", "state": "busy", "job_id": "new", "observed_at": 7})
         self.assertEqual(verified["observed_job_id"], "new")
 
+    def test_observed_minimum_training_batch_never_rounds_up_through_caps(self):
+        cost = {"wood": 14, "ore": 18, "grain": 24}
+        budget = {"wood": 700, "ore": 900, "grain": 1200}
+        config = {"quantities": {"Militia": 50}, "max_units": 50, "max_spend": budget,
+                  "resource_reserves": {"grain": 100}}
+        stock = {"Militia": 0}
+        resources = {**budget, "grain": 1300}
+        for limits, spent in (({"max_units": 1}, {}), ({"quantities": {"Militia": 49}}, {}),
+                              ({}, {"ore": 1})):
+            with self.subTest(limits=limits, spent=spent):
+                self.assertIsNone(choose_training({**config, **limits}, stock, resources, spent, {}, {},
+                                                  {"Militia": cost}, minimum_batches={"Militia": 50}))
+        self.assertEqual(choose_training(config, stock, resources, {}, {}, {}, {"Militia": cost},
+                                         minimum_batches={"Militia": 50}),
+                         {"troop": "Militia", "quantity": 50, "spend": budget})
+
     def test_healing_threshold_reserve_and_owned_speedup_cap(self):
         policy = {"enabled": True, "threshold_percent": 80, "max_resource_spend": {"grain": 25},
                   "reserves": {"grain": 50}, "speedups": {"enabled": True, "max_items_per_session": 1, "keep_items": 3}}

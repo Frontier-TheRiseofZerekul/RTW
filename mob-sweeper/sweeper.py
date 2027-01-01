@@ -374,7 +374,39 @@ class Reader:
             labels = [text.strip() for text, x, y in tokens if abs(x - center_x) <= 28 and abs(y - center_y) <= 16]
             idle[position] = "idle" if labels == ["Idle"] else None
         empty = self.find_text(im, r"^Drag any unit to conscript it$", (515, 678, 940, 754))
-        return {"panel": "conscript", "visible_slots": idle, "empty_draft": True if empty else None}
+        draft = self.conscript_draft(im, tokens, positions) if empty is None else None
+        return {"panel": "conscript", "visible_slots": idle, "empty_draft": True if empty else None, "draft": draft}
+
+    def conscript_draft(self, im, queue, positions):
+        """Pair an unsubmitted quantity and duration with the same values above a troop slider."""
+        def batch(tokens):
+            counts = [int(t[1:].replace(",", "")) for t in tokens if re.fullmatch(r"\+[1-9]\d*(?:,\d{3})*", t)]
+            times = [match.groups() for t in tokens if (match := re.fullmatch(r"(\d{2}):([0-5]\d):([0-5]\d)", t))]
+            if len(counts) == len(times) == 1:
+                hours, minutes, seconds = map(int, times[0])
+                return counts[0], hours * 3600 + minutes * 60 + seconds
+            return None
+
+        drafts = []
+        for position, (center_x, center_y) in positions.items():
+            row = [text.strip() for text, x, y in queue if center_x - 62 <= x <= center_x + 55
+                   and abs(y - center_y) <= 18]
+            if "Idle" not in row and (details := batch(row)):
+                drafts.append((position, details))
+        if len(drafts) != 1:
+            return None
+        position, (quantity, seconds) = drafts[0]
+        if not seconds:
+            return None
+        slider_tokens = self.read(im, 85, 110, 1395, 493)
+        matching_sliders = 0
+        for token, x, y in slider_tokens:
+            if token.strip() not in (f"+{quantity}", f"+{quantity:,}"):
+                continue
+            labels = [text.strip() for text, tx, ty in slider_tokens if x <= tx <= x + 140 and abs(y - ty) <= 8]
+            if batch(labels) == (quantity, seconds):
+                matching_sliders += 1
+        return {"position": position, "quantity": quantity, "duration_seconds": seconds} if matching_sliders == 1 else None
 
     def outfit_reserve_status(self, im):
         """Read the visible reserve strip without treating it as a complete inventory."""
@@ -478,6 +510,26 @@ class Reader:
         losses = [match[1] for line in text if (match := re.fullmatch(r"Total troop losses\s*:\s*(\d+(?:,\d{3})*)",
                                                                     line, re.IGNORECASE))]
         return rewards, int(losses[0].replace(",", "")) if len(losses) == 1 else None
+
+    def open_experience_tooltip(self, im):
+        """Read a labelled EXP tooltip opened by the player on a confirmed battle report."""
+        tokens = self.read(im, 140, 308, 1400, 518)
+        amounts = self.read(im, 491, 597, 1380, 628)
+        keys = {"Commander EXP": "commander_xp", "Fellowship EXP": "fellowship_xp"}
+        matches = []
+        for title, x, y in tokens:
+            if title not in keys or not 367 <= y <= 394:
+                continue
+            pattern = rf"(\d+(?:,\d{{3}})*) {title} gained"
+            gains = [match[1].replace(",", "") for text, tx, ty in tokens
+                     if abs(tx - x) <= 72 and 95 <= ty - y <= 125 and (match := re.fullmatch(pattern, text))]
+            if len(gains) != 1:
+                continue
+            count = int(gains[0])
+            tile = [text.strip() for text, tx, _ in amounts if 125 <= tx - x <= 215]
+            if len(tile) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", tile[0]) and int(tile[0].replace(",", "")) == count:
+                matches.append({"type": keys[title], "amount": count})
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def reward_tiles(im, observations):
@@ -2029,6 +2081,8 @@ def main(argv=None):
                 rewards, losses = reader.battle_evidence(frame)
                 result = {"panel": "battle_report", "identity": detail,
                           "rewards": rewards, "explicit_losses": losses}
+                if tooltip := reader.open_experience_tooltip(frame):
+                    result["open_experience_tooltip"] = tooltip
             print(json.dumps(result, indent=2))
             return 0
         if args.inspect_maintenance:

@@ -187,8 +187,9 @@ def due_training_slot(queue, now, pending_ids):
     return "refresh", now
 
 
-def choose_training(config, stock, resources, spent, trained, demand, recipes):
+def choose_training(config, stock, resources, spent, trained, demand, recipes, *, minimum_batches=None):
     """Return a batch only when costs and reserves for every resource are known."""
+    minimum_batches = minimum_batches or {}
     excluded = {normalized(name) for name in config.get("exclude", [])}
     declared = config.get("quantities", {})
     included = {normalized(name) for name in config.get("include", [])}
@@ -211,7 +212,7 @@ def choose_training(config, stock, resources, spent, trained, demand, recipes):
             pocket = resources[resource] - config.get("resource_reserves", {}).get(resource, 0)
             allowance = config["max_spend"][resource] - spent.get(resource, 0)
             quantity = min(quantity, max(0, min(pocket, allowance) // amount))
-        if quantity:
+        if quantity >= minimum_batches.get(name, 1):
             return {"troop": name, "quantity": quantity, "spend": {key: quantity * value for key, value in cost.items()}}
     return None
 
