@@ -1,3 +1,5 @@
+.python/
+.tmp/
 .venv/
 __pycache__/
 config.json

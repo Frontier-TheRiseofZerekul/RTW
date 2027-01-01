@@ -9,7 +9,7 @@ It controls the emulator through ADB, so your mouse and keyboard stay free.
 ## Setup
 
 1. Get the files: `git clone -b scripts https://github.com/Frontier-TheRiseofZerekul/RTW.git`, then open the `mob-sweeper` folder. Or switch to the `scripts` branch on GitHub and use **Code > Download ZIP**.
-2. Install [Python](https://www.python.org/downloads/) 3.13 and tick **Add Python to PATH**. Versions 3.10 to 3.14 work; 3.15 does not yet. If you only have a newer one, `install.bat` adds 3.13 beside it.
+2. You do not need to install Python. If you have no compatible version (3.10 to 3.14), `install.bat` downloads one from python.org. Python, packages and temporary files all stay in this folder, so nothing large goes on your C drive.
 3. Turn on ADB in MuMu Player's settings. Set the game to **English** and a 16:9 resolution.
 4. Run `install.bat`.
 5. Open the game on the world map and run `check.bat`. It taps nothing and should say the map was recognised.
