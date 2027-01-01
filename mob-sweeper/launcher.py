@@ -399,7 +399,7 @@ class Launcher:
                 form = Form(group, fields, self.choices, self.form_changed)
                 form.grid(sticky="ew")
                 self.forms[page_name, path] = form
-            if page_name in ("Apothecary", "Barracks"):
+            if page_name in ("Troops", "Apothecary", "Barracks"):
                 ttk.Button(scroll.content, text="Read open panel", command=lambda: self.start("--inspect-maintenance")).grid(
                     row=len(sections) + 1, column=0, sticky="w", pady=5)
 

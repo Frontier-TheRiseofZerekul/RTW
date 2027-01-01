@@ -1,3 +1,10 @@
+# Maintenance receipts and navigation
+
+- Added a durable maintenance controller shared by the runner and fixture adapters. Refill, training, treatment and owned speedup tests cover exact preview checks, write-before-submit intents, lost responses, restart reconciliation, unchanged or mismatched receipts, and persistent session budgets. Live maintenance input adapters remain unavailable.
+- Added a read-only Outfit reserve reader and launcher entry. Live inspection recognized a 73/73 command gauge and counted exact quantities on visible reserve cards. The whole stock remains unverified. Added capped next-test procedures for each unqualified action in [the requirements](REQUIREMENTS.md#smallest-next-live-qualification).
+- Reused the initial successful ADB screenshot and replaced fixed report and Army opening delays with bounded checks for the expected screen. Report row verification also rejects the previous report's detail while a newly selected row loads. Three warm 4K test captures took 0.86–0.89 s raw versus 1.07–1.09 s with guest-side gzip. Warm map recognition took about 0.67–0.71 s per frame in the same test. The three observed return-navigation steps took 0.97–3.49 s each. These are live read-only navigation timings.
+- Passed 62 offline tests. The local replay measured 5.69 ms p95 decision-ready latency with zero of 100 inputs above 50 ms. This replay excludes live capture, OCR, animations and game waits. No marches or maintenance actions were submitted.
+
 # Battle and treatment inspection
 
 - Added read-only battle inspection to the Activity tab and `start.bat --inspect-battle`. The sampled historical victory showed 72 gems, 10,950 stone, 10,950 grain, 43 wounded, and 67 dead. The runner associates chart losses with a matching report and records wounded and dead separately in the session and commander totals. Unverified reward and casualty fields stay unknown.

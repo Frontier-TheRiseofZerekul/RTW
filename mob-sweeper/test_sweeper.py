@@ -142,6 +142,35 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(receipt["casualties"]["wounded"], 4)
         self.assertEqual(self.bot.session()["totals"]["dead"]["known_total"], 7)
 
+    def test_report_row_wait_rejects_previous_detail_and_changed_outcome(self):
+        previous = self.reader.battle_detail("reports")
+        self.assertFalse(self.bot.report_row_ready("reports", 180, "victory", previous))
+        self.reader.battle_detail = lambda frame: {**previous, "reported_at": previous["reported_at"] + 4}
+        self.assertFalse(self.bot.report_row_ready("reports", 180, "defeat", previous))
+        self.assertTrue(self.bot.report_row_ready("reports", 180, "victory", previous))
+
+    def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
+        from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        self.path = Path(s.P("maintenance_receipts.json"))
+        self.clock = TIME
+        driver = FixtureDriver(self, "training", TRAINING, None)
+        s.write_json("plan.json", MAINTENANCE_PLAN)
+        self.bot.maintenance_driver = driver
+        self.bot.cycle()
+        self.assertIsNotNone(self.bot.maintenance.pending)
+        restarted = self.make_bot()
+        restarted.cycle()
+        self.assertEqual(restarted.state, "pending maintenance needs its qualified adapter and emulator")
+        self.assertEqual(self.device.taps, [])
+        restarted.maintenance_driver = driver
+        driver.frame = TRAINING_PROOF
+        restarted.cycle()
+        report = read_object(s.P("report.json"), {})
+        self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})
+        self.assertEqual(report["maintenance"]["training"]["spend"], {"grain": 12})
+        self.assertEqual(driver.inputs, ["training"])
+
     def test_lost_adb_response_and_restart_block_a_second_send(self):
         self.device.failure = TimeoutError("response lost")
         with self.assertRaises(TimeoutError):
@@ -365,6 +394,29 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_outfit_reserves_require_anchored_exact_counts_and_stay_partial(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = {(1000, 23, 1270, 70): [("40 Balin", 1069, 55)],
+                  (1000, 120, 1150, 173): [("24/30", 1076, 146)],
+                  (100, 723, 1240, 802): [("Militia", 200, 751), ("Herald", 412, 751), ("Knight", 620, 751),
+                                          ("1,302", 200, 783), ("1.3m", 412, 783), ("0", 620, 783)]}
+        reader.read = lambda im, *box: tokens[box]
+        result = reader.outfit_reserve_status(None)
+        self.assertEqual(result["visible_reserves"], {"Militia": 1302, "Herald": None, "Knight": 0})
+        self.assertFalse(result["complete_roster"])
+        tokens[(1000, 120, 1150, 173)].clear()
+        self.assertIsNone(reader.outfit_reserve_status(None))
+
+    def test_device_reuses_its_first_usable_capture(self):
+        from emulator import Device
+        device = Device.__new__(Device)
+        device.capture_id = None
+        device.display = 0
+        captured = np.tile(np.arange(60, dtype=np.uint8).reshape(10, 2, 3), (1, 2, 1))
+        with patch.object(device, "grab", return_value=captured) as grab:
+            self.assertIs(device.shot(), captured)
+            grab.assert_called_once_with(None)
+
     def test_receipt_parser_replays_observed_report_layout(self):
         reader = s.Reader.__new__(s.Reader)
         boxes = {

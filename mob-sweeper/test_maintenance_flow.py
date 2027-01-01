@@ -1,0 +1,157 @@
+"""Exercise exact maintenance transitions using simulated observations and a real local journal."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from control import ControlChanged, atomic_json, read_object, validate_plan
+from maintenance_flow import MaintenanceFlow
+
+
+BINDING = ["fixture", "game", 0]
+PLAN = validate_plan({
+    "session_id": "test",
+    "selection": {"include": ["Balin"], "exclude": ["Bilbo"]},
+    "refill": {"enabled": True, "reserves": {"Militia": 4}, "max_units_per_session": 4},
+    "troops": {"manual": {"Militia": 5}},
+    "training": {"enabled": True, "queues": ["consign-1"], "quantities": {"Militia": 4},
+                 "max_spend": {"grain": 12}, "max_units": 4, "resource_reserves": {"grain": 47}},
+    "apothecary": {"enabled": True, "threshold_percent": 95, "max_resource_spend": {"grain": 20},
+                   "reserves": {"grain": 40}, "speedups": {"enabled": True, "keep_items": 2, "max_items_per_session": 1}},
+})
+
+TRAINING = {"ready": True, "job": {"id": "consign-1", "state": "free", "job_id": "prior"},
+            "stock": {"Militia": 7}, "resources": {"grain": 59}, "demand": {},
+            "recipes": {"Militia": {"grain": 3}},
+            "preview": {"troop": "Militia", "quantity": 4, "spend": {"grain": 12}}}
+TRAINING_PROOF = {"job": {"id": "consign-1", "state": "busy", "job_id": "next", **TRAINING["preview"]}}
+REFILL = {"ready": True, "commander": "Balin", "army": {"militia": 2}, "stock": {"militia": 7},
+          "capacity": 5, "command_cost": {"militia": 1}, "eligible": ["militia"],
+          "complete_roster": True, "selection": {"militia": 3}}
+REFILL_PROOF = {"saved": True, "commander": "Balin", "capacity": 5, "army": {"militia": 5}, "stock": {"militia": 4}}
+HEAL = {"ready": True, "job": {"id": "heal-1", "state": "free"}, "used": 192.1, "capacity": 200,
+        "selection": {"Militia": 2}, "wounded": {"Militia": 9}, "duration_seconds": 10,
+        "heal_cost": {"grain": 8}, "resources": {"grain": 48}}
+HEAL_PROOF = {"job": {"id": "heal-1", "state": "busy", "job_id": "new-heal", "selection": {"Militia": 2},
+                       "spend": {"grain": 8}}}
+SPEEDUP = {"ready": True, "job": HEAL_PROOF["job"], "used": 192.1, "capacity": 200, "remaining_seconds": 80,
+           "item": "Heal 1m", "owned_speedups": 3, "uses_owned_item": True, "item_seconds": 60}
+SPEEDUP_PROOF = {"job": HEAL_PROOF["job"], "owned_speedups": 2,
+                 "applied": {"id": "action-1", "job_id": "new-heal", "item": "Heal 1m", "seconds": 60}}
+
+
+class FixtureDriver:
+    def __init__(self, test, kind, preview, proof):
+        self.test, self.kinds, self.frame, self.proof = test, {kind}, preview, proof
+        self.inputs = []
+        self.failure = None
+
+    def observe(self, kind):
+        if self.frame is None:
+            return None
+        return {"observed_at": self.test.clock, **deepcopy(self.frame)}
+
+    def submit(self, kind, intent):
+        self.test.assertEqual(read_object(self.test.path, {})["pending"], intent)
+        self.inputs.append(kind)
+        self.frame = self.proof
+        if self.failure:
+            raise self.failure
+
+
+class FlowTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "maintenance_receipts.json"
+        self.clock = 100
+
+    def journal(self, binding=BINDING):
+        return MaintenanceFlow(self.path, binding, lambda: self.clock)
+
+    def step(self, kind, driver, control=lambda: None):
+        return self.journal().step(kind, PLAN, "revision-a", driver, control)
+
+    def test_each_action_records_exact_proof_and_preserves_budgets_after_restart(self):
+        cases = [("training", TRAINING, TRAINING_PROOF), ("refill", REFILL, REFILL_PROOF),
+                 ("heal", HEAL, HEAL_PROOF), ("owned_speedup", SPEEDUP, SPEEDUP_PROOF)]
+        for kind, before, after in cases:
+            with self.subTest(kind=kind):
+                driver = FixtureDriver(self, kind, before, after)
+                self.assertEqual(self.step(kind, driver), "maintenance verified")
+                self.assertEqual(driver.inputs, [kind])
+                self.assertIsNone(self.journal().pending)
+                driver.frame = before
+                if kind != "heal":
+                    self.assertIn("outside plan limits", self.step(kind, driver))
+                    self.assertEqual(driver.inputs, [kind])
+        self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1,
+                         "trained": {"Militia": 4}, "training_spend": {"grain": 12}, "heal_spend": {"grain": 8}})
+
+    def test_unknown_preview_malformed_budget_or_wrong_selection_never_submits(self):
+        for kind, preview in [
+            ("refill", {**REFILL, "complete_roster": False}), ("refill", {**REFILL, "commander": "Bilbo"}),
+            ("refill", {**REFILL, "commander": "Gandalf"}),
+            ("refill", {**REFILL, "selection": {"militia": 4}}), ("training", None),
+            ("training", {**TRAINING, "job": {"state": "free"}}), ("training", {**TRAINING, "observed_at": 3}),
+            ("training", {**TRAINING, "resources": {"grain": "2.0m"}}), ("heal", {**HEAL, "used": 189.999}),
+            ("heal", {**HEAL, "resources": {"grain": 47}}), ("owned_speedup", {**SPEEDUP, "uses_owned_item": False}),
+        ]:
+            with self.subTest(kind=kind, preview=preview):
+                driver = FixtureDriver(self, kind, preview, None)
+                self.assertIn("outside plan limits", self.step(kind, driver))
+                self.assertEqual(driver.inputs, [])
+                self.assertFalse(self.path.exists())
+
+    def test_lost_response_and_wrong_job_block_retries_until_exact_proof(self):
+        driver = FixtureDriver(self, "training", TRAINING, None)
+        driver.failure = TimeoutError("response was lost")
+        with self.assertRaises(TimeoutError):
+            self.step("training", driver)
+        for bad_proof in (None, TRAINING, {"job": {**TRAINING_PROOF["job"], "job_id": "prior"}},
+                          {"job": {**TRAINING_PROOF["job"], "quantity": 3}},
+                          {"job": {**TRAINING_PROOF["job"], "spend": {"grain": 11}}}):
+            driver.frame = bad_proof
+            self.assertIn("no exact receipt", self.step("training", driver))
+            self.assertIsNotNone(self.journal().pending)
+        driver.frame = TRAINING_PROOF
+        self.assertIn("qualified adapter and emulator", self.journal(["other", "game", 0]).reconcile(driver))
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        self.assertEqual(self.journal().reconcile(driver), "idle")
+        self.assertEqual(driver.inputs, ["training"])
+
+    def test_refill_requires_exact_saved_army_and_stock_deltas(self):
+        driver = FixtureDriver(self, "refill", REFILL, {**REFILL_PROOF, "stock": {"militia": 3}})
+        self.assertIn("no exact receipt", self.step("refill", driver))
+        self.assertEqual(self.journal().totals("test")["refill_units"], 0)
+        self.assertEqual(driver.inputs, ["refill"])
+
+    def test_speedup_does_not_infer_completion_from_the_timer_or_inventory(self):
+        driver = FixtureDriver(self, "owned_speedup", SPEEDUP, {"job": HEAL_PROOF["job"], "owned_speedups": 2})
+        self.assertIn("no exact receipt", self.step("owned_speedup", driver))
+        self.assertEqual(self.journal().totals("test")["speedups"], 0)
+
+    def test_changed_plan_between_persistence_and_submit_blocks_input(self):
+        driver = FixtureDriver(self, "training", TRAINING, TRAINING_PROOF)
+
+        def pause_after_intent():
+            if self.path.exists():
+                raise ControlChanged("plan changed")
+
+        with self.assertRaises(ControlChanged):
+            self.step("training", driver, pause_after_intent)
+        self.assertIsNone(self.journal().pending)
+        self.assertEqual(driver.inputs, [])
+
+    def test_failed_intent_write_blocks_input(self):
+        driver = FixtureDriver(self, "training", TRAINING, TRAINING_PROOF)
+        with patch("maintenance_flow.atomic_json", side_effect=OSError("drive full")), self.assertRaises(OSError):
+            self.step("training", driver)
+        self.assertEqual(driver.inputs, [])
+
+    def test_invalid_budget_journal_blocks_restart(self):
+        atomic_json(self.path, {"pending": None, "receipts": [], "sessions": {"test": {"binding": BINDING,
+                    "totals": {"speedups": -1}}}})
+        with self.assertRaisesRegex(ValueError, "Invalid maintenance journal"):
+            self.journal()

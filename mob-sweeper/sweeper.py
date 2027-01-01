@@ -21,6 +21,7 @@ import json, logging, os, re, sys, time, traceback
 from control import ControlChanged, atomic_json, read_object, runner_lock, validate_config, validate_plan
 import cv2, numpy as np
 from emulator import Device
+from maintenance_flow import KINDS, MaintenanceFlow
 from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, exclusions, historical_gate,
                     metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, roster_status, selection_lists,
                     target_score)
@@ -306,7 +307,32 @@ class Reader:
                 im, r"^Hire$", (1100, 767, 1210, 814)) else None
             return {"panel": "barracks", "space": space, "aggregate_queues": {"conscript": conscript, "hire": hire},
                     "individual_queue_state": None}
-        return None
+        return self.outfit_reserve_status(im)
+
+    def outfit_reserve_status(self, im):
+        """Read the visible reserve strip without treating it as a complete inventory."""
+        header = [match[1] for token, _, _ in self.read(im, 1000, 23, 1270, 70)
+                  if (match := re.fullmatch(r"[1-9]\d?\s+([^\W\d_][^\d]+)", token.strip()))]
+        if len(header) != 1:
+            return None
+        command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
+        if command is None:
+            return None
+        strip = self.read(im, 100, 723, 1240, 802)
+        labels = [(token.strip(), x) for token, x, y in strip if 738 <= y <= 764
+                  and re.fullmatch(r"[^\W\d_][^\W\d_ '\u2019-]+", token.strip())]
+        values = [(int(token.strip().replace(",", "")), x) for token, x, y in strip if 774 <= y <= 797
+                  and re.fullmatch(r"\d+(?:,\d{3})*", token.strip())]
+        if len(labels) < 2 or len({normalized(label) for label, _ in labels}) != len(labels):
+            return None
+        reserves = {}
+        for label, x in labels:
+            nearby = [value for value, vx in values if abs(vx - x) <= 22]
+            reserves[label] = nearby[0] if len(nearby) == 1 else None
+        if not any(value is not None for value in reserves.values()):
+            return None
+        return {"panel": "outfit_reserves", "commander": header[0], "command": command,
+                "visible_reserves": reserves, "complete_roster": False}
 
     def treatment_draft(self, im):
         """Read the unsubmitted total, separately from rounded inventory and queue state."""
@@ -475,7 +501,8 @@ OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
 
 
 class Sweeper:
-    def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False, monotonic=time.monotonic):
+    def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
+                 monotonic=time.monotonic, maintenance_driver=None):
         self.d, self.r, self.cfg, self.now, self._sleep = dev, reader, cfg, clock, sleep
         self.monotonic = monotonic
         self.used, self.empty, self.plan, self.low = {}, {}, {}, 1
@@ -502,6 +529,8 @@ class Sweeper:
                 or (self.journal["pending"] is not None and not isinstance(self.journal["pending"], dict))):
             raise ValueError("Invalid dispatch journal; leave it in place and inspect it before restarting")
         self.binding = [getattr(dev, name, None) for name in ("serial", "package", "display")]
+        self.maintenance = MaintenanceFlow(P("maintenance_receipts.json"), self.binding, clock)
+        self.maintenance_driver = maintenance_driver
         self.finished_once = False
         self.exit_code = 0
         for receipt in self.journal["receipts"]:
@@ -589,12 +618,23 @@ class Sweeper:
         rewards = totals["rewards"]
         requested_concurrency = self.concurrency()
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        maintenance = self.maintenance.data
+        ledger = maintenance["sessions"].get(session_id, {})
+        maintenance_totals = ledger.get("totals", {}) if ledger.get("binding") == self.binding else {}
+        maintenance_receipts = [row for row in maintenance["receipts"]
+                                if row["binding"] == self.binding and row["session_id"] == session_id]
         data = {"session_id": session_id, "verified_session": totals,
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
                 "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
-                "maintenance": {"status": "screen verification unavailable",
-                                "apothecary_occupancy": None, "healed_troops": None,
-                                "refilled_troops": None, "speedups_used": None, "training": {"status": "unverified", "receipts": [], "spend": None}},
+                "maintenance": {"status": "pending verification" if self.maintenance.pending else
+                                "adapter available" if self.maintenance_driver else "live adapter unavailable",
+                                "pending": self.maintenance.pending, "receipts": maintenance_receipts[-20:],
+                                "healed_troops_submitted": maintenance_totals.get("heal_units"),
+                                "healing_spend": maintenance_totals.get("heal_spend"),
+                                "refilled_troops": maintenance_totals.get("refill_units"),
+                                "speedups_used": maintenance_totals.get("speedups"),
+                                "training": {"units_submitted": maintenance_totals.get("trained"),
+                                             "spend": maintenance_totals.get("training_spend")}},
                 "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
@@ -626,7 +666,8 @@ class Sweeper:
     @staticmethod
     def file_times():
         here = os.path.dirname(os.path.abspath(__file__))
-        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py", "control.py", "policy.py", "maintenance.py")]
+        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py", "control.py", "policy.py",
+                                                               "maintenance.py", "maintenance_flow.py")]
 
     def updated(self):
         return self.file_times() != self.version
@@ -1196,7 +1237,7 @@ class Sweeper:
             im = self.wait_for_screen("reports")
             screen = "reports" if im is not None else "other"
         if screen == "map" and not self.r.panel(im)[0]:
-            self.tap(REPORTS, 0.8)
+            self.tap(REPORTS)
             im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame), limit=6)
         elif screen != "reports":
             return False
@@ -1205,8 +1246,9 @@ class Sweeper:
 
         for y, result in self.report_rows(im):
             if not self.report_highlighted(im, y):
-                self.tap(pt(235, y + 24), 0.65)
-                im = self.wait_for_screen("reports")
+                previous = self.r.battle_detail(im)
+                self.tap(pt(235, y + 24))
+                im = self.wait_for(lambda frame: self.report_row_ready(frame, y, result, previous), limit=6)
                 if im is None:
                     return False
             if not self.report_highlighted(im, y):
@@ -1220,6 +1262,14 @@ class Sweeper:
                 self.record_receipt(pending, battle, result, rewards, losses, casualties)
                 return True
         return False
+
+    def report_row_ready(self, frame, y, result, previous):
+        if self.r.screen(frame) != "reports" or not self.report_highlighted(frame, y):
+            return False
+        if not any(abs(row_y - y) <= 10 and outcome == result for row_y, outcome in self.report_rows(frame)):
+            return False
+        battle = self.r.battle_detail(frame)
+        return battle is not None and battle != previous
 
     def read_battle_chart(self, battle):
         self.tap(BATTLE_CHART)
@@ -1294,12 +1344,14 @@ class Sweeper:
         if not self.open_city_card():
             return False
         x, y = self.r.find_text(self.last_im, r"^Enter$", (850, 340, 1300, 420))
-        self.tap(pt(x, y), 7)
-        at = self.r.find_text(self.shot(), r"^Army$", (150, 200, 900, 420))
+        self.tap(pt(x, y))
+        army_button = lambda frame: self.r.find_text(frame, r"^Army$", (149, 200, 1240, 502))
+        settlement = self.wait_for(army_button, limit=8)
+        at = army_button(settlement) if settlement is not None else None
         if not at:
             return False
-        self.tap(pt(at[0], at[1] - 70), 4)
-        return bool(self.r.find_text(self.shot(), r"Outfit", (1240, 760, 1438, 815)))
+        self.tap(pt(at[0], at[1] - 70))
+        return self.wait_for(lambda frame: self.r.find_text(frame, r"^Outfit$", (1240, 760, 1438, 815)), limit=5) is not None
 
     def each_army(self):
         """Yield every army row on an army list, scrolling down. The row is on screen when yielded."""
@@ -1414,6 +1466,31 @@ class Sweeper:
         self.st["outfit"] = {k: v for k, v in list(self.st["outfit"].items())[-5:]}
 
     # -- main loop
+    def handle_maintenance(self):
+        if self.maintenance.pending is not None:
+            reason = self.maintenance.reconcile(self.maintenance_driver)
+        else:
+            feature_for_kind = {"heal": "apothecary", "owned_speedup": "apothecary"}
+            kinds = [kind for kind in KINDS if self.plan.get(feature_for_kind.get(kind, kind), {}).get("enabled")]
+            if not kinds and not self.plan.get("troops"):
+                return False
+            eligible = [kind for kind in kinds if self.maintenance_driver and kind in self.maintenance_driver.kinds]
+            if not eligible:
+                reason = "maintenance requested; qualified live adapter unavailable"
+            else:
+                for kind in eligible:
+                    reason = self.maintenance.step(kind, self.plan, self.revision, self.maintenance_driver, self.action_allowed)
+                    if reason == "maintenance verified" or self.maintenance.pending is not None:
+                        break
+        self.report(reason)
+        if self.once:
+            self.finished_once, self.exit_code = True, 1
+        elif not self.maintenance.pending and reason != "maintenance verified":
+            self.nap(15)
+        elif reason != "maintenance verified":
+            self.finished_once, self.exit_code = True, 1
+        return True
+
     def cycle(self):
         self.reload()
         if self.plan_error or self.plan.get("paused"):
@@ -1422,6 +1499,9 @@ class Sweeper:
                 self.finished_once, self.exit_code = True, 1
             else:
                 self._sleep(3)
+            return
+        if self.maintenance.pending is not None:
+            self.handle_maintenance()
             return
         pending = self.journal["pending"]
         if pending is not None:
@@ -1453,12 +1533,7 @@ class Sweeper:
             self.report(limit)
             self.finished_once = True
             return
-        if any(self.plan.get(feature, {}).get("enabled") for feature in ("refill", "apothecary", "training")) or self.plan.get("troops"):
-            self.report("maintenance requested; verified screen adapter unavailable")
-            if self.once:
-                self.finished_once, self.exit_code = True, 1
-            else:
-                self.nap(15)
+        if self.handle_maintenance():
             return
         todo = self.pending_commands()
         if todo:
@@ -1686,7 +1761,7 @@ def main(argv=None):
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
-    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks or Apothecary without tapping")
+    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Apothecary, or Outfit screen without tapping")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     args = parser.parse_args(argv)
@@ -1722,7 +1797,7 @@ def main(argv=None):
             reader = Reader()
             observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
             if observed is None:
-                print("Open the Barracks or Apothecary inside Android first. No input was sent.")
+                print("Open the Barracks, Apothecary, or Outfit screen inside Android first. No input was sent.")
                 return 1
             print(json.dumps(observed, indent=2))
             return 0

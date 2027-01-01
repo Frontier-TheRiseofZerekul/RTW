@@ -1,4 +1,7 @@
 """Deterministic troop, healing and training planners. No game input."""
+from decimal import Decimal
+from math import isfinite
+
 from control import fields, integer, text
 from policy import counts, enabled, normalized
 
@@ -212,9 +215,10 @@ def choose_training(config, stock, resources, spent, trained, demand, recipes):
 
 
 def apothecary_due(config, used, capacity):
-    if not config.get("enabled") or type(used) is not int or type(capacity) is not int or not 0 <= used <= capacity or not capacity:
+    if (not config.get("enabled") or type(used) not in (int, float) or not isfinite(used)
+            or type(capacity) is not int or not 0 <= used <= capacity or not capacity):
         return False
-    return used * 100 >= capacity * config["threshold_percent"]
+    return Decimal(str(used)) * 100 >= capacity * config["threshold_percent"]
 
 
 def choose_healing(config, observation, spent, used_speedups):

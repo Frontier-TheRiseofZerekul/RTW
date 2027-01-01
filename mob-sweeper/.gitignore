@@ -15,6 +15,7 @@ check.json
 *.log
 
 dispatch.json
+maintenance_receipts.json
 runner.lock
 *.log.1
 search_cache.json

@@ -219,7 +219,9 @@ class Device:
         return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
     def shot(self):
-        if self.capture_id is None:
+        if self.capture_id is not None:
+            im = self.grab(self.capture_id[0])
+        else:
             opts = [None]
             if self.display:
                 ids = re.findall(r"Display (\d+)", self.text("dumpsys SurfaceFlinger --display-id"))
@@ -231,7 +233,6 @@ class Device:
                     break
             else:
                 raise RuntimeError("could not take a screenshot over ADB")
-        im = self.grab(self.capture_id[0])
         if im is None:
             raise RuntimeError("screenshot failed")
         self.h, self.w = im.shape[:2]
