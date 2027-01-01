@@ -292,6 +292,7 @@ class Sweeper:
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
         self.last_report, self.stuck, self.state = clock(), 0, "starting"
         self.anchor, self.top_seen = None, 0
+        self.version = os.path.getmtime(os.path.abspath(__file__))
 
     # -- helpers
     def log(self, msg):
@@ -636,12 +637,19 @@ class Sweeper:
         self.to_map()
 
     # -- main loop
-    def cycle(self):
+    def reload(self):
         cfg = load_config()
-        if cfg is None:
+        if cfg is not None:
+            self.cfg, self.bad_cfg = cfg, False
+        elif not getattr(self, "bad_cfg", False):
+            self.bad_cfg = True
             self.log("config.json has a mistake in it; keeping the previous settings")
-        else:
-            self.cfg = cfg
+
+    def updated(self):
+        return os.path.getmtime(os.path.abspath(__file__)) != self.version
+
+    def cycle(self):
+        self.reload()
         if self.cfg["paused"]:
             self.status("paused")
             self._sleep(10)
@@ -652,6 +660,9 @@ class Sweeper:
         outcome = None
         for mob in self.find(self.cfg["max_level"]):
             outcome = self.try_send(mob)
+            self.reload()
+            if self.cfg["paused"]:
+                return
             if outcome == "busy":
                 # The target is ready and centred. Hold it until an army is free.
                 caps = any("capped" in c.get("resting", "") for c in self.cmd.values())
@@ -691,16 +702,25 @@ class Sweeper:
                  (f"Resting: {resting}" if resting else ""))
         end = self.now() + 900
         while self.now() < end:
+            self.reload()
+            if self.cfg["paused"] or self.updated():
+                return
             im = self.to_map()
             if im is None:
                 return
             t = self.r.timers(im)
             self.status("target ready, waiting for an army")
             if not t and all(c.get("resting") for c in self.cmd.values()):
-                self._sleep(120)             # everyone is out of stamina or troops
+                nap = 120                    # everyone is out of stamina or troops
             else:
-                self._sleep(max(2, min(45, min(t, default=10))))
-            if (self.cfg["paused"] or self.now() - self.last_report > self.cfg["report_check_minutes"] * 60):
+                nap = max(2, min(45, min(t, default=10)))
+            while nap > 0:                   # in short steps, so pausing takes effect quickly
+                self._sleep(min(5, nap))
+                nap -= 5
+                self.reload()
+                if self.cfg["paused"]:
+                    return
+            if self.now() - self.last_report > self.cfg["report_check_minutes"] * 60:
                 return
             self.tap(MOB_CENTRED, 2)
             c = self.r.card(self.shot())
@@ -716,10 +736,10 @@ class Sweeper:
 
     def run(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in config.json.")
-        fails, version = 0, os.path.getmtime(os.path.abspath(__file__))
+        fails = 0
         while True:
             try:
-                if os.path.getmtime(os.path.abspath(__file__)) != version:
+                if self.updated():
                     self._sleep(3)
                     self.log("sweeper.py was updated; restarting")
                     sys.exit(3)          # start.bat starts it again
