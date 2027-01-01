@@ -5,7 +5,7 @@ import unicodedata
 from control import fields, integer, text
 
 
-REWARDS = ("wood", "stone", "ore", "grain", "gold", "commander_xp", "ring_xp", "gems", "mathom_coins")
+REWARDS = ("wood", "stone", "ore", "grain", "gold", "commander_xp", "fellowship_xp", "ring_xp", "gems", "mathom_coins")
 OUTCOMES = ("victory", "defeat", "draw")
 VERIFIED_DIFFICULTIES = {"evenly matched"}
 OBSERVATION_VERSION = 2
@@ -276,6 +276,11 @@ def empty_total():
     return {"known_total": 0, "verified_receipts": 0, "unreadable_receipts": 0}
 
 
+def reward_totals(totals):
+    prior = totals["rewards"]
+    return {key: prior.get(key, {**empty_total(), "unreadable_receipts": totals["completed"]}) for key in REWARDS}
+
+
 def add_total(total, amount):
     if type(amount) is int and amount >= 0:
         total["known_total"] += amount
@@ -285,6 +290,7 @@ def add_total(total, amount):
 
 
 def record_metrics(totals, receipt):
+    totals["rewards"] = reward_totals(totals)
     totals["completed"] += 1
     totals["spent_stamina"] = totals.get("spent_stamina", 0) + receipt["cost"]
     first = totals.get("first_dispatch_at")

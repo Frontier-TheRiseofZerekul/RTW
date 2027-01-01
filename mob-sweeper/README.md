@@ -97,7 +97,7 @@ Individual `sweep` rules can override roster defaults. They can set `min_level`,
 
 Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An unresolved dispatch may already have spent its reserved stamina. Session caps still account for it. If a cap or configured outcome stops the runner, check the report before changing the plan.
 
-Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build that history. The sampled live report verified the gem, stone, and grain tiles. Unlabelled XP, Mathom coins, and other unqualified rewards remain unknown when there is no verified amount.
+Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build that history. Live samples verified Commander EXP, Fellowship EXP, gems, stone, and grain. Ring EXP, Mathom coins, and other reward fields remain unknown when there is no verified amount.
 
 ## Troops, training, and healing
 

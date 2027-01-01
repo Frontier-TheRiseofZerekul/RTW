@@ -4,7 +4,7 @@ from control import validate_plan
 from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
                          reconcile_training, troop_override)
 from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, historical_gate, metrics,
-                    occupied, record_metrics, reward_rates, roster_status, supported_win_floor, target_score)
+                    occupied, record_metrics, reward_rates, reward_totals, roster_status, supported_win_floor, target_score)
 
 
 SAFETY = {"allowed_difficulties": ["Evenly matched"], "min_verified_battles": 4, "min_supported_win_percent": 55,
@@ -85,6 +85,17 @@ class CommanderPolicyTests(unittest.TestCase):
         self.assertEqual(totals["commanders"]["a"]["commander_xp"]["known_total"], 4000)
         self.assertEqual(reward_rates(totals, 3700)["gems"]["per_hour"], 72)
         self.assertIsNone(reward_rates(totals, 3700)["mathom_coins"]["per_hour"])
+
+    def test_fellowship_xp_preserves_unknowns_from_earlier_session_schema(self):
+        totals = metrics()
+        record_metrics(totals, BATTLE)
+        del totals["rewards"]["fellowship_xp"]
+        self.assertEqual(reward_totals(totals)["fellowship_xp"], {
+            "known_total": 0, "verified_receipts": 0, "unreadable_receipts": 1})
+        record_metrics(totals, {**BATTLE, "rewards": {"fellowship_xp": 123}})
+        self.assertEqual(totals["rewards"]["fellowship_xp"], {
+            "known_total": 123, "verified_receipts": 1, "unreadable_receipts": 1})
+        self.assertNotIn("fellowship_xp", totals["commanders"]["a"])
 
 
 class MaintenanceTests(unittest.TestCase):

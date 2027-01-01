@@ -684,6 +684,50 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(s.Reader.reward_signature(0xF7FBF9F9F9F3E3E3, 22, 7))
         self.assertIsNone(s.Reader.reward_signature(0, 38, 71))
 
+    def test_verified_xp_icons_distinguish_commander_and_fellowship(self):
+        self.assertEqual(s.Reader.reward_signature(0x426B67C8C8E8E4AD, 31, -4.2), "commander_xp")
+        self.assertEqual(s.Reader.reward_signature(0xE46967C8C8E8E4AD, 31, -4.3), "commander_xp")
+        self.assertEqual(s.Reader.reward_signature(0xD435F542D0D850D1, 32.2, -7.3), "fellowship_xp")
+        self.assertIsNone(s.Reader.reward_signature(0xD435F542D0D850D1, 38, 71))
+
+    def test_split_difficulty_requires_two_aligned_words_at_the_observed_spacing(self):
+        reader = s.Reader.__new__(s.Reader)
+        cases = (
+            ([("Evenly matched", 930, 513)], "evenly matched"),
+            ([("matched", 1002, 513), ("Evenly", 851, 514)], "evenly matched"),
+            ([("Evenly", 851, 478), ("matched", 1002, 513)], None),
+            ([("matched", 851, 513), ("Evenly", 1002, 513)], None),
+            ([("Evenly", 851, 513), ("matched", 900, 513)], None),
+            ([("Evenly", 851, 513), ("matched", 1002, 513), ("Not", 790, 513)], None),
+            ([("Not", 790, 513), ("Evenly matched", 930, 513)], None),
+        )
+        for words, expected in cases:
+            with self.subTest(words=words):
+                reader.read = lambda im, *box: words
+                self.assertEqual(reader.encounter_difficulty(None), expected)
+
+    def test_battle_detail_handles_level_joined_to_commander_name(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = {
+            (915, 23, 1438, 97): [("2027/01/01 01:02:03 (UTC) (101,202)", 1100, 76)],
+            (532, 341, 853, 388): [("42Gandalf the White", 635, 367)],
+            (1070, 341, 1220, 396): [("40 Brigand", 1120, 365)],
+        }
+        reader.read = lambda im, *box: tokens[box]
+        self.assertEqual(reader.battle_detail(None)["commander"], "Gandalf the White")
+
+    def test_conscript_observer_leaves_non_idle_and_missing_slots_unknown(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = [("Queue", 98, 643), ("Idle", 174, 690), ("Idle", 392, 748),
+                  ("00:00:40", 172, 749), ("Idle", 394, 710)]
+        reader.read = lambda im, *box: tokens
+        reader.find_text = lambda im, pattern, box: None
+        self.assertEqual(reader.conscript_status(None), {"panel": "conscript", "empty_draft": None,
+                         "visible_slots": {"upper_left": "idle", "upper_right": None,
+                                           "lower_left": None, "lower_right": "idle"}})
+        tokens.pop(0)
+        self.assertIsNone(reader.conscript_status(None))
+
     def test_unsubmitted_treatment_uses_exact_cost_and_ignores_rounded_stock(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {

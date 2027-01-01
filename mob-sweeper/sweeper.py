@@ -23,8 +23,8 @@ import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
 from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, exclusions, historical_gate,
-                    metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, roster_status, selection_lists,
-                    target_score)
+                    metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, reward_totals,
+                    roster_status, selection_lists, target_score)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
@@ -296,9 +296,17 @@ class Reader:
         return None
 
     def encounter_difficulty(self, im):
-        labels = {normalized(t) for t, _, _ in self.read(im, 690, 473, 1185, 542)}
-        matching = labels & VERIFIED_DIFFICULTIES
-        return next(iter(matching)) if len(matching) == 1 else None
+        words = sorted(self.read(im, 690, 473, 1185, 542), key=lambda token: token[1])
+        if len(words) == 1:
+            label = normalized(words[0][0])
+        elif len(words) == 2:
+            (left, x1, y1), (right, x2, y2) = words
+            if not (110 <= x2 - x1 <= 185 and abs(y2 - y1) <= 8):
+                return None
+            label = normalized(f"{left} {right}")
+        else:
+            return None
+        return label if label in VERIFIED_DIFFICULTIES else None
 
     @staticmethod
     def panel_capacity(tokens, decimal=False, limit=None):
@@ -350,7 +358,23 @@ class Reader:
                 im, r"^Hire$", (1100, 767, 1210, 814)) else None
             return {"panel": "barracks", "space": space, "aggregate_queues": {"conscript": conscript, "hire": hire},
                     "individual_queue_state": None}
+        if self.find_text(im, r"^Conscript$", (115, 23, 550, 102)):
+            return self.conscript_status(im)
         return self.outfit_reserve_status(im)
+
+    def conscript_status(self, im):
+        """Read an idle-slot grid as screen positions. Active jobs and draft rows need separate proof."""
+        tokens = self.read(im, 43, 625, 495, 774)
+        if not any(t.strip() == "Queue" and 635 <= y <= 655 for t, _, y in tokens):
+            return None
+        positions = {"upper_left": (174, 691), "upper_right": (393, 691),
+                     "lower_left": (174, 748), "lower_right": (393, 748)}
+        idle = {}
+        for position, (center_x, center_y) in positions.items():
+            labels = [text.strip() for text, x, y in tokens if abs(x - center_x) <= 28 and abs(y - center_y) <= 16]
+            idle[position] = "idle" if labels == ["Idle"] else None
+        empty = self.find_text(im, r"^Drag any unit to conscript it$", (515, 678, 940, 754))
+        return {"panel": "conscript", "visible_slots": idle, "empty_draft": True if empty else None}
 
     def outfit_reserve_status(self, im):
         """Read the visible reserve strip without treating it as a complete inventory."""
@@ -440,7 +464,8 @@ class Reader:
         rewards = {}
         observations = self.read(im, 460, 478, 1438, 645)
         text = [t.strip() for t, _, _ in observations]
-        labels = {"Commander EXP": "commander_xp", "Ring EXP": "ring_xp", "Mathom Coins": "mathom_coins",
+        labels = {"Commander EXP": "commander_xp", "Fellowship EXP": "fellowship_xp",
+                  "Ring EXP": "ring_xp", "Mathom Coins": "mathom_coins",
                   "Gems": "gems", "Wood": "wood", "Stone": "stone", "Ore": "ore", "Grain": "grain", "Gold": "gold"}
         for label, key in labels.items():
             matches = [match[1] for line in text if (match := re.fullmatch(
@@ -472,6 +497,10 @@ class Reader:
             kind = Reader.reward_signature(signature, green - blue, green - red)
             if kind is None:
                 continue
+            if kind in {"commander_xp", "fellowship_xp"} and not any(
+                    t.strip().casefold().endswith("xp") and abs(x - tx) <= 42 and 545 <= ty <= 570
+                    for t, tx, ty in observations):
+                continue
             candidates = [t.strip() for t, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
             if len(candidates) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", candidates[0]):
                 amounts.setdefault(kind, []).append(int(candidates[0].replace(",", "")))
@@ -480,14 +509,16 @@ class Reader:
     @staticmethod
     def reward_signature(signature, green_blue, green_red):
         signatures = (
-            ("gems", 0xF7FBF9F9F9F3E3E3, (25, 55), (50, 85)),
-            ("stone", 0xF6F7F9F0F0F0E064, (4, 18), (7, 25)),
-            ("grain", 0xF6F6E4A4A5AAAECC, (16, 32), (1, 16)),
+            ("commander_xp", (0x426B67C8C8E8E4AD, 0xE46967C8C8E8E4AD), (27, 35), (-8, 0)),
+            ("fellowship_xp", (0xD675F74250D852D1, 0xD435F542D0D850D1), (28, 36), (-12, -4)),
+            ("gems", (0xF7FBF9F9F9F3E3E3,), (25, 55), (50, 85)),
+            ("stone", (0xF6F7F9F0F0F0E064,), (4, 18), (7, 25)),
+            ("grain", (0xF6F6E4A4A5AAAECC,), (16, 32), (1, 16)),
         )
         matched = [key for key, bits, blue_bounds, red_bounds in signatures
-                   if (signature ^ bits).bit_count() <= 4
-                   and blue_bounds[0] <= green_blue <= blue_bounds[1]
-                   and red_bounds[0] <= green_red <= red_bounds[1]]
+                   if blue_bounds[0] <= green_blue <= blue_bounds[1]
+                   and red_bounds[0] <= green_red <= red_bounds[1]
+                   and any((signature ^ candidate).bit_count() <= 4 for candidate in bits)]
         return matched[0] if len(matched) == 1 else None
 
     def battle_detail(self, im):
@@ -497,7 +528,8 @@ class Reader:
         coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", header)
         names = self.read(im, 532, 341, 853, 388)
         levels = self.read(im, 1070, 341, 1220, 396)
-        commanders = [re.sub(r"^\d{1,2}\s+", "", t.strip()) for t, _, _ in names if re.search(r"[^\W\d_]", t)]
+        commanders = [re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", t.strip())
+                      for t, _, _ in names if re.search(r"[^\W\d_]", t)]
         numeric = [int(match[1]) for t, _, _ in levels if (match := re.match(r"^(\d{1,2})(?:\s|$)", t.strip()))]
         if not (stamp and coords and len(commanders) == 1 and len(numeric) == 1):
             return None
@@ -688,7 +720,8 @@ class Sweeper:
             for battle in self.journal["receipts"]:
                 if battle["binding"] == self.binding and battle["reported_at"] >= self.started:
                     record_metrics(totals, battle)
-        rewards = totals["rewards"]
+        rewards = reward_totals(totals)
+        totals = {**totals, "rewards": rewards}
         requested_concurrency = self.concurrency()
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         maintenance = self.maintenance.data
@@ -1967,7 +2000,7 @@ def main(argv=None):
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
-    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Apothecary, or Outfit screen without tapping")
+    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, or Outfit screen without tapping")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     args = parser.parse_args(argv)
@@ -2003,7 +2036,7 @@ def main(argv=None):
             reader = Reader()
             observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
             if observed is None:
-                print("Open the Barracks, Apothecary, or Outfit screen inside Android first. No input was sent.")
+                print("Open the Barracks, Conscript, Apothecary, or Outfit screen inside Android first. No input was sent.")
                 return 1
             print(json.dumps(observed, indent=2))
             return 0

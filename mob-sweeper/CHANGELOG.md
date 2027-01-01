@@ -1,3 +1,10 @@
+# Live preview and reward verification
+
+- Fixed safe difficulty recognition when the client splits **Evenly matched** across two aligned OCR tokens. Fixed report identity when OCR attaches a level to the commander name.
+- Distinguished Commander and Fellowship EXP using labelled live samples. The reader reported the same amounts at 1280, 1920 and 3840 pixels wide. Mathom coins and Ring EXP remain unverified.
+- Conscript inspection now reports explicitly idle queue positions and an empty draft when the game displays it. The live qualification made no submissions or spends. See the [live observations and remaining gates](REQUIREMENTS.md#capped-live-qualification-results).
+- Passed 77 offline tests and headless launcher validation.
+
 # Roster refill and maintenance scheduling
 
 - Connected named and verified automatic commander picks to the same refill planner with per-commander troop rules. Refill verification is cleared before dispatch so the returning army gets a fresh check.
