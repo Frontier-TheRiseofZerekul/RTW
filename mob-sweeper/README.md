@@ -47,6 +47,7 @@ Edit `config.json`. Changes apply within a minute or so, without a restart.
 | `max_march_minutes` | Prefer marches shorter than this, using the time shown in game |
 | `search_from_stationed_armies` | Also search around armies stationed outside the city |
 | `search_rings` | How far to look around the city, 0 to 3 |
+| `spots_to_compare` | Spots to check for higher-level mobs before settling for the best one found. Lower means less waiting |
 | `empty_spot_retry_minutes` | Wait before searching an empty area again |
 | `report_check_minutes` | How often to read battle reports |
 | `lag_seconds` | Extra wait after each tap on a slow connection |

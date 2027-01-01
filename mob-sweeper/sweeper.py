@@ -27,6 +27,7 @@ DEFAULTS = {
     "max_march_minutes": 20,     # march time as shown in game; longer only if nothing else is left
     "search_from_stationed_armies": True,
     "search_rings": 2,           # how far to look around the city: 0 to 3
+    "spots_to_compare": 3,       # spots to check for a better level before settling
     "empty_spot_retry_minutes": 8,
     "report_check_minutes": 10,
     "lag_seconds": 0,            # raise if taps land before the game has loaded
@@ -149,6 +150,7 @@ fx = lambda x: (x - 18) / 1420
 fy = lambda y: (y - 23) / 796
 pt = lambda x, y: (fx(x), fy(y))
 BACK, CASTLE, SEARCH, MOBS, REPORTS = pt(80, 55), pt(62, 165), pt(147, 153), pt(214, 80), pt(1396, 525)
+MOB_TAB = pt(67, 181)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
@@ -191,7 +193,9 @@ class Reader:
         low = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819))
         if re.search(r"ommander|arband|athom|tems", low):
             panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
-            return "search" if re.search(r"wandering|Starting point", panel) else "map"
+            if "wandering" in panel:
+                return "search"
+            return "other search" if re.search(r"Starting point|resource|Search for", panel) else "map"
         return "other"
 
     def panel(self, im):
@@ -287,7 +291,7 @@ class Sweeper:
         self.lost = {"defeats": 0, "draws": 0}
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
         self.last_report, self.stuck, self.state = clock(), 0, "starting"
-        self.anchor = None
+        self.anchor, self.top_seen = None, 0
 
     # -- helpers
     def log(self, msg):
@@ -341,7 +345,7 @@ class Sweeper:
             if s == "map":
                 self.stuck = 0
                 return im
-            if s == "search":
+            if s in ("search", "other search"):
                 self.tap(pt(900, 560), 1)
             elif s in ("armies", "reports"):
                 self.tap(BACK, 2)
@@ -402,6 +406,7 @@ class Sweeper:
     def open_search(self):
         for _ in range(2):
             self.tap(SEARCH, 2)
+            self.tap(MOB_TAB, 1)             # it can open on the resources or camps tab
             self.tap(MOBS, 1.5)
             self.d.swipe(SL_LEFT, SL_RIGHT)
             self.wait(0.8)
@@ -412,72 +417,92 @@ class Sweeper:
                 return None
         return None
 
-    def find(self, allowed_max):
-        """Yield (level, coordinates) with the mob's card open, highest levels first."""
+    def probe(self, a, top):
+        """Search around one spot from the highest level down. Returns (level, number of mobs) or None.
+        Leaves the search panel open on the first result."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
-        level, tried = None, set()
-        while True:
-            spots, nextlv = self.anchors(), 0
-            spots.sort(key=lambda a: a != self.anchor)           # start where the last mob was found
-            for a in spots:
-                if level is not None and self.now() - self.empty.get((a, level), -1e9) < retry:
+        if not self.go_anchor(a):
+            self.empty[(a, "all")] = self.now()
+            return None
+        lv = self.open_search()
+        for _ in range(15):
+            while lv is not None and (lv > top or self.now() - self.empty.get((a, lv), -1e9) < retry):
+                new = self.step_down(lv)
+                if new is None:
+                    return None
+                lv = new
+            if lv is None or lv < self.cfg["min_level"]:
+                return None
+            self.tap(GO, 2)
+            n = None
+            for _ in range(3):
+                n = self.r.panel(self.shot())[3]
+                if n:
+                    return lv, n
+                self.wait(0.7)
+            self.empty[(a, lv)] = self.now()
+            lv = self.step_down(lv)
+        return None
+
+    def step_down(self, lv):
+        """Press minus once. Returns the new level, or None at the bottom."""
+        self.tap(MINUS, 0.5)
+        new = self.r.panel(self.shot())[0]
+        return new if new is not None and new < lv else None
+
+    def find(self, allowed_max):
+        """Yield (level, coordinates) with the mob's card open. Takes the top level straight away
+        where it finds one; otherwise settles for the best of a few spots rather than search on
+        while an army waits."""
+        retry = self.cfg["empty_spot_retry_minutes"] * 60
+        top, tried, skipped = min(allowed_max, self.cfg["max_level"]), set(), {}
+        spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
+        spots.sort(key=lambda a: a != self.anchor)
+        best, looked = None, 0
+        queue = list(spots)
+        while queue or best:
+            if best and (not queue or looked >= max(1, int(self.cfg["spots_to_compare"]))):
+                a, lv = best[2], best[0]
+                got = self.probe(a, lv)          # back to the best spot
+                best, looked = None, 0
+                if got is None:
                     continue
-                if not self.go_anchor(a):
+            else:
+                a = queue.pop(0)
+                got = self.probe(a, top)
+                looked += 1
+                if got:
+                    self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")
+                    if best is None or (got[0], got[1]) > best[:2]:
+                        best = (got[0], got[1], a)
+                    if not (got[0] >= self.top_seen and best[2] == a):
+                        continue                 # compare with another spot first
+                    best = None
+                else:
+                    self.log(f"{a}: nothing in reach")
                     continue
-                lv = self.open_search()
-                want = min(allowed_max, self.cfg["max_level"], level or 99)
-                for _ in range(20):
-                    if lv is None or lv <= want:
+            lv, n = got
+            self.top_seen = max(self.top_seen, lv)
+            fresh = False
+            for k in range(n):
+                self.tap(MOB, 1.5)
+                c = self.r.card(self.shot())
+                if c and c[1] not in tried and self.now() > self.used.get(c[1], 0):
+                    fresh = True
+                    tried.add(c[1])
+                    self.anchor = a
+                    yield c
+                if k + 1 < n:                    # step to the next result
+                    if self.probe(a, lv) is None:
                         break
-                    self.tap(MINUS, 0.6)
-                    lv = self.r.panel(self.shot())[0]
-                if lv is None:
-                    continue
-                level = lv if level is None else level
-                if self.now() - self.empty.get((a, lv), -1e9) < retry:
-                    continue
-                i = n = None
-                self.tap(GO, 3)
-                for _ in range(4):
-                    _, _, i, n = self.r.panel(self.shot())
-                    if n:
-                        break
-                    self.wait(2)
-                good = False
-                for k in range(n or 0):
-                    self.tap(MOB, 2)
-                    c = self.r.card(self.shot())
-                    if c and c[1] not in tried and self.now() > self.used.get(c[1], 0):
-                        good = True
-                        tried.add(c[1])
-                        self.anchor = a
-                        yield c
-                    if k + 1 < n:                                # step to the next result
-                        if not self.go_anchor(a) or self.open_search() is None:
-                            break
-                        for _ in range(20):
-                            v = self.r.panel(self.shot())[0]
-                            if v is None or v <= lv:
-                                break
-                            self.tap(MINUS, 0.6)
-                        for _ in range(k + 2):
-                            self.tap(GO, 2.5)
-                if not good:
-                    self.empty[(a, lv)] = self.now()
-            if level is None:
-                return
-            # drop one step down the slider
-            if self.to_map() is None or self.open_search() is None:
-                return
-            for _ in range(20):
-                nextlv = self.r.panel(self.shot())[0] or 0
-                if nextlv < level or nextlv <= 6:
-                    break
-                self.tap(MINUS, 0.6)
-            self.to_map()
-            if nextlv >= level or nextlv < self.cfg["min_level"]:
-                return
-            level = nextlv
+                    for _ in range(k + 1):
+                        self.tap(GO, 2)
+            if not fresh:
+                self.empty[(a, lv)] = self.now()
+                queue.insert(0, a)               # same spot, next level down
+                skipped[a] = skipped.get(a, 0) + 1
+                if skipped[a] > 10:
+                    queue.pop(0)
 
     # -- choosing and sending
     def note(self, row):
@@ -691,9 +716,13 @@ class Sweeper:
 
     def run(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in config.json.")
-        fails = 0
+        fails, version = 0, os.path.getmtime(os.path.abspath(__file__))
         while True:
             try:
+                if os.path.getmtime(os.path.abspath(__file__)) != version:
+                    self._sleep(3)
+                    self.log("sweeper.py was updated; restarting")
+                    sys.exit(3)          # start.bat starts it again
                 self.cycle()
                 fails = 0
             except KeyboardInterrupt:
