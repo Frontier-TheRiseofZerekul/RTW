@@ -123,3 +123,15 @@ class WidgetTests(unittest.TestCase):
         self.gui.fill(self.gui.plan_editor, '{"plan_id":"valid","paused":true}')
         self.assertTrue(self.gui.save())
         self.assertEqual(self.gui.forms["Commanders", ""].controls["plan_id"][1].get(), "valid")
+
+    def test_battle_button_uses_saved_settings_without_writing_pending_edits(self):
+        log = []
+        self.gui.runner.start = log.append
+        plan = self.path / "plan.json"
+        saved = plan.read_bytes()
+        control = self.gui.forms["Commanders", "selection"].controls["max_total_commanders"][1]
+        control.set("1")
+        self.gui.battle_inspect_button.invoke()
+        self.assertEqual(log, ["--inspect-battle"])
+        self.assertEqual(plan.read_bytes(), saved)
+        self.assertEqual(control.get(), "1")

@@ -405,6 +405,8 @@ class Launcher:
 
         report = ttk.Frame(self.tabs, padding=12)
         self.tabs.add(report, text="Activity")
+        self.battle_inspect_button = ttk.Button(report, text="Read open battle", command=lambda: self.start("--inspect-battle"))
+        self.battle_inspect_button.pack(anchor="w", pady=(0, 8))
         self.report_text = self.editor(report, readonly=True)
         self.report_text.pack(fill="both", expand=True)
         advanced = ttk.Frame(self.tabs, padding=10)
@@ -548,7 +550,7 @@ class Launcher:
         return True
 
     def start(self, mode=None):
-        if not self.save():
+        if mode not in LauncherProcess.inspection_modes and not self.save():
             return
         if mode in (None, "--once") and self.settings.plan.get("paused"):
             self.notice("Resume the paused plan before starting.", True)
@@ -560,8 +562,9 @@ class Launcher:
             return
         self.launching_mode = mode or "continuous"
         self.last_exit_shown = None
-        self.notice("Validating the plan" if mode == "--dry-run" else "Reading the open panel" if mode == "--inspect-maintenance"
-                    else "Starting the background runner")
+        messages = {"--dry-run": "Validating the plan", "--inspect-maintenance": "Reading the open maintenance panel",
+                    "--inspect-battle": "Reading the open battle report or casualty chart"}
+        self.notice(messages.get(mode, "Starting the background runner"))
 
     def toggle_pause(self):
         paused = not self.settings.plan.get("paused", False)
@@ -622,7 +625,7 @@ class Launcher:
             pass
         if ended is not None and ended != self.last_exit_shown:
             self.last_exit_shown = ended
-            if ended not in (0, 130) or self.launching_mode in ("--dry-run", "--inspect-maintenance"):
+            if ended not in (0, 130) or self.launching_mode in {"--dry-run"} | LauncherProcess.inspection_modes:
                 output = ""
                 if self.runner.log_path and self.runner.log_path.exists():
                     with self.runner.log_path.open("rb") as stream:

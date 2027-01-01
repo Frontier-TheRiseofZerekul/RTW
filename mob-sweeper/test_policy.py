@@ -62,8 +62,10 @@ class CommanderPolicyTests(unittest.TestCase):
         self.assertEqual(historical_gate(SAFETY, matched, MOB, 51810, 53), "")
         self.assertIn("session loss", historical_gate(SAFETY, matched, MOB, 51810, 49))
         self.assertIn("insufficient", historical_gate(SAFETY, matched[:2], MOB, 51810, 53))
+        self.assertIn("win history", historical_gate(SAFETY, matched[:2] + [{**BATTLE, "result": "defeat"}] * 2, MOB, 51810, 53))
         self.assertIn("unavailable", historical_gate(SAFETY, matched[:3] + [{**BATTLE, "losses": None}], MOB, 51810, 53))
         self.assertIn("exceed", historical_gate(SAFETY, matched[:3] + [{**BATTLE, "losses": 80}], MOB, 51810, 60))
+        self.assertEqual(comparable_reports([{**BATTLE, "observation_version": 1}], ROW, MOB, 51810)[0]["losses"], 20)
 
     def test_scoring_uses_weighted_verified_net_and_real_effort(self):
         weights = {"reward_weights": {"gems": 4, "mathom_coins": 8, "commander_xp": 1},

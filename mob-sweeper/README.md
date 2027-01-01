@@ -34,7 +34,7 @@ The top of the window shows Mathom coins, gems, and verified sweeps. **Add**, **
 
 **Pause** saves a pause instruction to the plan. **Resume** removes it. Neither recalls an army already dispatched. **Stop** asks the runner launched by this window to exit after its current operation reaches an input boundary. Stopping does not delete unresolved march information.
 
-On the Apothecary or Barracks tab, **Read open panel** reads the matching screen already open inside Android without tapping. It can verify occupancy, barracks space, and aggregate queue counts. Individual jobs and timers are still unavailable.
+On the Apothecary or Barracks tab, **Read open panel** reads the matching screen already open inside Android. It shows occupancy, any displayed treatment draft cost and duration, barracks space, and aggregate queue counts. Individual jobs and their timers remain unverified. In **Activity**, **Read open battle** reads the open battle summary or its **Total → Overview** casualty chart. Both inspections use the saved connection settings and leave unsaved edits intact.
 
 The Troops, Apothecary, and Barracks tabs expose **planning settings** for the new automated workflows. The live runner pauses on those requests until their screen and action adapters are qualified. Legacy explicit outfit jobs remain separately available.
 
@@ -50,13 +50,14 @@ start.bat
 start.bat --status
 start.bat --watch-status
 start.bat --inspect-maintenance
+start.bat --inspect-battle
 ```
 
 - Copy `plan.example.json` to `plan.json` for a small manual roster. `plan.expanded.example.json` is a paused example with hybrid selection, session caps, and maintenance configuration. The launcher can create the plan without editing JSON.
 - `--dry-run` validates and prints the plan without connecting to Android. `--check` through `start.bat` or `check.bat` is a separate read-only screen check.
 - `--once` ignores legacy scan and outfit jobs. It skips an unknown or unsafe target. If an earlier dispatch is unresolved, it works on that dispatch first. An exit code of 0 means the run reached its verified completion condition. A timeout, a missing plan, or an unqualified condition can produce a nonzero exit.
 - `start.bat` loops continuously under the saved plan. Press Ctrl+C in its console to stop. A headless plan can be paused and resumed by atomically saving `paused` to `true` or `false`. Invalid edits pause input and show a diagnostic.
-- `--status` and `--watch-status` only read the local report. `--inspect-maintenance` reads an open Apothecary or Barracks screen without issuing actions. Continuous CLI starts can explicitly enable the legacy `commands.json` coordinate interface with `--allow-commands`. Normal runs and `--once` leave that interface off. Direct coordinates require verification of the intended screen.
+- `--status` and `--watch-status` read the local report. `--inspect-maintenance` and `--inspect-battle` read an already open game panel without tapping. To view casualties, open **Total → Overview** in the game before running the inspection. Continuous CLI starts can explicitly enable the legacy `commands.json` coordinate interface with `--allow-commands`. Normal runs and `--once` leave that interface off. Direct coordinates require verification of the intended screen.
 - Outside Windows, running `python sweeper.py --dry-run` or using the other Python flags may work in a compatible ADB environment, but this distribution and launcher were tested on Windows.
 
 ## Choose a roster and define risk
@@ -96,7 +97,7 @@ Individual `sweep` rules can override roster defaults. They can set `min_level`,
 
 Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An unresolved dispatch may already have spent its reserved stamina. Session caps still account for it. If a cap or configured outcome stops the runner, check the report before changing the plan.
 
-Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build history, but only fields that the reader can verify become evidence. The gem shard in the battle report is qualified. Other icon-only rewards and detailed troop and resource costs may remain unreadable.
+Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build that history. The sampled live report verified the gem, stone, and grain tiles. Unlabelled XP, Mathom coins, and other unqualified rewards remain unknown when there is no verified amount.
 
 ## Troops, training, and healing
 
@@ -108,7 +109,7 @@ Refill uses the same planner with verified current composition and stock and a p
 
 ## Reports, recovery, and performance
 
-- `report.json` shows current status, mode, per-commander reasons, and actual verified outcomes. Reward entries show a known subtotal and the number of unreadable receipts. Zero is meaningful only when the underlying field was observed or no receipts exist. Missing values and unavailable net rates are not estimates.
+- `report.json` shows current status, mode, per-commander reasons, and verified outcomes. Reward and casualty entries show a known subtotal and the number of unreadable receipts. The runner can read the allied wounded and dead from a chart whose commander and enemy level agree with the matched report. The combined count measures troops removed from that army. Zero is meaningful only when the underlying field was observed or no receipts exist. Earlier receipts can still count toward comparable history. Any casualty fields they lack stay unknown.
 - `dispatch.json` carries the unresolved dispatch, verified battles, and session totals. Keep it when updating. If a report is missing, the runner blocks another dispatch before retrying the uncertain action. Inspect the existing march and report history before resolving a journal manually. Deleting the journal can remove protection against a repeat.
 - `search_cache.json` contains expiring local search and travel observations scoped to a session and emulator. `latest.jpg` and `stuck.jpg` are local debugging frames. Keep them and active settings out of shared commits.
 - The timing goal is at most 50 ms after a safe decision is ready. Inter-input time also includes capture, OCR, emulator work, and game readiness. A live report check measured raw capture around 0.9 seconds versus 1.3 seconds for PNG at 4K on the test instance. 1080p OCR read the same report identity and gem amount. `capture_mode: "raw"` is optional and falls back to PNG if the emulator layout is unsupported. `ocr_width: 1920` limits OCR input size while preserving Android tap coordinates. These measurements are from read-only capture, not an unattended live battle benchmark.

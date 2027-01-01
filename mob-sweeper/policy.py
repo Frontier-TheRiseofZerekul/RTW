@@ -8,7 +8,7 @@ from control import fields, integer, text
 REWARDS = ("wood", "stone", "ore", "grain", "gold", "commander_xp", "ring_xp", "gems", "mathom_coins")
 OUTCOMES = ("victory", "defeat", "draw")
 VERIFIED_DIFFICULTIES = {"evenly matched"}
-OBSERVATION_VERSION = 1
+OBSERVATION_VERSION = 2
 SCORE_REWARDS = ("mathom_coins", "gems", "commander_xp", "wood", "stone", "ore", "grain", "gold")
 
 
@@ -203,7 +203,7 @@ def supported_win_floor(wins, samples):
 def comparable_reports(receipts, row, mob, defender_power):
     level, _, name = mob
     return [battle for battle in receipts
-            if battle.get("observation_version") == OBSERVATION_VERSION
+            if battle.get("observation_version") in (1, OBSERVATION_VERSION)
             and normalized(battle["commander"]) == normalized(row["name"])
             and normalized(battle["mob"]) == normalized(name) and battle["level"] == level
             and battle.get("defender_power") == defender_power
@@ -268,7 +268,8 @@ def target_score(settings, samples, stamina, seconds):
 def metrics():
     return {"completed": 0, "spent_stamina": 0, "first_dispatch_at": None, "last_battle_at": None, "outcomes": {outcome: 0 for outcome in OUTCOMES}, "commanders": {},
             "rewards": {key: empty_total() for key in REWARDS},
-            "resource_costs": {key: empty_total() for key in REWARDS}, "losses": empty_total()}
+            "resource_costs": {key: empty_total() for key in REWARDS}, "losses": empty_total(),
+            "wounded": empty_total(), "dead": empty_total()}
 
 
 def empty_total():
@@ -304,6 +305,13 @@ def record_metrics(totals, receipt):
     add_total(commander["commander_xp"], receipt.get("rewards", {}).get("commander_xp"))
     add_total(totals["losses"], receipt.get("losses"))
     add_total(commander["losses"], receipt.get("losses"))
+    casualties = receipt.get("casualties") or {}
+    for category in ("wounded", "dead"):
+        for target in (totals, commander):
+            if category not in target:
+                target[category] = empty_total()
+                target[category]["unreadable_receipts"] = target["completed"] - 1
+            add_total(target[category], casualties.get(category))
 
 
 def reward_rates(totals, now):

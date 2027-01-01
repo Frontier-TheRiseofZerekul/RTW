@@ -68,7 +68,8 @@ class Settings:
 
 
 class LauncherProcess:
-    modes = {None, "--once", "--dry-run", "--inspect-maintenance"}
+    inspection_modes = {"--inspect-maintenance", "--inspect-battle"}
+    modes = {None, "--once", "--dry-run"} | inspection_modes
 
     def __init__(self, folder):
         self.folder = Path(folder)

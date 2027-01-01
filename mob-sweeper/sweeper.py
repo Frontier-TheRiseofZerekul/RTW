@@ -66,6 +66,7 @@ fx = lambda x: (x - 18) / 1420
 fy = lambda y: (y - 23) / 796
 pt = lambda x, y: (fx(x), fy(y))
 BACK, CASTLE, SEARCH, MOBS, REPORTS = pt(80, 55), pt(62, 165), pt(147, 153), pt(214, 80), pt(1396, 525)
+BATTLE_CHART, BATTLE_CHART_CLOSE = pt(1228, 692), pt(1368, 120)
 MOB_TAB = pt(67, 181)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
@@ -294,7 +295,8 @@ class Reader:
         if title:
             occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
             return {"panel": "apothecary", "occupancy": occupancy,
-                    "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None}
+                    "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None,
+                    "draft": self.treatment_draft(im)}
         title = self.find_text(im, r"^Barracks$", (115, 23, 550, 102))
         if title:
             space = self.panel_capacity(self.read(im, 777, 23, 1040, 82), decimal=True)
@@ -305,6 +307,29 @@ class Reader:
             return {"panel": "barracks", "space": space, "aggregate_queues": {"conscript": conscript, "hire": hire},
                     "individual_queue_state": None}
         return None
+
+    def treatment_draft(self, im):
+        """Read the unsubmitted total, separately from rounded inventory and queue state."""
+        actions = {t.strip() for t, _, _ in self.read(im, 570, 709, 1350, 779)}
+        if not {"Select all", "Treat"} <= actions:
+            return None
+        cost, durations = [], []
+        for token, x, y in self.read(im, 650, 605, 1370, 692):
+            if not 627 <= y <= 656:
+                continue
+            if 980 <= x <= 1150:
+                match = re.fullmatch(r"(\d+(?:,\d{3})*)\s*/\s*\d+(?:,\d{3})*(?:\.\d+)?[kKmMbB]?",
+                                     token.strip())
+                if match:
+                    cost.append(int(match[1].replace(",", "")))
+            if 1210 <= x <= 1340:
+                match = re.fullmatch(r"(\d{2,}):([0-5]\d):([0-5]\d)", token.strip())
+                if match:
+                    hours, minutes, seconds = map(int, match.groups())
+                    durations.append(3600 * hours + 60 * minutes + seconds)
+        if len(cost) != 1 or len(durations) != 1 or bool(cost[0]) != bool(durations[0]):
+            return None
+        return {"grain_cost": cost[0], "duration_seconds": durations[0]}
 
     def observed_sweeping_marches(self, im):
         # The live minimap timers do not identify an exact target and commander.
@@ -332,19 +357,18 @@ class Reader:
                 re.escape(label) + r"\s*[:+]?\s*([\d,]+)", line, re.IGNORECASE))]
             if len(matches) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", matches[0]):
                 rewards[key] = int(matches[0].replace(",", ""))
-        if "gems" not in rewards and any(label == "Reward" for label in text):
-            gems = self.gem_reward(im, observations)
-            if gems is not None:
-                rewards["gems"] = gems
+        if any(label == "Reward" for label in text):
+            for kind, amount in self.reward_tiles(im, observations).items():
+                rewards.setdefault(kind, amount)
         losses = [match[1] for line in text if (match := re.fullmatch(r"Total troop losses\s*:\s*(\d+(?:,\d{3})*)",
                                                                     line, re.IGNORECASE))]
         return rewards, int(losses[0].replace(",", "")) if len(losses) == 1 else None
 
     @staticmethod
-    def gem_reward(im, observations):
-        """Require both the qualified shard signature and exactly one amount in its tile."""
+    def reward_tiles(im, observations):
+        """Require a unique qualified icon signature, color, and amount in the same tile."""
         height, width = im.shape[:2]
-        amounts = []
+        amounts = {}
         for x in (542, 665, 788, 911, 1033, 1156, 1279):
             icon = im[round(fy(544) * height):round(fy(589) * height),
                       round(fx(x - 27) * width):round(fx(x + 27) * width)]
@@ -355,12 +379,26 @@ class Reader:
             differences = np.packbits((gray[:, 1:] > gray[:, :-1]).ravel())
             signature = int.from_bytes(differences.tobytes(), "big")
             blue, green, red = sampled.mean((0, 1))
-            if (signature ^ 0xF7FBF9F9F9F3E3E3).bit_count() > 4 or green - blue < 25 or green - red < 50:
+            kind = Reader.reward_signature(signature, green - blue, green - red)
+            if kind is None:
                 continue
             candidates = [t.strip() for t, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
             if len(candidates) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", candidates[0]):
-                amounts.append(int(candidates[0].replace(",", "")))
-        return amounts[0] if len(amounts) == 1 else None
+                amounts.setdefault(kind, []).append(int(candidates[0].replace(",", "")))
+        return {key: values[0] for key, values in amounts.items() if len(values) == 1}
+
+    @staticmethod
+    def reward_signature(signature, green_blue, green_red):
+        signatures = (
+            ("gems", 0xF7FBF9F9F9F3E3E3, (25, 55), (50, 85)),
+            ("stone", 0xF6F7F9F0F0F0E064, (4, 18), (7, 25)),
+            ("grain", 0xF6F6E4A4A5AAAECC, (16, 32), (1, 16)),
+        )
+        matched = [key for key, bits, blue_bounds, red_bounds in signatures
+                   if (signature ^ bits).bit_count() <= 4
+                   and blue_bounds[0] <= green_blue <= blue_bounds[1]
+                   and red_bounds[0] <= green_red <= red_bounds[1]]
+        return matched[0] if len(matched) == 1 else None
 
     def battle_detail(self, im):
         """Read the timestamp, location, displayed attacker and defender level."""
@@ -379,6 +417,38 @@ class Reader:
             return None
         return {"reported_at": when, "coordinates": [int(coords[1]), int(coords[2])],
                 "commander": commanders[0], "level": numeric[0]}
+
+    def battle_chart(self, im):
+        if not (self.find_text(im, r"^Total$", (620, 76, 830, 140))
+                and self.find_text(im, r"^Overview$", (90, 150, 350, 250))):
+            return False
+        return True
+
+    def battle_chart_losses(self, im, summary=None):
+        """Only take the allied values from a positively identified Total overview."""
+        if not self.battle_chart(im):
+            return None
+        if summary is not None:
+            ally = self.read(im, 443, 312, 790, 358)
+            enemy = self.read(im, 1030, 312, 1250, 363)
+            if not any(normalized(re.sub(r"^\d{1,2}\s+", "", t.strip())) == normalized(summary["commander"])
+                       for t, _, _ in ally):
+                return None
+            level = re.compile(rf"^{summary['level']}(?:\s|$)")
+            if not any(level.match(t.strip()) for t, _, _ in enemy):
+                return None
+        rows = self.read(im, 410, 520, 820, 603)
+        result = {}
+        for label in ("Wounded", "Dead"):
+            labels = [y for t, x, y in rows if x < 650 and t.strip() == label]
+            if len(labels) != 1:
+                return None
+            values = [int(t.strip().replace(",", "")) for t, x, y in rows if x >= 685 and abs(y - labels[0]) < 11
+                      and re.fullmatch(r"\d+(?:,\d{3})*", t.strip())]
+            if len(values) != 1:
+                return None
+            result[label.lower()] = values[0]
+        return {**result, "removed_from_army": result["wounded"] + result["dead"]}
 
     def timers(self, im):
         out = []
@@ -1121,6 +1191,10 @@ class Sweeper:
             return False
         im = self.shot()
         screen = self.r.screen(im)
+        if screen != "map" and self.r.battle_chart(im):
+            self.tap(BATTLE_CHART_CLOSE)
+            im = self.wait_for_screen("reports")
+            screen = "reports" if im is not None else "other"
         if screen == "map" and not self.r.panel(im)[0]:
             self.tap(REPORTS, 0.8)
             im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame), limit=6)
@@ -1140,9 +1214,22 @@ class Sweeper:
             battle = self.r.battle_detail(im)
             if self.matches_report(pending, battle):
                 rewards, losses = self.r.battle_evidence(im)
-                self.record_receipt(pending, battle, result, rewards, losses)
+                casualties = self.read_battle_chart(battle) if losses is None else None
+                if casualties is not None:
+                    losses = casualties["removed_from_army"]
+                self.record_receipt(pending, battle, result, rewards, losses, casualties)
                 return True
         return False
+
+    def read_battle_chart(self, battle):
+        self.tap(BATTLE_CHART)
+        chart = self.wait_for(self.r.battle_chart, limit=6)
+        if chart is None:
+            return None
+        casualties = self.r.battle_chart_losses(chart, battle)
+        self.tap(BATTLE_CHART_CLOSE)
+        restored = self.wait_for(lambda frame: self.r.battle_detail(frame) == battle, limit=6)
+        return casualties if restored is not None else None
 
     def report_rows(self, im):
         outcomes = {"victory": "victory", "failure": "defeat", "defeat": "defeat", "draw": "draw"}
@@ -1171,9 +1258,9 @@ class Sweeper:
             for receipt in self.journal["receipts"]
         )
 
-    def record_receipt(self, pending, battle, result, rewards, losses):
+    def record_receipt(self, pending, battle, result, rewards, losses, casualties=None):
         receipt = {**pending, "reported_at": battle["reported_at"], "result": result,
-                   "rewards": rewards, "losses": losses}
+                   "rewards": rewards, "losses": losses, "casualties": casualties}
         sessions = deepcopy(self.journal["sessions"])
         session_id = pending.get("session_id")
         if session_id in sessions:
@@ -1600,9 +1687,10 @@ def main(argv=None):
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks or Apothecary without tapping")
+    modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     args = parser.parse_args(argv)
-    if args.allow_commands and (args.once or args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance):
+    if args.allow_commands and (args.once or args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance or args.inspect_battle):
         parser.error("--allow-commands requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -1613,6 +1701,22 @@ def main(argv=None):
                               "sweep": plan.get("sweep", [])}, indent=2))
             return 0
         cfg = load_config()
+        if args.inspect_battle:
+            dev = Device(cfg)
+            reader = Reader()
+            frame = recognition_frame(dev.shot(), cfg.get("ocr_width"))
+            if reader.battle_chart(frame):
+                result = {"panel": "battle_chart", "casualties": reader.battle_chart_losses(frame)}
+            else:
+                detail = reader.battle_detail(frame)
+                if detail is None:
+                    print("Open a battle report or its Total chart first. No input was sent.")
+                    return 1
+                rewards, losses = reader.battle_evidence(frame)
+                result = {"panel": "battle_report", "identity": detail,
+                          "rewards": rewards, "explicit_losses": losses}
+            print(json.dumps(result, indent=2))
+            return 0
         if args.inspect_maintenance:
             dev = Device(cfg)
             reader = Reader()

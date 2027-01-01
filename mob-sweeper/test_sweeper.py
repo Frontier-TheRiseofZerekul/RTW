@@ -36,6 +36,10 @@ class Device:
             self.frame = "armies"
         if (x, y) == s.SEND:
             self.frame = "reports"
+        if (x, y) == s.BATTLE_CHART:
+            self.frame = "chart"
+        if (x, y) == s.BATTLE_CHART_CLOSE:
+            self.frame = "reports"
 
     def shot(self):
         return self.frame
@@ -73,6 +77,9 @@ class Reader:
 
     def battle_evidence(self, frame):
         return {"gems": 72, "commander_xp": 39988}, 20
+
+    def battle_chart(self, frame):
+        return False
 
     def battle_detail(self, frame):
         return {"commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 82}
@@ -117,6 +124,23 @@ class SweepTests(unittest.TestCase):
         self.now += 180
         self.assertFalse(self.bot.check_reports())
         self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_matching_battle_chart_is_bound_to_the_durable_receipt(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "chart"})
+        self.bot.reload()
+        self.bot.start_session()
+        self.reader.battle_evidence = lambda frame: ({"gems": 1, "stone": 1200}, None)
+        self.reader.battle_chart = lambda frame: frame == "chart"
+        self.reader.battle_chart_losses = lambda frame, battle: {"wounded": 4, "dead": 7, "removed_from_army": 11}
+        self.assertEqual(self.commit(), "pending")
+        self.now += 90
+        self.assertTrue(self.bot.check_reports())
+        self.assertFalse(self.bot.check_reports())
+        self.assertEqual(self.device.taps, [s.SEND, s.BATTLE_CHART, s.BATTLE_CHART_CLOSE])
+        receipt, = self.journal()["receipts"]
+        self.assertEqual(receipt["losses"], 11)
+        self.assertEqual(receipt["casualties"]["wounded"], 4)
+        self.assertEqual(self.bot.session()["totals"]["dead"]["known_total"], 7)
 
     def test_lost_adb_response_and_restart_block_a_second_send(self):
         self.device.failure = TimeoutError("response lost")
@@ -371,6 +395,45 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(s.Reader.panel_capacity([("80/4", 0, 0)], limit=20))
         self.assertIsNone(s.Reader.panel_capacity([], limit=20))
         self.assertEqual(s.Reader.panel_capacity([("137.5/200", 0, 0)], decimal=True), {"used": 137.5, "capacity": 200})
+
+    def test_battle_chart_requires_matching_actors_and_separates_losses(self):
+        r = s.Reader.__new__(s.Reader)
+        r.battle_chart = lambda im: True
+        tokens = {
+            (443, 312, 790, 358): [("44 Isildur", 594, 337)],
+            (1030, 312, 1250, 363): [("35 Brigand", 1067, 338)],
+            (410, 520, 820, 603): [("Wounded", 485, 545), ("37", 765, 545), ("Dead", 464, 582), ("19", 765, 582)],
+        }
+        r.read = lambda frame, *box: tokens[box]
+        summary = {"commander": "Isildur", "level": 35}
+        self.assertEqual(r.battle_chart_losses(None, summary), {"wounded": 37, "dead": 19, "removed_from_army": 56})
+        self.assertIsNone(r.battle_chart_losses(None, {**summary, "commander": "Balin"}))
+        self.assertIsNone(r.battle_chart_losses(None, {**summary, "level": 34}))
+        tokens[(410, 520, 820, 603)].pop()
+        self.assertIsNone(r.battle_chart_losses(None, summary))
+
+    def test_reward_signature_requires_color_and_shape(self):
+        self.assertEqual(s.Reader.reward_signature(0xF6F7F9F0F0F0E064, 10, 15), "stone")
+        self.assertEqual(s.Reader.reward_signature(0xF6F6E4A4A5AAAECC, 22, 7), "grain")
+        self.assertEqual(s.Reader.reward_signature(0xF7FBF9F9F9F3E3E3, 38, 71), "gems")
+        self.assertIsNone(s.Reader.reward_signature(0xF7FBF9F9F9F3E3E3, 22, 7))
+        self.assertIsNone(s.Reader.reward_signature(0, 38, 71))
+
+    def test_unsubmitted_treatment_uses_exact_cost_and_ignores_rounded_stock(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = {
+            (570, 709, 1350, 779): [("Select all", 825, 745), ("Treat", 1156, 745)],
+            (650, 605, 1370, 692): [("410.7+3.4/1,000", 770, 640), ("3,360/1.2m", 1080, 643),
+                                    ("00:14:00", 1270, 643)],
+        }
+        reader.read = lambda im, *box: tokens[box]
+        self.assertEqual(reader.treatment_draft(None), {"grain_cost": 3360, "duration_seconds": 840})
+        tokens[(650, 605, 1370, 692)][-1] = ("00:14:69", 1270, 643)
+        self.assertIsNone(reader.treatment_draft(None))
+        tokens[(650, 605, 1370, 692)][1:] = [("0/1.2m", 1080, 643), ("00:00:00", 1270, 643)]
+        self.assertEqual(reader.treatment_draft(None), {"grain_cost": 0, "duration_seconds": 0})
+        tokens[(570, 709, 1350, 779)].pop()
+        self.assertIsNone(reader.treatment_draft(None))
 
     def test_raw_screenshot_rejects_unqualified_header_and_preserves_pixels(self):
         import struct
