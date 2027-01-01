@@ -51,7 +51,7 @@ class Reader:
     order_data = (True, 279, 20)
     outcome = "Victory"
 
-    def screen(self, frame):
+    def screen(self, frame, *, fast=True):
         return frame
 
     def card(self, frame):
@@ -148,6 +148,36 @@ class SweepTests(unittest.TestCase):
         self.reader.battle_detail = lambda frame: {**previous, "reported_at": previous["reported_at"] + 4}
         self.assertFalse(self.bot.report_row_ready("reports", 180, "defeat", previous))
         self.assertTrue(self.bot.report_row_ready("reports", 180, "victory", previous))
+
+    def test_readiness_retries_immediately_when_capture_already_exceeds_poll_interval(self):
+        elapsed = 0.0
+        sleeps = []
+
+        def capture():
+            nonlocal elapsed
+            elapsed += 0.75
+            return elapsed
+
+        self.bot.monotonic = lambda: elapsed
+        self.bot.shot = capture
+        self.bot._sleep = sleeps.append
+        self.assertEqual(self.bot.wait_for(lambda frame: frame >= 1.5), 1.5)
+        self.assertEqual(sleeps, [])
+
+    def test_search_level_decrement_waits_for_a_new_authoritative_read(self):
+        frames = iter([("search", 40), ("other", 39), ("search", 39)])
+        self.bot.shot = lambda: next(frames)
+        self.reader.screen = lambda frame: frame[0]
+        self.reader.panel = lambda frame: [frame[1]]
+        self.assertEqual(self.bot.step_down(40), 39)
+        self.assertIsNone(self.bot.step_down(1))
+        self.assertEqual(self.device.taps, [s.MINUS])
+
+    def test_input_invalidates_cached_ocr_before_any_device_operation(self):
+        observed = []
+        self.reader.invalidate = lambda: observed.append("cleared")
+        self.bot.input(lambda: observed.append("operation"))
+        self.assertEqual(observed, ["cleared", "operation"])
 
     def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
         from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
@@ -434,13 +464,49 @@ class OcrTests(unittest.TestCase):
         reader = s.Reader.__new__(s.Reader)
         reader.frame, reader.crops = None, {}
         calls = []
-        reader._recognize = lambda frame, *box: calls.append((frame, box)) or [("map", 300, 500)]
+        reader._recognize = lambda frame, *box, scene=False: calls.append((frame, box, scene)) or [("map", 300, 500)]
         first, second = object(), object()
         reader.read(first)
         reader.read(first)
         reader.read(first, 100, 100, 500, 500)
         reader.read(second)
         self.assertEqual(len(calls), 3)
+
+    def test_scene_fast_path_preserves_search_detection_and_defers_army_to_full_ocr(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.scene_ocr = object()
+        top, menu, panel = (100, 25, 1100, 95), (850, 790, 1300, 819), (310, 210, 625, 345)
+        tokens = {(top, True): "", (menu, True): "Items Commander Mathom", (panel, False): "wandering"}
+        reader.read = lambda im, *box, scene=False: [(tokens[box, scene], 0, 0)]
+        self.assertEqual(reader.screen(None), "search")
+        tokens[top, True] = "Choose Army"
+        tokens[top, False] = "Choose Army"
+        self.assertEqual(reader.screen(None), "armies")
+        tokens[top, True], tokens[menu, True], tokens[top, False], tokens[menu, False] = "", "Items", "", ""
+        self.assertEqual(reader.screen(None), "other")
+
+    def test_pixel_exact_crop_cache_rejects_changes_and_respects_invalidation(self):
+        from collections import OrderedDict
+        from types import SimpleNamespace
+
+        reader = s.Reader.__new__(s.Reader)
+        reader.frame, reader.crops, reader.previous_crops = None, {}, OrderedDict()
+        reader.ocr_cache_hits = reader.ocr_calls = reader.ocr_seconds = 0
+        reader.ocr = lambda *_args, **_kwargs: SimpleNamespace(txts=[])
+        base = np.zeros((796, 1420, 3), dtype=np.uint8)
+        outside = base.copy()
+        outside[-1, -1] = 255
+        inside = base.copy()
+        inside[30, 30] = 255
+        box = (18, 23, 340, 195)
+        reader.read(base, *box)
+        reader.read(outside, *box)
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (1, 1))
+        reader.read(inside, *box)
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (2, 1))
+        reader.invalidate()
+        reader.read(inside, *box)
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 1))
 
     def test_queue_counters_fail_closed_on_hourglass_prefix_or_missing_count(self):
         self.assertEqual(s.Reader.panel_capacity([("0/4", 0, 0)], limit=20), {"used": 0, "capacity": 4})

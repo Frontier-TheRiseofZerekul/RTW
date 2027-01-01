@@ -4,6 +4,7 @@ Works with any emulator that offers ADB. BlueStacks, LDPlayer, MuMu, Nox and MEm
 found automatically; for anything else set adb_serial (and adb_path if needed) in config.json.
 """
 import glob, os, re, shutil, struct, subprocess, sys
+from time import perf_counter_ns
 import cv2, numpy as np
 
 # Where each emulator keeps its own adb, under an install folder on any drive.
@@ -196,14 +197,27 @@ class Device:
 
     # -- screen and touch. Positions are fractions of the picture, so any resolution works.
     def grab(self, cid):
+        self.capture_transport_ms = self.capture_decode_ms = 0.0
         display = f" -d {cid}" if cid is not None else ""
         if self.raw_supported:
-            im = self.decode_raw(self.sh("screencap" + display))
+            im = self.read_capture("screencap" + display, self.decode_raw)
             if im is not None:
                 return im
             # An older emulator may not provide the verified RGBA layout.
             self.raw_supported = False
-        raw = self.sh("screencap -p" + display)
+        return self.read_capture("screencap -p" + display, self.decode_png)
+
+    def read_capture(self, command, decode):
+        start = perf_counter_ns()
+        raw = self.sh(command)
+        received = perf_counter_ns()
+        im = decode(raw)
+        self.capture_transport_ms += (received - start) / 1_000_000
+        self.capture_decode_ms += (perf_counter_ns() - received) / 1_000_000
+        return im
+
+    @staticmethod
+    def decode_png(raw):
         i = raw.find(b"\x89PNG")
         return cv2.imdecode(np.frombuffer(raw[i:], np.uint8), 1) if i >= 0 else None
 

@@ -1,3 +1,12 @@
+# Live capture and recognition profiling
+
+- Added `benchmark_capture.py` for read-only map and battle-summary benchmarks. It reports transport, decode, resize, recognition, and total latency without printing battle details or saving frames. Runtime status now includes separate transport and decode timings.
+- Added a lighter detector for strongly identified map and report screens. Full OCR still reads search results, army confirmation, targets, and battle amounts. Unclear scene reads fall back to full OCR. The cache reuses only pixel-identical crops across fresh captures and clears before input. The sampled live frames did not produce cross-frame cache hits.
+- The level-decrement and Choose Army transitions now wait for the expected screen or changed level immediately after input. Readiness polling does not add a sleep once capture and recognition have already consumed the minimum poll interval.
+- In 15 warm 4K raw captures per scene and setting, map recognition fell from 935 ms to 693 ms p50. Report recognition fell from 1,035 ms to 928 ms p50. Total capture-to-decision p50/p95 fell from 1.92/2.15 s to 1.82/1.93 s on the map, and from 2.21/2.29 s to 2.09/2.15 s on the sampled report. No new march or spending was tested.
+- Raw CLI transport measured 904/923 ms p50/p95 in the separate six-sample format comparison. PNG measured 3,099/3,126 ms before host decoding. Guest-only raw and PNG captures discarded to `/dev/null` took 193 ms and 2,916 ms p50 including command overhead. Direct ADB was 22 ms faster at the raw median and 24 ms slower at p95. A persistent shell failed to deliver a consistent second raw frame, so the standard fresh capture path remains in use.
+- Passed 67 offline tests. The local replay measured 5.31 ms p95 decision-ready-to-input across 100 simulated inputs. Zero exceeded 50 ms.
+
 # Maintenance receipts and navigation
 
 - Added a durable maintenance controller shared by the runner and fixture adapters. Refill, training, treatment and owned speedup tests cover exact preview checks, write-before-submit intents, lost responses, restart reconciliation, unchanged or mismatched receipts, and persistent session budgets. Live maintenance input adapters remain unavailable.

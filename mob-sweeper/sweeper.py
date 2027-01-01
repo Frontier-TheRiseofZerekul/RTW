@@ -13,7 +13,7 @@ report.json    what happened, and what the armies look like now
 commands.json  optional one-off taps and screenshots (answers go to results.json)
 """
 import argparse
-from collections import deque
+from collections import OrderedDict, deque
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -75,73 +75,112 @@ ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
 
 
 class Reader:
-    def __init__(self):
+    def __init__(self, inference_threads=None, fast_scene=True):
         logging.disable(logging.WARNING)
         from rapidocr import RapidOCR
-        self.ocr = RapidOCR()
+        self.inference_threads = inference_threads
+        params = {"EngineConfig.onnxruntime.intra_op_num_threads": inference_threads,
+                  "EngineConfig.onnxruntime.inter_op_num_threads": 1} if inference_threads is not None else {}
+        self.ocr = RapidOCR(params=params)
+        self.scene_ocr = RapidOCR(params={**params, "Det.limit_side_len": 512}) if fast_scene else None
         self.frame = None
         self.crops = {}
+        self.previous_crops = OrderedDict()
+        self.ocr_cache_hits = 0
         self.ocr_calls = 0
         self.ocr_seconds = 0.0
 
-    def read(self, im, x0=18, y0=23, x1=1438, y1=819):
+    def invalidate(self):
+        self.frame = None
+        self.crops.clear()
+        self.previous_crops.clear()
+
+    def read(self, im, x0=18, y0=23, x1=1438, y1=819, *, scene=False):
         """Text in a region as (text, x, y), in the 1456x819 measuring frame."""
         box = (x0, y0, x1, y1)
         # text in very thin strips can be missed, so read a larger area and keep what is inside the box
         px, py = max(0, 320 - (x1 - x0)) / 2, max(0, 170 - (y1 - y0)) / 2
         if px or py:
-            wide = self._read(im, max(18, x0 - px), max(23, y0 - py), min(1438, x1 + px), min(819, y1 + py))
+            wide = self._read(im, max(18, x0 - px), max(23, y0 - py), min(1438, x1 + px), min(819, y1 + py), scene=scene)
             wide = [o for o in wide if box[0] <= o[1] <= box[2] and box[1] <= o[2] <= box[3]]
             if wide:
                 return wide
-        return self._read(im, *box)
+        return self._read(im, *box, scene=scene)
 
-    def _read(self, im, x0, y0, x1, y1):
+    def _read(self, im, x0, y0, x1, y1, *, scene=False):
         if im is not self.frame:
             self.frame = im
             self.crops.clear()
-        box = x0, y0, x1, y1
-        if box not in self.crops:
-            self.crops[box] = self._recognize(im, *box)
-        return self.crops[box]
+        area = x0, y0, x1, y1
+        key = area, scene
+        if key not in self.crops:
+            self.crops[key] = self._recognize(im, *area, scene=scene)
+        return self.crops[key]
 
-    def _recognize(self, im, x0, y0, x1, y1):
+    def _recognize(self, im, x0, y0, x1, y1, *, scene=False):
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
         c = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
+        key = (h, w, x0, y0, x1, y1, scene)
+        previous = self.previous_crops.get(key)
+        if previous is not None and np.array_equal(c, previous[0]):
+            self.previous_crops.move_to_end(key)
+            self.ocr_cache_hits += 1
+            return previous[1]
+        if c.nbytes <= 512 * 1024:
+            pixels = c.copy()
+        else:
+            pixels = None
         s = max(1.0, 1456 / w)
         if s > 1.05:
             c = cv2.resize(c, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
         else:
             s = 1.0
         start = time.perf_counter()
-        r = self.ocr(c, use_det=True, use_cls=False, use_rec=True)
+        engine = self.scene_ocr if scene else self.ocr
+        r = engine(c, use_det=True, use_cls=False, use_rec=True)
         self.ocr_seconds += time.perf_counter() - start
         self.ocr_calls += 1
-        if not r.txts:
-            return []
-        return [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
-               for q, t in zip(r.boxes, r.txts)]
+        result = [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
+                  for q, t in zip(r.boxes, r.txts)] if r.txts else []
+        if pixels is not None:
+            self.previous_crops[key] = pixels, result
+            self.previous_crops.move_to_end(key)
+            if len(self.previous_crops) > 24:
+                self.previous_crops.popitem(last=False)
+        return result
 
     @staticmethod
     def num(t):
         d = re.sub(r"\D", "", t)
         return int(d) if d else None
 
-    def screen(self, im):
+    def screen(self, im, *, fast=True):
         """Which screen is this?"""
-        top = " ".join(t for t, _, _ in self.read(im, 100, 25, 1100, 95))
+        top_box, menu_box = (100, 25, 1100, 95), (850, 790, 1300, 819)
+        if fast and self.scene_ocr is not None:
+            title = " ".join(t for t, _, _ in self.read(im, *top_box, scene=True))
+            if re.search(r"\bNotification\b", title):
+                return "reports"
+            if "Choose Army" not in title:
+                menu = " ".join(t for t, _, _ in self.read(im, *menu_box, scene=True))
+                if len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2:
+                    return self.map_screen(im)
+        top = " ".join(t for t, _, _ in self.read(im, *top_box))
         if "Choose Army" in top:
             return "armies"
         if "Notification" in top:
             return "reports"
-        low = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819))
+        low = " ".join(t for t, _, _ in self.read(im, *menu_box))
         if re.search(r"ommander|arband|athom|tems", low):
-            panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
-            if "wandering" in panel:
-                return "search"
-            return "other search" if re.search(r"Starting point|resource|Search for", panel) else "map"
+            return self.map_screen(im)
         return "other"
+
+    def map_screen(self, im):
+        panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
+        if "wandering" in panel:
+            return "search"
+        return "other search" if re.search(r"Starting point|resource|Search for", panel) else "map"
 
     def panel(self, im):
         """Search panel: (level, start point, result i, result n). None for what is not shown."""
@@ -513,6 +552,8 @@ class Sweeper:
         self.last_snapshot = float("-inf")
         self.capture_count = 0
         self.capture_seconds = 0.0
+        self.capture_transport_ms = deque(maxlen=256)
+        self.capture_decode_ms = deque(maxlen=256)
         self.ready_ms = deque(maxlen=256)
         self.input_gap_ms = deque(maxlen=256)
         self.readiness_ms = deque(maxlen=256)
@@ -565,6 +606,9 @@ class Sweeper:
         if ready is None:
             ready = time.perf_counter_ns()
         self.action_allowed()
+        invalidate = getattr(self.r, "invalidate", None)
+        if invalidate is not None:
+            invalidate()
         invoked = time.perf_counter_ns()
         self.ready_ms.append((invoked - ready) / 1_000_000)
         if self.previous_input is not None:
@@ -595,6 +639,9 @@ class Sweeper:
         self.last_im = recognition_frame(self.d.shot(), self.cfg.get("ocr_width"))
         self.capture_seconds += self.monotonic() - start
         self.capture_count += 1
+        if hasattr(self.d, "capture_transport_ms"):
+            self.capture_transport_ms.append(self.d.capture_transport_ms)
+            self.capture_decode_ms.append(self.d.capture_decode_ms)
         return self.last_im
 
     def save_state(self):
@@ -648,7 +695,10 @@ class Sweeper:
                 "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
                 "timings": {"captures": self.capture_count,
                             "capture_seconds": round(self.capture_seconds, 2),
+                            "capture_transport": self.sample_summary(self.capture_transport_ms),
+                            "capture_decode": self.sample_summary(self.capture_decode_ms),
                             "ocr_calls": getattr(self.r, "ocr_calls", 0),
+                            "exact_crop_cache_hits": getattr(self.r, "ocr_cache_hits", 0),
                             "ocr_seconds": round(getattr(self.r, "ocr_seconds", 0.0), 2),
                             "decision_ready_to_input": self.sample_summary(self.ready_ms),
                             "inter_input": self.sample_summary(self.input_gap_ms),
@@ -878,9 +928,18 @@ class Sweeper:
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
-        self.tap(MINUS, 0.5)
-        new = self.r.panel(self.shot())[0]
-        return new if new is not None and new < lv else None
+        if lv <= 1:
+            return None
+        self.tap(MINUS)
+
+        def lower_level(frame):
+            if self.r.screen(frame) != "search":
+                return False
+            new = self.r.panel(frame)[0]
+            return new is not None and new < lv
+
+        observed = self.wait_for(lower_level, limit=3)
+        return self.r.panel(observed)[0] if observed is not None else None
 
     def find(self, allowed_max):
         """Yield (level, coordinates) with the mob's card open. Takes the top level straight away
@@ -1066,7 +1125,7 @@ class Sweeper:
             return "skip"
         if self.r.card(self.shot()) != mob:
             return "error"
-        self.tap(SWEEP, 1)
+        self.tap(SWEEP)
         im = self.wait_for_screen("armies")
         if im is None:
             return "error"
@@ -1131,7 +1190,7 @@ class Sweeper:
 
     def select_order(self, frame, commander, y):
         def selected(im):
-            if self.r.screen(im) != "armies":
+            if self.r.screen(im, fast=False) != "armies":
                 return False
             return any(plain(row["name"]) == plain(commander) and self.highlighted(im, row["y"])
                        for row in self.r.armies(im))
@@ -1145,7 +1204,7 @@ class Sweeper:
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
         level, coordinates, name = mob
-        if not name.strip() or self.r.sweep_target(im) != (level, list(coordinates)):
+        if not name.strip() or self.r.screen(im, fast=False) != "armies" or self.r.sweep_target(im) != (level, list(coordinates)):
             return "error"
         selected = [row for row in self.r.armies(im) if self.highlighted(im, row["y"])]
         if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
@@ -1202,12 +1261,13 @@ class Sweeper:
         self.journal = journal
 
     def wait_for_screen(self, expected, limit=5):
-        return self.wait_for(lambda im: self.r.screen(im) == expected, limit)
+        return self.wait_for(lambda im: self.r.screen(im, fast=expected != "armies") == expected, limit)
 
     def wait_for(self, predicate, limit=5):
         started = time.perf_counter_ns()
         deadline = self.monotonic() + limit
         while True:
+            attempted = self.monotonic()
             im = self.shot()
             if predicate(im):
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
@@ -1215,7 +1275,9 @@ class Sweeper:
             if self.monotonic() >= deadline:
                 return None
             self.action_allowed()
-            self._sleep(0.025)
+            interval = min(deadline, attempted + 0.025) - self.monotonic()
+            if interval > 0:
+                self._sleep(interval)
 
     @staticmethod
     def highlighted(im, y):
