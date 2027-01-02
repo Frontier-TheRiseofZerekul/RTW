@@ -35,7 +35,8 @@ from maintenance_flow import KINDS, MaintenanceFlow
 from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, encounter_allowed, exclusions, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals,
-                    roster_status, selection_lists, target_score)
+                    roster_status, selection_lists, target_score, troop_key)
+from troop_catalog import COMMAND_UNITS_PER_POINT, TEST5_BUILD, load_test5_catalog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
@@ -934,7 +935,7 @@ class Reader:
                   and re.fullmatch(r"[^\W\d_]+(?:[ '\u2019-][^\W\d_]+)*", token.strip())]
         values = [(int(token.strip().replace(",", "")), x) for token, x, y in strip if 774 <= y <= 797
                   and re.fullmatch(r"\d+(?:,\d{3})*", token.strip())]
-        if len(labels) < 2 or len({normalized(label) for label, _ in labels}) != len(labels):
+        if len(labels) < 2 or len({troop_key(label) for label, _ in labels}) != len(labels):
             return None
         reserves = {}
         for label, x in labels:
@@ -942,8 +943,12 @@ class Reader:
             reserves[label] = nearby[0] if len(nearby) == 1 else None
         if not any(value is not None for value in reserves.values()):
             return None
+        catalog = load_test5_catalog()
+        costs = {label: unit.command_units for label in reserves if (unit := catalog.get(troop_key(label)))}
         return {"panel": "outfit_reserves", "commander": commander, "command": command,
-                "visible_reserves": reserves, "complete_roster": False}
+                "visible_reserves": reserves, "complete_roster": False, "command_cost_hundredths": costs,
+                "command_capacity_hundredths": command["capacity"] * COMMAND_UNITS_PER_POINT,
+                "cost_source_build": TEST5_BUILD}
 
     def treatment_draft(self, im):
         """Read the unsubmitted total, separately from rounded inventory and queue state."""
@@ -1058,17 +1063,20 @@ class Reader:
         card = self.focused_march(im)
         if card is None:
             return ()
+        seconds = self.focused_march_countdown(im, card["commander"])
+        return ({**card, "remaining_seconds": seconds},) if seconds is not None else ()
+
+    def focused_march_countdown(self, im, commander):
+        """Read a positive timer aligned with one exact on-map commander name."""
         overlay = self.read(im, 490, 145, 1000, 620)
         markers = [(x, y) for text, x, y in overlay
-                   if normalized(self.commander_label(text)) == normalized(card["commander"])]
+                   if normalized(self.commander_label(text)) == normalized(commander)]
         if len(markers) != 1:
-            return ()
+            return None
         x, y = markers[0]
         times = [seconds for text, tx, ty in overlay if abs(tx - x) <= 20 and 10 <= ty - y <= 23
                  and (seconds := self.display_seconds(text)) is not None and seconds > 0]
-        if len(times) != 1:
-            return ()
-        return ({**card, "remaining_seconds": times[0]},)
+        return times[0] if len(times) == 1 else None
 
     def active_march_shortcuts(self, im, latest_seconds):
         """Locate visible positive countdowns beside the regular army shortcut buttons."""
@@ -3670,10 +3678,14 @@ class Sweeper:
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
     def current_return_routes(self):
+        return {name: {"origin": order["coordinates"], "destination": order["home"]}
+                for name, order in self.current_return_orders().items()}
+
+    def current_return_orders(self):
         """Look for recent completion evidence, then require the adapter to read the live return."""
         now, session = self.now(), self.plan.get("session_id")
         reserved = self.commander_reservations()
-        routes = {}
+        returns = {}
         seen = set()
         outbound = {normalized(march["commander"]) for march in outbound_marches(self.journal["marches"], now)}
         orders = sorted([*self.journal["receipts"], *self.journal["marches"]],
@@ -3692,8 +3704,8 @@ class Sweeper:
                     or self.home_coordinates is None or home != list(self.home_coordinates)
                     or not 0 <= now - returned < travel):
                 continue
-            routes[name] = {"origin": order["coordinates"], "destination": home}
-        return routes
+            returns[name] = order
+        return returns
 
     def maintenance_kinds(self):
         heal = self.plan.get("apothecary", {})
@@ -3732,8 +3744,8 @@ class Sweeper:
             run_block = "Runner stopped or stopping"
         elif mode == "casualty recovery":
             run_block = "Run is limited to casualty recovery"
-        elif mode == "refill survey":
-            run_block = "Run is limited to observing the selected Outfit"
+        elif mode in ("refill survey", "levy survey", "recall survey"):
+            run_block = "Run is limited to maintenance observation"
 
         block = run_block
         if not block and dispatch:
@@ -4412,13 +4424,41 @@ class Sweeper:
         if observation is None:
             self.report("refill inspection stopped; matching Outfit and named reserves could not be verified")
             return 1
-        print(json.dumps(observation, ensure_ascii=False), flush=True)
+        print(json.dumps({**observation, "needed": ["exact named deployed counts and draft additions",
+                                                    "matching saved-army and reserve change"]}, ensure_ascii=True),
+              flush=True)
         if driver.opened:
             with self.watch_screen("leave inspected Outfit", 12):
                 if not driver.return_to_sweep(self.action_allowed):
                     self.report("refill inspection stopped; map exit not verified")
                     return 1
         self.report("Outfit observation verified; draft controls untouched")
+        return 0
+
+    def survey_maintenance(self, kind, commander=None):
+        self.reload()
+        self.action_allowed()
+        if not self.observer or self.journal["pending"] or self.maintenance.pending:
+            self.report("maintenance survey needs an observer and no unresolved mutation")
+            return 1
+        driver = self.maintenance_driver
+        with self.watch_screen(f"observe {kind}", 16):
+            if kind == "levy":
+                observation = driver.inspect_levy()
+            else:
+                self.home_coordinates = driver.home[1]
+                order = self.current_return_orders().get(normalized(commander))
+                if order is None:
+                    self.report("recall survey needs a timely return bound to this commander, session and home")
+                    return 1
+                expected = {"origin": order["coordinates"], "destination": order["home"]}
+                observation = driver.inspect_recall(commander, expected, order.get("shortcut_portrait"))
+        self.action_allowed()
+        if observation is None:
+            self.report(f"{kind} survey stopped; no exact view could be verified")
+            return 1
+        print(json.dumps(observation, ensure_ascii=True), flush=True)
+        self.report(f"{kind} view verified; no maintenance action submitted")
         return 0
 
     def maintenance_once(self, kind):
@@ -4828,6 +4868,9 @@ def main(argv=None):
     modes.add_argument("--train-once", action="store_true", help="Run one observed Barracks visit for a designated queue")
     modes.add_argument("--survey-refill", metavar="COMMANDER",
                        help="Observe one named Outfit without adjusting troops or saving a draft")
+    modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
+    modes.add_argument("--survey-recall", metavar="COMMANDER",
+                       help="Observe a verified returning army without using a speedup")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
                        help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
@@ -4852,18 +4895,22 @@ def main(argv=None):
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
-    if (maintenance_once or args.survey_refill) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
+    survey = ("refill" if args.survey_refill is not None else "recall" if args.survey_recall is not None
+              else "levy" if args.survey_levy else None)
+    if (maintenance_once or survey) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")
     maintenance_home = None
     if args.maintenance_home:
         owner, x, y = args.maintenance_home
-        if (not (maintenance_once or args.survey_refill) or not owner.strip()
+        if (not (maintenance_once or survey) or not owner.strip()
                 or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y))):
             parser.error("--maintenance-home requires an observed maintenance mode and an owner with map coordinates")
         maintenance_home = (owner, (int(x), int(y)))
-    if args.survey_refill is not None and (not args.survey_refill.strip() or not maintenance_home or not args.plan_file
-                                           or os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json"))):
-        parser.error("--survey-refill requires a named commander, verified --maintenance-home, and a separate --plan-file")
+    if survey and (not maintenance_home or not args.plan_file
+                   or os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json"))):
+        parser.error("Maintenance surveys require a verified --maintenance-home and a separate --plan-file")
+    if survey in ("refill", "recall") and not (args.survey_refill or args.survey_recall or "").strip():
+        parser.error("Refill and recall surveys require an exact commander name")
     local_home = None
     if args.local_home:
         owner, x, y = args.local_home
@@ -4883,7 +4930,7 @@ def main(argv=None):
             recovery_targets.append(tuple(map(int, match.groups())))
         if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
             parser.error("specify one or two distinct casualty targets")
-    if args.plan_file and not (maintenance_once or args.survey_refill or recovery_targets or local_home):
+    if args.plan_file and not (maintenance_once or survey or recovery_targets or local_home):
         parser.error("--plan-file requires an observed maintenance mode, --recover-casualties, or --local-home")
     if args.train_once and not args.plan_file:
         parser.error("--train-once requires a separate --plan-file")
@@ -4893,11 +4940,11 @@ def main(argv=None):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
-    if local_home and (read_only or maintenance_once or recovery_targets or args.allow_commands):
+    if local_home and (read_only or maintenance_once or survey or recovery_targets or args.allow_commands):
         parser.error("--local-home is for an observed sweep only")
-    if args.allow_commands and (args.once or maintenance_once or args.survey_refill or read_only or recovery_targets):
+    if args.allow_commands and (args.once or maintenance_once or survey or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or maintenance_once or args.survey_refill or read_only or recovery_targets):
+    if args.live_maintenance and (args.once or maintenance_once or survey or read_only or recovery_targets):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -4958,8 +5005,8 @@ def main(argv=None):
             plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']}; "
                   f"effective plan {plan_revision(plan)}", flush=True)
-            if args.survey_refill and plan.get("paused"):
-                raise ControlChanged("Refill inspection plan is paused")
+            if survey and plan.get("paused"):
+                raise ControlChanged(f"{survey.capitalize()} survey plan is paused")
             if recovery_targets and plan.get("paused"):
                 raise ControlChanged("Casualty recovery plan is paused")
             if args.jpeg_first_order:
@@ -4986,7 +5033,7 @@ def main(argv=None):
             bot.run_id = os.environ.get("RTA_RUN_ID") or uuid4().hex
             bot.plan, bot.revision = plan, plan_revision(plan)
             bot.run_context = {"checkout": source.get("checkout"), "python": source.get("python"),
-                               "mode": maintenance_once or ("refill survey" if args.survey_refill else
+                               "mode": maintenance_once or (f"{survey} survey" if survey else
                                                             "casualty recovery" if recovery_targets else
                                                             "one sweep" if args.once else "continuous"),
                                "plan_file": os.path.realpath(args.plan_file or P("plan.json")),
@@ -4994,7 +5041,7 @@ def main(argv=None):
                                "config_sha256": plan_revision(cfg), "config": cfg}
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
-            if args.live_maintenance or maintenance_once or args.survey_refill:
+            if args.live_maintenance or maintenance_once or survey:
                 from maintenance_live import GameMaintenance
 
                 bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=maintenance_home or local_home)
@@ -5004,8 +5051,10 @@ def main(argv=None):
                 return bot.run(lambda: bot.run_local(*local_home))
             if maintenance_once:
                 return bot.run(lambda: bot.maintenance_once(maintenance_once))
-            if args.survey_refill:
+            if survey == "refill":
                 return bot.run(lambda: bot.survey_refill(args.survey_refill))
+            if survey:
+                return bot.run(lambda: bot.survey_maintenance(survey, args.survey_recall))
             return bot.run()
     except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)

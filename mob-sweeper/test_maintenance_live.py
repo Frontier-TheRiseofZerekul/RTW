@@ -65,6 +65,44 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.last_im = frame
         self.bot.last_frame_at = self.clock
 
+    def test_levy_surveys_the_home_entry_without_tapping_it(self):
+        self.scene("map")
+        self.driver.home = ("Owner", (566, 930))
+        self.bot.go_anchor.side_effect = lambda *_, **__: self.scene("card") or True
+        self.bot.tap.side_effect = lambda *_, **__: self.scene("city")
+        hits = {("card", "^Enter$", (850, 340, 1300, 420)): (1090, 370),
+                ("city", "^Main Hall$", (600, 168, 900, 263)): (750, 226),
+                ("city", "^Gold Levy$", (300, 445, 510, 540)): (400, 490)}
+        self.reader.find_text.side_effect = lambda frame, label, box: hits.get((frame, label, box))
+        result = self.driver.inspect_levy()
+        self.assertEqual((result["panel"], result["entry_position"]), ("gold_levy_entry", [400, 490]))
+        self.bot.go_anchor.assert_called_once_with("home", frame="map", owner="Owner", expected_home=(566, 930))
+        self.bot.tap.assert_called_once_with((1090, 370), verified_frame="card")
+        self.bot.tap.reset_mock()
+        self.assertEqual(self.driver.inspect_levy(), result)
+        self.bot.tap.assert_not_called()
+
+    def test_recall_survey_requires_exact_reverse_route_after_one_focus(self):
+        self.scene("map")
+        expected = {"origin": [565, 942], "destination": [566, 930]}
+        route = {"commander": "Balin", "source": expected["origin"], "destination": expected["destination"]}
+        portrait = [2] * 75
+        self.bot.search_scene.return_value = "map"
+        self.bot.tap.side_effect = lambda *_, **__: self.scene("focus")
+        self.reader.focused_march_route.side_effect = lambda frame: route if frame == "focus" else None
+        self.reader.focused_march_countdown.return_value = None
+        self.reader.matching_return_shortcut.return_value = 440
+        self.reader.march_shortcut_countdowns.return_value = [(440, 105)]
+        result = self.driver.inspect_recall("Balin", expected, portrait)
+        self.assertEqual((result["panel"], result["remaining_seconds"]), ("returning_army", 105))
+        self.bot.tap.assert_called_once_with((58, 440), verified_frame="map")
+        self.reader.matching_return_shortcut.assert_called_with("focus", portrait)
+
+        self.bot.tap.reset_mock()
+        wrong = {"origin": expected["destination"], "destination": expected["origin"]}
+        self.assertIsNone(self.driver.inspect_recall("Balin", wrong, None))
+        self.bot.tap.assert_not_called()
+
     def test_maintenance_deferral_preserves_a_verified_native_search_panel(self):
         self.scene("Mobs search")
         self.bot.search_scene.return_value = "search"
@@ -508,6 +546,42 @@ class CapturedScreens(unittest.TestCase):
         frame = cv2.imread(str(Path(os.environ["RTW_MAINTENANCE_FIXTURES"]) / (name + ".png")))
         self.assertIsNotNone(frame, name)
         return frame
+
+    def test_real_outfit_gauge_and_current_catalog_costs(self):
+        result = self.reader.outfit_reserve_status(self.frame("dain"))
+        self.assertEqual(result["commander"], "Dáin Ironfoot")
+        self.assertEqual(result["command"], {"used": 55, "capacity": 66})
+        self.assertEqual(result["command_capacity_hundredths"], 6600)
+        self.assertEqual(result["visible_reserves"], {"Eagles": 2, "Guardian": 5482, "Herald": 2039,
+                                                       "Guard of the Tower": 8704, "Dúnedain": 16024})
+        self.assertEqual(result["command_cost_hundredths"]["Eagles"], 20)
+        self.assertEqual(result["command_cost_hundredths"]["Guardian"], 1)
+        self.assertFalse(result["complete_roster"])
+
+    def test_real_levy_entry_and_known_return_are_observed_without_taps(self):
+        bot = Mock(r=self.reader, last_im=self.frame("settlement"), frame_current=True, last_frame_at=100)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        self.assertEqual(driver.inspect_levy()["panel"], "gold_levy_entry")
+        bot.tap.assert_not_called()
+        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
+        if not evidence:
+            return
+        root = Path(evidence)
+        bot.search_scene.return_value = "map"
+        for relative, commander, origin, timer in (
+            ("shire-limit-qualification-1-resume-4/dain-return-observation.jpg", "Dáin Ironfoot", [565, 942], 105),
+            ("shire-fresh-completion-1/gandalf-white-return.jpg", "Gandalf the White", [579, 927], 71),
+        ):
+            with self.subTest(commander=commander):
+                bot.last_im = cv2.imread(str(root / relative))
+                self.assertIsNotNone(bot.last_im)
+                portrait = None
+                if commander == "Gandalf the White":
+                    y, _ = self.reader.march_shortcut_countdowns(bot.last_im)[0]
+                    portrait = self.reader.march_shortcut_portrait(bot.last_im, y)
+                result = driver.inspect_recall(commander, {"origin": origin, "destination": [566, 930]}, portrait)
+                self.assertEqual(result["remaining_seconds"], timer)
+                bot.tap.assert_not_called()
 
     def test_training_draft_icons_and_active_slot(self):
         image = self.frame("train_draft")

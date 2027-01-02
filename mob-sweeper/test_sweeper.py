@@ -1845,6 +1845,27 @@ class SweepTests(unittest.TestCase):
         self.assertIn("Published RTA is newer or diverged", output.getvalue())
         device.assert_not_called()
 
+    def test_cli_runs_only_the_scoped_maintenance_survey(self):
+        s.write_json("survey.json", {"session_id": "fixture"})
+        options = ["--plan-file", s.P("survey.json"), "--maintenance-home", "Owner", "566", "930"]
+        with patch.dict(s.os.environ, {"RTW_SWEEPER_OBSERVER": "1"}), patch.object(s, "Device"), \
+             patch.object(s, "Reader"), patch.object(s, "runner_source", return_value={"git_revision": "a" * 40}), \
+             patch.object(s, "Sweeper") as sweeper, contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            bot = sweeper.return_value
+            bot.run.side_effect = lambda operation: operation()
+            bot.survey_maintenance.return_value = 0
+            for flags, expected in ((["--survey-levy"], ("levy", None)),
+                                    (["--survey-recall", "Balin"], ("recall", "Balin"))):
+                with self.subTest(flags=flags):
+                    self.assertEqual(s.main([*flags, *options]), 0)
+                    bot.survey_maintenance.assert_called_with(*expected)
+                    self.assertEqual(bot.run_context["mode"], expected[0] + " survey")
+                    self.assertEqual(bot.maintenance_driver.home, ("Owner", (566, 930)))
+            with self.assertRaises(SystemExit):
+                s.main(["--survey-levy", *options, "--allow-commands"])
+            self.assertEqual(bot.run.call_count, 2)
+
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
         actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,
                   "checkout": str(s.SOURCE_FOLDER), "python": sys.executable}

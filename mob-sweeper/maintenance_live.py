@@ -58,14 +58,7 @@ class GameMaintenance:
         box = {"Apothecary": (750, 155, 1160, 250), "Barracks": (105, 750, 360, 819),
                "Army": (1090, 400, 1250, 505)}[label]
         if not self.settlement(frame):
-            home = {"owner": self.home[0], "expected_home": self.home[1]} if self.home else {}
-            if not self.bot.go_anchor("home", frame=frame, **home):
-                return None
-            enter = self.text(self.bot.last_im, "Enter", (850, 340, 1300, 420))
-            if not enter:
-                return None
-            self.bot.tap(self.point(*enter), verified_frame=self.bot.last_im)
-            frame = self.bot.wait_for(lambda im: self.text(im, label, box), limit=5)
+            frame = self.enter_settlement(frame, lambda im: self.text(im, label, box))
             if frame is None:
                 return None
         self.opened = "settlement"
@@ -81,6 +74,17 @@ class GameMaintenance:
 
     def settlement(self, frame):
         return self.text(frame, "Main Hall", (600, 168, 900, 263))
+
+    def enter_settlement(self, frame, ready):
+        home = {"owner": self.home[0], "expected_home": self.home[1]} if self.home else {}
+        if not self.bot.go_anchor("home", frame=frame, **home):
+            return None
+        frame = self.bot.last_im
+        enter = self.text(frame, "Enter", (850, 340, 1300, 420))
+        if not enter:
+            return None
+        self.bot.tap(self.point(*enter), verified_frame=frame)
+        return self.bot.wait_for(ready, limit=5)
 
     def inspect_outfit(self, commander):
         """Open the named Outfit view for evidence without touching its draft controls."""
@@ -110,6 +114,65 @@ class GameMaintenance:
             return None
         self.opened = "Outfit"
         return self.reader.outfit_reserve_status(confirmed)
+
+    def inspect_levy(self):
+        """Find the city entry or read the already-open panel without claiming gold."""
+        frame = self.frame()
+        if self.title(frame, "Gold Levy"):
+            tokens = self.reader.read(frame, 180, 90, 1340, 770)
+            return {"panel": "gold_levy", "observed_at": self.bot.last_frame_at,
+                    "visible_text": [{"text": text, "position": [round(x), round(y)]} for text, x, y in tokens],
+                    "needed": ["exact free and gem offers", "matching gold, claims and gem balances"]}
+
+        def levy_entry(image):
+            if self.settlement(image):
+                return self.text(image, "Gold Levy", (300, 445, 510, 540))
+            return None
+
+        if not levy_entry(frame) and not self.settlement(frame):
+            frame = self.enter_settlement(frame, levy_entry)
+        entry = levy_entry(frame) if frame is not None else None
+        if not entry:
+            return None
+        return {"panel": "gold_levy_entry", "observed_at": self.bot.last_frame_at,
+                "entry_position": [round(x) for x in entry],
+                "needed": ["evidence that opening the entry does not claim gold", "exact offer and wallet readback"]}
+
+    def inspect_recall(self, commander, expected, portrait):
+        """Focus one known return using its portrait and confirm its exact reverse route."""
+        frame = self.frame()
+        wanted = normalized(commander)
+        if self.bot.search_scene(frame) != "map":
+            return None
+
+        def shortcut(image):
+            return self.reader.matching_return_shortcut(image, portrait) if portrait is not None else None
+
+        def confirmed(image):
+            route = self.reader.focused_march_route(image)
+            if (route and normalized(route["commander"]) == wanted
+                    and route["source"] == expected["origin"] and route["destination"] == expected["destination"]):
+                seconds = self.reader.focused_march_countdown(image, route["commander"])
+                if seconds is None and (row := shortcut(image)) is not None:
+                    times = [remaining for y, remaining in self.reader.march_shortcut_countdowns(image) if y == row]
+                    seconds = times[0] if len(times) == 1 else None
+                if seconds is not None:
+                    return {**route, "remaining_seconds": seconds}
+            return None
+
+        route = confirmed(frame)
+        if route is None:
+            row = shortcut(frame)
+            if row is None:
+                return None
+            self.bot.tap(self.point(58, row), verified_frame=frame)
+            frame = self.bot.wait_for(confirmed, limit=3)
+            route = confirmed(frame) if frame is not None else None
+        if route is None:
+            return None
+        return {"panel": "returning_army", "observed_at": self.bot.last_frame_at, **route,
+                "needed": ["verified navigation to the return-speedup menu", "exact item, owned count and quote",
+                           "matching countdown reduction and inventory decrement"]}
 
     def open_conscript(self, frame):
         button = self.text(frame, "Conscript", (1250, 766, 1425, 815))

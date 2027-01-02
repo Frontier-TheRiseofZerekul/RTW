@@ -43,7 +43,7 @@ The Troops, Apothecary, and Barracks tabs save the same settings used by the hea
 
 **Action status** in Activity and `--status` uses the runner's effective plan. It shows each configured action, the availability of its live adapter, and the reason it is blocked or waiting. An inspection due still requires a current game observation and policy check. Earlier receipts and scheduled retries appear separately.
 
-For an observed Outfit survey, `--survey-refill COMMANDER` requires the observer, a separate plan that allows the named commander, and `--maintenance-home OWNER X Y`. It uses the regular runner lock, opens the named Outfit view, and shows the visible reserve cards and command gauge. The troop draft and Confirm control are left untouched throughout the survey.
+The supervised surveys use the regular runner lock and require `RTW_SWEEPER_OBSERVER=1`, a separate unpaused `--plan-file`, and `--maintenance-home OWNER X Y`. `--survey-refill COMMANDER` opens the named Outfit view and prints partial reserve counts, the command gauge, and applicable verified Test 5 unit costs. `--survey-levy` locates the city’s Gold Levy entry without tapping it. If the Gold Levy panel is already open and recognized, the survey prints its scoped screen text for review. `--survey-recall COMMANDER` focuses at most one matching shortcut and reports the exact returning commander, route and countdown. Its survey plan must use the same session ID as the recorded sweep. A successful survey confirms the observed view and lists what still needs verification for a submit-and-reconcile adapter.
 
 ## Headless commands
 
@@ -147,7 +147,7 @@ The maintenance status lists requested actions without a qualified adapter in `u
 
 Gold Levy has its own settings tab and JSON policy. Set `levy.enabled` and `levy.max_claims_per_session` to request automatic claims. Gem doubling is off by default. To allow it, set `double_with_gems`, `max_gems_per_claim`, `max_gems_per_session`, and `gem_reserve`. The planner selects a verified free offer if the paid option is outside the limits. Claims, gold and gems spent appear separately from sweep rewards.
 
-The settlement's **Gold Levy** entry is visible in the saved game screens. The claim and double-offer controls still need live UI evidence before the adapter can send a claim. The policy, disabled-by-default gem option, scheduling and receipt checks are covered by offline tests.
+The settlement's **Gold Levy** entry is visible in the saved game screens. The claim and double-offer controls still need live UI evidence before the adapter can send a claim. The receipt requires the observed claim count change and exact gem balance change. For a free levy, the observed gem balance must stay the same. The policy, disabled-by-default gem option, scheduling and receipt checks are covered by offline tests.
 
 ### Return march speedups
 
