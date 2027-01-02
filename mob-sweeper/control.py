@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-RUNNER_FILES = ("capture_transport.py", "control.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
+RUNNER_FILES = ("capture_transport.py", "control.py", "decision_evidence.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
                   "maintenance_live.py", "maintenance_ui.py", "observer_feed.py", "policy.py", "sweeper.py",
                   "troop_catalog.py", "troop_catalog.test5.json", "troop_ratios.py", "troop_roster.py",
                   "window_capture.py")

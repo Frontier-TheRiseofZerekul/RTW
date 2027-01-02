@@ -1,0 +1,89 @@
+"""Exercise private replay retention without a game connection."""
+
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import cv2
+import numpy as np
+
+from decision_evidence import DecisionEvidence, MANIFEST_BYTES
+
+
+class DecisionEvidenceTests(unittest.TestCase):
+    def test_refusal_keeps_native_pixels_and_exact_rows_after_capture_rotation(self):
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            native = np.random.default_rng(2).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+            evidence.capture(17, native, (360, 640, 3), at=123, phase="maintenance", after_input="1:2")
+            rows = {"Guardian": [[48, 48], 120]}
+            evidence.annotate(17, "treatment_rows_primary_draft", {"rows": rows})
+            context = {"reason": "full wounded roster or selected quantities unreadable", "run_id": "run",
+                       "git_revision": "build", "plan_revision": "plan"}
+            self.assertTrue(evidence.retain("heal-refused", context, first_frame=17, last_frame=17))
+            for frame_id in range(18, 48):
+                evidence.capture(frame_id, native, native.shape, at=124, phase="army selection", after_input=None)
+            evidence.close()
+
+            with ZipFile(Path(directory) / "heal-refused.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(manifest["reason"], context["reason"])
+                self.assertEqual(manifest["run_id"], "run")
+                self.assertEqual(manifest["git_revision"], "build")
+                self.assertEqual(manifest["plan_revision"], "plan")
+                frame, = manifest["frames"]
+                self.assertEqual(frame["frame"], 17)
+                self.assertEqual(frame["recognition_shape"], [360, 640, 3])
+                self.assertEqual(frame["after_input"], "1:2")
+                self.assertEqual(frame["observations"]["treatment_rows_primary_draft"]["rows"], rows)
+                data = archive.read(frame["file"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), frame["sha256"])
+                np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), native)
+            self.assertEqual(evidence.status()["incomplete"], 0)
+
+    def test_bounded_archive_names_and_byte_limit_report_omissions(self):
+        with TemporaryDirectory() as directory, patch("decision_evidence.MAX_ARCHIVE_BYTES", MANIFEST_BYTES + 4096):
+            evidence = DecisionEvidence(directory)
+            native = np.random.default_rng(3).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+            readable = np.zeros_like(native)
+            evidence.capture(1, native, native.shape, at=1, phase="army selection", after_input=None)
+            evidence.capture(2, readable, readable.shape, at=2, phase="army selection", after_input="1:1")
+            self.assertTrue(evidence.retain("dispatch-refused", {"reason": "preview unreadable"},
+                                            first_frame=0, last_frame=2))
+            evidence.close()
+
+            path, = Path(directory).iterdir()
+            self.assertEqual(path.name, "dispatch-refused.zip")
+            self.assertLessEqual(path.stat().st_size, MANIFEST_BYTES + 4096)
+            with ZipFile(path) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(manifest["frames_over_byte_limit"], [1])
+                self.assertEqual(manifest["frames_not_buffered"], 1)
+                self.assertEqual([frame["frame"] for frame in manifest["frames"]], [2])
+            self.assertEqual(evidence.status()["latest"]["dispatch-refused"]["omitted"], 2)
+
+    def test_busy_archiver_cannot_queue_unbounded_frames(self):
+        started, release = Event(), Event()
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+
+            def write_bundle(*_):
+                started.set()
+                release.wait(timeout=3)
+                return 1, 0
+
+            with patch.object(evidence, "write_bundle", side_effect=write_bundle):
+                context = {"reason": "unreadable"}
+                self.assertTrue(evidence.retain("heal-refused", context, first_frame=1, last_frame=1))
+                self.assertTrue(started.wait(timeout=2))
+                self.assertTrue(evidence.retain("training-refused", context, first_frame=2, last_frame=2))
+                self.assertFalse(evidence.retain("dispatch-refused", context, first_frame=3, last_frame=3))
+                self.assertEqual(evidence.status()["incomplete"], 1)
+                release.set()
+                evidence.close()

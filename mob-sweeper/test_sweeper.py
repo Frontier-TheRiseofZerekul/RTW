@@ -11,6 +11,7 @@ from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 from benchmark_capture import raw_loopback_capture
 from control import ControlChanged, read_object, runner_lock, validate_plan
@@ -167,6 +168,36 @@ class SweepTests(unittest.TestCase):
 
     def journal(self):
         return read_object(s.P("dispatch.json"), {})
+
+    def test_observed_heal_refusal_retains_current_frames_through_runner_exit(self):
+        from decision_evidence import DecisionEvidence
+
+        folder = Path(s.P(".tmp/decision-evidence"))
+        self.bot.decision_evidence = DecisionEvidence(folder)
+        self.bot.source = {"git_revision": "build"}
+        self.bot.run_id = "replay"
+        native = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def refuse_heal():
+            with self.bot.watch_screen("maintenance", 20):
+                self.bot.input_awaiting_capture = "prior-input"
+                current = self.bot.record_frame(native, self.now, 0, 0)
+                self.bot.annotate_decision_frame(current, "treatment_total", roster_command_units=300)
+                self.bot.observe_maintenance("heal", None, "full wounded roster or selected quantities unreadable")
+            return 0
+
+        self.assertEqual(self.bot.run(refuse_heal), 0)
+        self.assertEqual(self.bot.capture_count, 1)
+        self.assertEqual(self.device.taps, [])
+        with ZipFile(folder / "heal-refused.zip") as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            self.assertEqual(manifest["run_id"], "replay")
+            self.assertEqual(manifest["git_revision"], "build")
+            self.assertEqual(manifest["plan_revision"], self.bot.revision)
+            self.assertEqual(manifest["frames"][0]["after_input"], "prior-input")
+            self.assertEqual(manifest["frames"][0]["observations"]["treatment_total"]["roster_command_units"], 300)
+        self.assertEqual(read_object(s.P("report.json"), {})["decision_evidence"]["latest"]["heal-refused"]["status"],
+                         "saved")
 
     def test_preview_or_unknown_ack_does_not_count_as_sent(self):
         self.assertEqual(self.commit(), "pending")

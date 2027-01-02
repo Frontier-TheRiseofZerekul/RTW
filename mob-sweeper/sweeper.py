@@ -1491,6 +1491,11 @@ class Sweeper:
         self.trace_inputs = 0
         self.input_awaiting_capture = None
         self.last_traced_scene = None
+        self.decision_evidence = None
+        if self.observer:
+            from decision_evidence import DecisionEvidence
+
+            self.decision_evidence = DecisionEvidence(P(".tmp/decision-evidence"))
         self.report_dwell_ms = deque(maxlen=256)
         self.report_open_to_exit_ms = deque(maxlen=256)
         self.quick_report_open_at = None
@@ -1569,16 +1574,22 @@ class Sweeper:
         self._sleep(s + self.cfg["lag_seconds"])
 
     @contextmanager
-    def watch_screen(self, phase, seconds):
+    def watch_screen(self, phase, seconds, *, failed_evidence=None):
         previous = self.watch_phase
         now = self.monotonic()
         capture_at = self.capture_seconds
         ocr_at = getattr(self.r, "ocr_seconds", 0.0)
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
-                            "fingerprint": None, "unchanged_since": now}
+                            "fingerprint": None, "unchanged_since": now,
+                            "first_frame": self.trace_epoch + self.capture_count + int(not self.frame_current)}
         try:
             yield
+        except ScreenStalled as error:
+            if failed_evidence:
+                slot, details = failed_evidence
+                self.retain_decision_evidence(slot, str(error), **details)
+            raise
         finally:
             elapsed = self.monotonic() - now
             sample = self.phase_metrics.setdefault(phase, {
@@ -1689,12 +1700,35 @@ class Sweeper:
             if key != self.last_traced_scene and self.observer.scene(*key, at=self.now(), phase=phase):
                 self.last_traced_scene = key
 
-    def observe_maintenance(self, reason):
+    def annotate_decision_frame(self, frame, key, **fields):
+        if self.decision_evidence and frame is self.last_im and self.frame_current:
+            self.decision_evidence.annotate(self.trace_epoch + self.capture_count, key, fields)
+
+    def retain_decision_evidence(self, slot, reason, **fields):
+        if not self.decision_evidence:
+            return
+        phase = self.watch_phase or {}
+        last = self.trace_epoch + self.capture_count
+        first = phase.get("first_frame", last)
+        source = self.source or {}
+        case = {"at": self.now(), "reason": reason, "phase": phase.get("phase"), "run_id": self.run_id,
+                "git_revision": source.get("git_revision"), "source_sha256": source.get("source_sha256"),
+                "plan_revision": self.revision, "session_id": self.plan.get("session_id"),
+                "config_sha256": (self.run_context or {}).get("config_sha256"), "decision": fields}
+        self.decision_evidence.retain(slot, case, first_frame=first, last_frame=last)
+
+    def observe_maintenance(self, kind, subject, reason):
         if reason == "maintenance verified":
             receipt = self.maintenance.data["receipts"][-1]
             self.observe_event("progress", verified=True, id=f"maintenance:{receipt['at']}", reason=reason)
+            self.retain_decision_evidence("maintenance-submitted", reason, kind=kind, subject=subject, receipt=receipt)
         else:
             self.observe_event("maintenance_observation", reason=reason)
+            if self.maintenance.pending or any(detail in reason for detail in (
+                    "unreadable", "could not be verified", "unavailable", "outside plan limits", "differs", "quote changed")):
+                slot = f"{kind}-refused" if kind in ("heal", "training") else "maintenance-refused"
+                self.retain_decision_evidence(slot, reason, kind=kind, subject=subject,
+                                              pending=self.maintenance.pending)
 
     def tap(self, p, delay=0, *, mutation=False, verified_frame=None):
         self.input(self.d.tap, *p, mutation=mutation, verified_frame=verified_frame)
@@ -1731,6 +1765,10 @@ class Sweeper:
         self.frame_received_at = self.monotonic()
         self.capture_seconds += self.frame_received_at - start
         self.capture_count += 1
+        if self.decision_evidence and isinstance(image, np.ndarray):
+            self.decision_evidence.capture(self.trace_epoch + self.capture_count, image, self.last_im.shape,
+                                           at=self.last_frame_at, after_input=self.input_awaiting_capture,
+                                           phase=self.watch_phase["phase"] if self.watch_phase else None)
         if transport_ms is not None:
             self.capture_transport_ms.append(transport_ms)
             self.capture_decode_ms.append(decode_ms)
@@ -1827,6 +1865,7 @@ class Sweeper:
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
                 "observer": self.observer.status() if self.observer else None,
+                "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "requested_concurrency": requested_concurrency,
                 "confirmed_concurrency": len(outbound),
                 "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
@@ -3120,7 +3159,9 @@ class Sweeper:
         read_locations = getattr(self.r, "sweep_locations", None)
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
 
-        def observe(im, *, authoritative=False):
+        fields = {}
+
+        def classify(im, *, authoritative=False):
             nonlocal reason, names
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
@@ -3129,6 +3170,7 @@ class Sweeper:
             if point is None and read_location is not None:
                 point = read_location(im)
             locations = read_locations(im) if authoritative and read_locations else []
+            fields.update(location=point, locations=locations)
             if (point not in (None, tuple(coordinates)) or len(locations) > 1
                     or (locations and locations[0] != tuple(coordinates))):
                 reason = "target coordinates changed"
@@ -3141,10 +3183,12 @@ class Sweeper:
                     return "difficulty_conflict"
             selected = self.highlighted_army_rows(im)
             names = [plain(row["name"]) for row in selected]
+            fields["highlighted"] = selected
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
             target = self.r.sweep_target(im)
+            fields["target"] = target
             if target is None:
                 reason = "exact target level or coordinates unreadable"
                 return "identity_unreadable"
@@ -3152,6 +3196,7 @@ class Sweeper:
                 reason = "target level or coordinates changed"
                 return "target_changed"
             can_send, seconds, cost = self.r.order(im)
+            fields.update(can_send=can_send, seconds=seconds, stamina_cost=cost)
             if seconds is None or cost is None:
                 reason = "march timer or stamina quote unreadable"
                 return "pending"
@@ -3181,6 +3226,7 @@ class Sweeper:
                     return "difficulty_conflict"
                 power = self.r.target_power(im)
                 conflicts = self.quote_disagreements(im, target, selected[0]["stamina"], seconds, cost, power, difficulty)
+                fields.update(defender_power=power, difficulty=difficulty, conflicting_fields=conflicts)
                 if conflicts:
                     reason = f"the two preview readers disagree on {', '.join(conflicts)}"
                     self.observe_event("order_conflict", fields=list(conflicts))
@@ -3192,6 +3238,13 @@ class Sweeper:
                     reason = "target power unreadable"
                     return "pending"
             return "ready"
+
+        def observe(im, *, authoritative=False):
+            fields.clear()
+            state = classify(im, authoritative=authoritative)
+            self.annotate_decision_frame(im, "order", commander=commander, mob=mob, state=state,
+                                         reason=None if state in ("ready", "too_far") else reason, **fields)
+            return state
 
         state = observe(frame)
         resolved_quotes = ("ready", "too_far")
@@ -3333,6 +3386,10 @@ class Sweeper:
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions, marches=live_marches)
             raise
+        finally:
+            if self.journal["pending"] is intent:
+                self.retain_decision_evidence("dispatch-submitted", "dispatch attempted; outcome unverified",
+                                              input_id=self.input_awaiting_capture, order=intent)
         # Any device timeout or unfamiliar screen leaves the intent pending.
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
@@ -3930,8 +3987,9 @@ class Sweeper:
                 return True
             if self.now() < self.maintenance.pending.get("receipt_retry_at", 0):
                 return False
+            kind, subject = self.maintenance.pending["kind"], self.maintenance.pending.get("queue_id")
             reason = self.maintenance.reconcile(driver)
-            self.observe_maintenance(reason)
+            self.observe_maintenance(kind, subject, reason)
             self.report(reason)
             if not driver.return_to_sweep(self.action_allowed):
                 self.report("maintenance screen did not return to the map")
@@ -3979,7 +4037,7 @@ class Sweeper:
             inspected = True
             reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
                                            subject=subject, roster=roster)
-            self.observe_maintenance(reason)
+            self.observe_maintenance(kind, subject, reason)
             visited.append({"kind": kind, "subject": subject, "outcome": reason})
             if self.maintenance.pending is not None:
                 self.report(reason)
@@ -4164,7 +4222,8 @@ class Sweeper:
         if self.maintenance.pending is not None:
             started_at = self.now()
             budget = MAX_MAINTENANCE_VISIT if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
-            with self.watch_screen("maintenance reconciliation", budget):
+            with self.watch_screen("maintenance reconciliation", budget,
+                                   failed_evidence=("maintenance-refused", {"pending": self.maintenance.pending})):
                 if self.handle_maintenance():
                     return
             self.protect_returns_during_maintenance(started_at)
@@ -4197,7 +4256,7 @@ class Sweeper:
                 self.next_maintenance_check = defer_until
             else:
                 started_at = self.now()
-                with self.watch_screen("maintenance", budget):
+                with self.watch_screen("maintenance", budget, failed_evidence=("maintenance-refused", {})):
                     if self.handle_maintenance():
                         return
                 self.protect_returns_during_maintenance(started_at)
@@ -4267,8 +4326,10 @@ class Sweeper:
                 return
             self.maintenance_yield = False
             try:
-                with self.watch_screen("army selection", 18):
+                with self.watch_screen("army selection", 18, failed_evidence=("dispatch-refused", {"mob": mob})):
                     outcome = self.try_send(mob)
+                    if outcome in ("error", "unreadable"):
+                        self.retain_decision_evidence("dispatch-refused", outcome, mob=mob)
             except ScreenStalled as error:
                 if self.journal["pending"] is not None:
                     raise
@@ -4496,10 +4557,12 @@ class Sweeper:
         if (self.concurrency() != 1 and age < min(120, pending["march_seconds"])
                 and self.outbound_report_fallback != pending["attempted_at"]):
             try:
-                with self.watch_screen("outbound confirmation", 12):
+                with self.watch_screen("outbound confirmation", 12,
+                                       failed_evidence=("outbound-refused", {"order": pending})):
                     if self.confirm_active_march(pending):
                         self.report("march independently verified")
                         return
+                    self.retain_decision_evidence("outbound-refused", "exact outgoing march not found", order=pending)
             except ScreenStalled:
                 self.outbound_report_fallback = pending["attempted_at"]
                 self.log("Outbound view time limit reached; awaiting the exact battle report")
@@ -4730,6 +4793,10 @@ class Sweeper:
         try:
             result = (operation or self.run_continuous)()
         finally:
+            if self.decision_evidence:
+                self.decision_evidence.close()
+                if self.decision_evidence.status()["latest"]:
+                    self.report()
             if self.observer:
                 observer_closed = self.observer.close()
                 incomplete = not observer_closed or self.observer.status()["gap"] is not None

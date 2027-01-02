@@ -368,7 +368,11 @@ class GameMaintenance:
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
         def complete(rows):
-            return treatment_command_units({name: total for name, (_, total) in rows.items()}) == displayed_weight
+            observed_weight = treatment_command_units({name: total for name, (_, total) in rows.items()})
+            self.bot.annotate_decision_frame(self.bot.last_im, "treatment_total", rows=rows,
+                                             displayed_command_units=str(displayed_weight),
+                                             roster_command_units=observed_weight)
+            return observed_weight == displayed_weight
 
         if not restricted:
             visible = self.read_treatment_rows(frame, draft=True)
@@ -438,25 +442,32 @@ class GameMaintenance:
                 verified_title = self.title(frame, "Apothecary")
             return verified_title
 
-        def read_rows(image):
+        def read_rows(image, scale):
+            resolved_names = []
+
             def resolve_name(y):
                 if not is_apothecary():
                     return None
                 raw = self.reader.read_fixed_line(image, (617, round(y) - 15, 727, round(y) + 15),
                                                   minimum_score=.88, scale=3)
                 label = troop_label(raw) if isinstance(raw, str) else None
+                resolved_names.append({"y": float(y), "raw": raw, "label": label})
                 return label if label in load_test5_catalog() else None
 
             tokens = self.reader.read(image, 520, 90, 1380, 597)
-            return treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
+            rows = treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
+            self.bot.annotate_decision_frame(frame, f"treatment_rows_{scale}_{'draft' if draft else 'active'}",
+                                             rows=rows, tokens=[(text, float(x), float(y)) for text, x, y in tokens],
+                                             resolved_names=resolved_names)
+            return rows
 
-        rows = read_rows(frame)
+        rows = read_rows(frame, "primary")
         if rows is None and isinstance(frame, np.ndarray) and frame.shape[1] > 640 and is_apothecary():
             height, width = frame.shape[:2]
             # A second scale on the same frame can disambiguate narrow glyphs.
             # Apply the same row grammar and validate the full roster separately.
             preview = cv2.resize(frame, (640, round(height * 640 / width)), interpolation=cv2.INTER_AREA)
-            rows = read_rows(preview)
+            rows = read_rows(preview, "640")
             self.bot.observe_event("treatment_row_retry", draft=draft, readable=rows is not None)
         self.treatment_pages[draft] = rows
         return rows
@@ -505,6 +516,8 @@ class GameMaintenance:
                 if not geometry:
                     return None
             aligned = align_treatment_page(seen, geometry)
+            self.bot.annotate_decision_frame(frame, "treatment_scroll", page=page, toward_bottom=toward_bottom,
+                                             previous_rows=seen, visible_rows=geometry, aligned=aligned is not None)
             if aligned is None:
                 return None
             seen = aligned
@@ -778,6 +791,7 @@ class GameMaintenance:
         if (ready is None or ready[0] != kind or not self.bot.frame_current or self.bot.last_im is not ready[3]
                 or any(intent.get(key) != value for key, value in ready[1].items())):
             raise InputNotInvoked("Maintenance intent no longer matches its prepared controls")
+        self.bot.annotate_decision_frame(ready[3], "maintenance_offer", kind=kind, offer=ready[1])
         self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
 
     def observe_receipt(self, kind, intent):
