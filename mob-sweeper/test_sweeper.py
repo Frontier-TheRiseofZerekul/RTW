@@ -18,6 +18,7 @@ import sweeper as s
 
 TIME = 1798801400
 MOB = 40, (120, 340), "Marshal"
+FIXTURE_HOME = (315, 480)
 PLAN = {"plan_id": "test", "sweep": [{"commander": "Isildur", "min_level": 30, "max_level": 45,
                                      "min_stamina": 30, "min_power": 60000, "max_march_minutes": 5}]}
 ROW = {"name": "Isildur", "y": 130, "stamina": 150, "power": 70940, "level": 43}
@@ -133,7 +134,7 @@ class SweepTests(unittest.TestCase):
         bot = s.Sweeper(self.device, self.reader, s.CONFIG, clock=lambda: self.now,
                         sleep=lambda seconds: None, once=once, monotonic=lambda: self.now)
         bot.reload()
-        bot.home_coordinates = (1059, 1217)
+        bot.home_coordinates = FIXTURE_HOME
         bot.highlighted = lambda frame, y: y == 130
         bot.report_highlighted = lambda frame, y: y == 180
         bot.last_snapshot = float("inf")
@@ -292,7 +293,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.MOB] * 3)
 
     def test_reused_result_advances_without_reopening_a_reserved_destination(self):
-        occupied_scope = (40, (1059, 1217), 1, 2)
+        occupied_scope = (40, FIXTURE_HOME, 1, 2)
         next_scope = (40, occupied_scope[1], 2, 2)
         reserved = (110, 220)
         self.bot.search_targets[occupied_scope] = (reserved, self.now)
@@ -339,7 +340,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.MOB])
 
     def test_visible_route_skips_the_search_result_without_opening_its_card(self):
-        occupied = (40, (1059, 1217), 1, 2)
+        occupied = (40, FIXTURE_HOME, 1, 2)
         available = (40, occupied[1], 2, 2)
         self.reader.panel = lambda frame: frame[0]
         self.reader.search_focus_ready = lambda frame: True
@@ -434,7 +435,7 @@ class SweepTests(unittest.TestCase):
 
     def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
         self.bot.low = 30
-        origin = (1059, 1217)
+        origin = FIXTURE_HOME
         self.bot.last_im = (40, origin, None, None)
         self.bot.frame_current = True
         self.reader.screen = lambda frame: "search"
@@ -451,9 +452,10 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.probe("current", 35))
         self.bot.last_im = (35, origin, None, None)
         self.assertIsNone(self.bot.probe("current", 35))
-        self.bot.last_im = (35, (1060, 1217), None, None)
+        next_origin = (FIXTURE_HOME[0] + 1, FIXTURE_HOME[1])
+        self.bot.last_im = (35, next_origin, None, None)
         self.assertIsNone(self.bot.probe("current", 35))
-        self.assertEqual(checked, [(40, origin, None, None), (35, (1060, 1217), None, None)])
+        self.assertEqual(checked, [(40, origin, None, None), (35, next_origin, None, None)])
 
     def test_card_level_can_be_below_search_bound_but_must_meet_plan_minimum(self):
         scope = (40, (1059, 1217), 1, 1)
@@ -925,7 +927,7 @@ class SweepTests(unittest.TestCase):
     def test_outbound_shortcuts_skip_wrong_focus_without_waiting_for_its_timer(self):
         self.assertEqual(self.commit(), "pending")
         pending = self.journal()["pending"]
-        wrong = {"commander": "Gandalf the Grey", "coordinates": [564, 938]}
+        wrong = {"commander": "Gandalf the Grey", "coordinates": [901, 202]}
         own = {"commander": "Isildur", "coordinates": [120, 340]}
         self.device.frame = "map"
         self.reader.active_march_shortcuts = lambda frame, latest: [470, 387]
@@ -948,13 +950,13 @@ class SweepTests(unittest.TestCase):
         self.bot.reload()
         self.bot.restore_search()
         self.bot.empty["home", 40] = self.now
-        self.bot.empty_search_scopes[((1059, 1217), 40)] = self.now
+        self.bot.empty_search_scopes[(FIXTURE_HOME, 40)] = self.now
         self.bot.travel_observations["isildur", 120, 340] = (279, self.now)
         self.bot.save_search()
         other = self.make_bot()
         other.restore_search()
         self.assertIn(("home", 40), other.empty)
-        self.assertTrue(other.same_scope_was_empty((1059, 1217), 35))
+        self.assertTrue(other.same_scope_was_empty(FIXTURE_HOME, 35))
         self.assertIn(("isildur", 120, 340), other.travel_observations)
         self.now += 600
         other = self.make_bot()
@@ -968,7 +970,7 @@ class SweepTests(unittest.TestCase):
         self.bot.restore_search()
         self.assertEqual(self.commit(), "pending")
         durable_journal = self.journal()
-        self.bot.empty_search_scopes[((1059, 1217), 40)] = self.now
+        self.bot.empty_search_scopes[(FIXTURE_HOME, 40)] = self.now
         self.bot.travel_observations["isildur", 120, 340] = (90, self.now)
         self.bot.save_search()
 
@@ -977,15 +979,15 @@ class SweepTests(unittest.TestCase):
         restarted.restore_search()
         self.assertEqual(restarted.travel_observations, {})
 
-        restarted.home_coordinates = (1059, 1217)
+        restarted.home_coordinates = FIXTURE_HOME
         restarted.restore_search()
-        self.assertTrue(restarted.same_scope_was_empty((1059, 1217), 40))
+        self.assertTrue(restarted.same_scope_was_empty(FIXTURE_HOME, 40))
         self.assertIn(("isildur", 120, 340), restarted.travel_observations)
         restarted.go_anchor = lambda anchor: anchor == "home"
         self.reader.panel = lambda frame: frame
 
         def open_shire_search(upper_bound):
-            restarted.last_im = (40, (564, 938), None, None)
+            restarted.last_im = (40, (704, 126), None, None)
             return 40
 
         restarted.open_search = open_shire_search
