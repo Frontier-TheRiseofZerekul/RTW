@@ -86,6 +86,38 @@ class FlowTests(unittest.TestCase):
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
 
+    def test_isolated_receipt_recovers_native_evidence_without_changing_an_unrelated_pending_action(self):
+        trainer = FixtureDriver(self, "training", TRAINING, None)
+        flow = self.journal()
+        self.assertEqual(flow.step("training", PLAN, "revision-a", trainer, lambda: None, subject="upper_left"),
+                         "pending maintenance has no exact receipt")
+        captured = self.clock + 3
+        self.clock += 45
+        flow.reconcile(trainer)
+        self.assertTrue(flow.isolate_pending())
+        isolated, = flow.data["unresolved"]
+        healer = FixtureDriver(self, "heal", HEAL, None)
+        flow.step("heal", PLAN, "revision-b", healer, lambda: None)
+        pending = flow.pending
+        self.assertIsNotNone(pending)
+        flow = self.journal()
+        accepted = {**TRAINING_PROOF, "observed_at": captured}
+        wrong = {**accepted, "job": {**accepted["job"], "id": "upper_right"}}
+        self.assertNotEqual(flow.reconcile_isolated_receipt(isolated, wrong, evidence_id="saved-frame"), "maintenance verified")
+        self.assertEqual(flow.data["unresolved"], [isolated])
+        self.assertEqual(flow.reconcile_isolated_receipt(isolated, accepted, evidence_id="saved-frame"), "maintenance verified")
+        flow = self.journal()
+        self.assertEqual(flow.pending, pending)
+        self.assertEqual(flow.data["unresolved"], [])
+        self.assertEqual(flow.totals("test")["training_spend"], {"grain": 12})
+        self.assertEqual(flow.budget_totals("test")["training_spend"], {"grain": 12})
+        receipt, = flow.data["receipts"]
+        self.assertEqual(receipt["verified_at"], captured)
+        self.assertEqual(receipt["proof"]["retained_evidence_id"], "saved-frame")
+        self.assertNotEqual(flow.reconcile_isolated_receipt(isolated, accepted, evidence_id="saved-frame"), "maintenance verified")
+        self.assertEqual(trainer.inputs, ["training"])
+        self.assertEqual(healer.inputs, ["heal"])
+
     def test_unverified_training_holds_only_its_queue_and_allows_heal_after_restart(self):
         driver = FixtureDriver(self, "training", TRAINING, None)
         original = self.journal()

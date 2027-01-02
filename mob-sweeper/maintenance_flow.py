@@ -970,8 +970,23 @@ class MaintenanceFlow:
         self.save({**self.data, "pending": {**intent, "receipt_misses": misses + 1,
                                            "receipt_retry_at": self.now() + delay}})
 
-    def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None, *, native_deadline=False):
-        if intent != self.pending or intent["binding"] != self.binding:
+    def reconcile_isolated_receipt(self, intent, observed, *, evidence_id):
+        """Apply receipt evidence already bound to the original action by an offline replay."""
+        if self.data["unresolved"].count(intent) != 1 or intent["binding"] != self.binding or not name(evidence_id):
+            return "no matching isolated maintenance intent"
+        at = observed.get("observed_at") if isinstance(observed, dict) else None
+        if type(at) not in (int, float) or not isfinite(at) or not intent["at"] <= at <= self.now():
+            return "retained maintenance observation time could not be verified"
+        proof = confirmation(intent, observed)
+        if proof is None:
+            return "isolated maintenance has no exact receipt"
+        return self.record_receipt(intent, {**proof, "retained_evidence_id": evidence_id}, at, None, None,
+                                   isolated=True)
+
+    def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None, *,
+                       native_deadline=False, isolated=False):
+        source = self.data["unresolved"] if isolated else [self.pending]
+        if intent not in source or intent["binding"] != self.binding:
             return "pending maintenance changed before receipt could be recorded"
         kind = intent["kind"]
         session = intent["session_id"]
@@ -1004,11 +1019,13 @@ class MaintenanceFlow:
         else:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": verified_at}
-        schedule = self.updated_schedule(session, intent["revision"], kind, subject, next_check, "maintenance verified",
-                                         native_deadline=native_deadline)
+        schedule = self.data["schedule"] if isolated else self.updated_schedule(
+            session, intent["revision"], kind, subject, next_check, "maintenance verified", native_deadline=native_deadline)
         if post_speedup is not None:
             schedule["entries"]["heal"] = {"": post_speedup}
-        self.save({"pending": None, "receipts": [*self.data["receipts"], receipt][-100:],
+        remaining = [row for row in self.data["unresolved"] if not isolated or row != intent]
+        self.save({"pending": self.pending if isolated else None,
+                   "unresolved": remaining, "receipts": [*self.data["receipts"], receipt][-100:],
                    "sessions": {**self.data["sessions"], session: {"binding": self.binding, "totals": totals}},
                    "schedule": schedule})
         return "maintenance verified"
