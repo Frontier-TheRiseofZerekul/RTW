@@ -1,0 +1,1413 @@
+Gear,Commander,Quality,Effect,Gold stars,Amounts in source order,Explicit bracket targets or conditions,Source,Location,Verification
+Broad Axe,,Fine,Axe Throwers' Vigour,,–5.0%,Allied Axe Throwers' Units,L02,Fine Equipment!N2,1.0-era reference; Test 5 unverified
+Broad Axe,,Fine,Dwarven Footmen's Might,,'+1.5%,Allied Dwarven Footmen's Units,L02,Fine Equipment!N3,1.0-era reference; Test 5 unverified
+Broad Axe,,Fine,Dwarves Strength,,'+1.5%,Dwarves Allied Unit(s),L02,Fine Equipment!N4,1.0-era reference; Test 5 unverified
+Broad Axe,,Fine,Melee Might,,'+1.5%,Allied Melee Units,L02,Fine Equipment!N5,1.0-era reference; Test 5 unverified
+Garrison Coat,,Fine,Grunts' Vigour,,–5.0%,Allied Grunts' Units,L02,Fine Equipment!N6,1.0-era reference; Test 5 unverified
+Garrison Coat,,Fine,Haste of Soldiers,,'+2,Army,L02,Fine Equipment!N7,1.0-era reference; Test 5 unverified
+Garrison Coat,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Equipment!N8,1.0-era reference; Test 5 unverified
+Garrison Coat,,Fine,Militias' Vigour,,–1.0%,Allied Militias' Units,L02,Fine Equipment!N9,1.0-era reference; Test 5 unverified
+Haradrim Bow,,Fine,Bowmen's Might,,'+1.5%,Allied Bowmen's Units,L02,Fine Equipment!N10,1.0-era reference; Test 5 unverified
+Haradrim Bow,,Fine,Evil Men Stregth,,'+1.5%,Evil Men Allied Unit(s),L02,Fine Equipment!N11,1.0-era reference; Test 5 unverified
+Haradrim Bow,,Fine,Mercenaries' Might,,'+1.5%,Allied Mercenaries' Units,L02,Fine Equipment!N12,1.0-era reference; Test 5 unverified
+Haradrim Bow,,Fine,Ranged Might,,'+1.5%,Allied Ranged Units,L02,Fine Equipment!N13,1.0-era reference; Test 5 unverified
+Haradrim's Scarf,,Fine,Haste of Archers,,'+2,Army,L02,Fine Equipment!N14,1.0-era reference; Test 5 unverified
+Haradrim's Scarf,,Fine,Mercenaries' Vigour,,–5.0%,Allied Mercenaries' Units,L02,Fine Equipment!N15,1.0-era reference; Test 5 unverified
+Haradrim's Scarf,,Fine,Ranged Vigour,,–5.0%,Allied Ranged Units,L02,Fine Equipment!N16,1.0-era reference; Test 5 unverified
+Haradrim's Scarf,,Fine,Skirmishers' Vigour,,–5.0%,Allied Skirmishers' Units,L02,Fine Equipment!N17,1.0-era reference; Test 5 unverified
+Hunter's Coat,,Fine,Haste of Archers,,'+2,Army,L02,Fine Equipment!N18,1.0-era reference; Test 5 unverified
+Hunter's Coat,,Fine,Hunters' Vigour,,–5.0%,Allied Hunters' Units,L02,Fine Equipment!N19,1.0-era reference; Test 5 unverified
+Hunter's Coat,,Fine,Ranged Vigour,,–5.0%,Allied Ranged Units,L02,Fine Equipment!N20,1.0-era reference; Test 5 unverified
+Hunter's Coat,,Fine,Scouts's Vigour,,–5.0%,Allied Scouts' Units,L02,Fine Equipment!N21,1.0-era reference; Test 5 unverified
+Leather Armor,,Fine,Dwarven Footmen's Vigour,,–5.0%,Allied Dwarven Footmen's Units,L02,Fine Equipment!N22,1.0-era reference; Test 5 unverified
+Leather Armor,,Fine,Haste of Archers,,'+2,Army,L02,Fine Equipment!N23,1.0-era reference; Test 5 unverified
+Leather Armor,,Fine,Mounted Archers' Vigour,,–5.0%,Allied Mounted Archers' Units,L02,Fine Equipment!N24,1.0-era reference; Test 5 unverified
+Leather Armor,,Fine,Ranged Vigour,,–5.0%,Allied Ranged Units,L02,Fine Equipment!N25,1.0-era reference; Test 5 unverified
+Morningstar,,Fine,Balance Stone,,'+10.0%,Commander,L02,Fine Equipment!N26,1.0-era reference; Test 5 unverified
+Morningstar,,Fine,Melee Might,,'+1.5%,Allied Melee Units,L02,Fine Equipment!N27,1.0-era reference; Test 5 unverified
+Morningstar,,Fine,Shatter,,"50.0%, –5.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Fine Equipment!N28,1.0-era reference; Test 5 unverified
+Morningstar,,Fine,Skimishers' Vigour,,'+1.5%,Allied Skirmishers' Units,L02,Fine Equipment!N29,1.0-era reference; Test 5 unverified
+Old Casque,,Fine,Breaker's Vigour,,–5.0%,Allied Breaker's Units,L02,Fine Equipment!N30,1.0-era reference; Test 5 unverified
+Old Casque,,Fine,Haste of Soldiers,,'+2,Army,L02,Fine Equipment!N31,1.0-era reference; Test 5 unverified
+Old Casque,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Equipment!N32,1.0-era reference; Test 5 unverified
+Old Casque,,Fine,Orc Slingers' Vigour,,–5.0%,Allied Orc Slingers' Units,L02,Fine Equipment!N33,1.0-era reference; Test 5 unverified
+Orc Crossbow,,Fine,Balance Stone,,'+10.0%,Commander,L02,Fine Equipment!N34,1.0-era reference; Test 5 unverified
+Orc Crossbow,,Fine,Orc Slingers' Might,,'+1.5%,Allied Orc Slingers' Units,L02,Fine Equipment!N35,1.0-era reference; Test 5 unverified
+Orc Crossbow,,Fine,Orc Strength,,'+1.5%,Orc Allied Unit(s),L02,Fine Equipment!N36,1.0-era reference; Test 5 unverified
+Orc Crossbow,,Fine,Venom,,5.6%,After the Commander Attacks | Against Enemy Target,L02,Fine Equipment!N37,1.0-era reference; Test 5 unverified
+Orc Scimitar,,Fine,Breakers' Might,,'+1.5%,Allied Breakers' Units,L02,Fine Equipment!N38,1.0-era reference; Test 5 unverified
+Orc Scimitar,,Fine,Flay,,5.0%,First 4 Round(s) | Allied Commander,L02,Fine Equipment!N39,1.0-era reference; Test 5 unverified
+Orc Scimitar,,Fine,Grunts' Might,,'+1.5%,Allied Grunts' Units,L02,Fine Equipment!N40,1.0-era reference; Test 5 unverified
+Orc Scimitar,,Fine,Orc Strength,,'+1.5%,Orc Allied Unit(s),L02,Fine Equipment!N41,1.0-era reference; Test 5 unverified
+Ranger's Dagger,,Fine,Horsemen's Might,,'+1.5%,Allied Horsemen's Units,L02,Fine Equipment!N42,1.0-era reference; Test 5 unverified
+Ranger's Dagger,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Equipment!N43,1.0-era reference; Test 5 unverified
+Ranger's Dagger,,Fine,Men Strength,,'+1.5%,Men Allied Unit(s),L02,Fine Equipment!N44,1.0-era reference; Test 5 unverified
+Ranger's Dagger,,Fine,Mounted Archers' Might,,'+1.5%,Allied Mounted Archers' Units,L02,Fine Equipment!N45,1.0-era reference; Test 5 unverified
+Rough Breastplate,,Fine,Bruisers' Vigour,,–5.0%,Allied Bruisers' Units,L02,Fine Equipment!N46,1.0-era reference; Test 5 unverified
+Rough Breastplate,,Fine,Haste of Soldiers,,'+2,Army,L02,Fine Equipment!N47,1.0-era reference; Test 5 unverified
+Rough Breastplate,,Fine,Horsemen's Vigour,,–5.0%,Allied Horsemen's Units,L02,Fine Equipment!N48,1.0-era reference; Test 5 unverified
+Rough Breastplate,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Equipment!N49,1.0-era reference; Test 5 unverified
+Spear of the Rangers,,Fine,Elves Strength,,'+1.5%,Elves Allied Unit(s),L02,Fine Equipment!N50,1.0-era reference; Test 5 unverified
+Spear of the Rangers,,Fine,Light Cavalry's Might,,'+1.5%,Allied Light Cavalry's Units,L02,Fine Equipment!N51,1.0-era reference; Test 5 unverified
+Spear of the Rangers,,Fine,Mounted Might,,'+1.5%,Allied Mounted Units,L02,Fine Equipment!N52,1.0-era reference; Test 5 unverified
+Spear of the Rangers,,Fine,Scouts' Might,,'+1.5%,Allied Scouts' Units,L02,Fine Equipment!N53,1.0-era reference; Test 5 unverified
+Uruk-hai Pike,,Fine,Balance Stone,,'+10.0%,Commander,L02,Fine Equipment!N54,1.0-era reference; Test 5 unverified
+Uruk-hai Pike,,Fine,Bruisers' Might,,'+1.5%,Allied Bruisers' Units,L02,Fine Equipment!N55,1.0-era reference; Test 5 unverified
+Uruk-hai Pike,,Fine,Pierce,,26.6%,After the Commander Attacks | Against Enemy Target,L02,Fine Equipment!N56,1.0-era reference; Test 5 unverified
+Uruk-hai Pike,,Fine,Uruk-hai Strength,,'+1.5%,Uruk-hai Allied Unit(s),L02,Fine Equipment!N57,1.0-era reference; Test 5 unverified
+Skull Cap,,Fine,Valour,,'+1.5%,Uruk-hai Allied Unit(s),L02,Fine Equipment!N58,1.0-era reference; Test 5 unverified
+Skull Cap,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Equipment!N59,1.0-era reference; Test 5 unverified
+Skull Cap,,Fine,Bowmen's Might,,'+1.5%,Allied Bowmen's Units,L02,Fine Equipment!N60,1.0-era reference; Test 5 unverified
+Skull Cap,,Fine,Axe Throwers' Vigour,,–5.0%,Allied Axe Throwers' Units,L02,Fine Equipment!N61,1.0-era reference; Test 5 unverified
+1st Anniversary Coin,,Exquisite,1st Anniversary Coin,,1,,L02,Exquisite Equipment!T2,1.0-era reference; Test 5 unverified
+Arnor Casque,,Exquisite,Blinding Barrier,,"'-10.0%, -60.0%",Knights,L02,Exquisite Equipment!T3,1.0-era reference; Test 5 unverified
+Arnor Casque,,Exquisite,Men Vigour,,"'-1.0%, -6.0%",Men Allied Unit(s),L02,Exquisite Equipment!T4,1.0-era reference; Test 5 unverified
+Arnor Casque,,Exquisite,Tenacity,,"16.7%, 100.0%",First 2 Round(s) | Allied Commander,L02,Exquisite Equipment!T5,1.0-era reference; Test 5 unverified
+Arnor Casque,,Exquisite,Warding,,"16.7%, 100.0%",First 2 Round(s) | All Allies,L02,Exquisite Equipment!T6,1.0-era reference; Test 5 unverified
+Battle Axe,,Exquisite,Concussion,,"50.0%, -6.0%, -36.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Equipment!T7,1.0-era reference; Test 5 unverified
+Battle Axe,,Exquisite,Double Throw,,"2.0%, 12.0%, 2",Axe Thrower Units,L02,Exquisite Equipment!T8,1.0-era reference; Test 5 unverified
+Battle Axe,,Exquisite,Flay,,"5.0%, 30.0%",First 4 Round(s) | Allied Commander,L02,Exquisite Equipment!T9,1.0-era reference; Test 5 unverified
+Battle Axe,,Exquisite,Melee Might,,"'+1.5%, +9.0%",Allied Melee Units,L02,Exquisite Equipment!T10,1.0-era reference; Test 5 unverified
+Bone Mask,,Exquisite,Hysteria,,"16.7%, 100.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Equipment!T11,1.0-era reference; Test 5 unverified
+Bone Mask,,Exquisite,Manipulate,,"'-7.0%, -42.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Equipment!T12,1.0-era reference; Test 5 unverified
+Bone Mask,,Exquisite,Relief,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Equipment!T13,1.0-era reference; Test 5 unverified
+Bone Mask,,Exquisite,Scorch,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Equipment!T14,1.0-era reference; Test 5 unverified
+Bone Talisman,,Exquisite,Evil Men Strength,,"'+1.5%, +9.0%",Evil Men Allied Unit(s),L02,Exquisite Equipment!T15,1.0-era reference; Test 5 unverified
+Bone Talisman,,Exquisite,Husbandry,,"'+2.0%, +12.0%",,L02,Exquisite Equipment!T16,1.0-era reference; Test 5 unverified
+Bone Talisman,,Exquisite,Siege of Evil Men,,"'+2, +12",Army,L02,Exquisite Equipment!T17,1.0-era reference; Test 5 unverified
+Bone Talisman,,Exquisite,Spiked Armor,,"'+3, +18",Army,L02,Exquisite Equipment!T18,1.0-era reference; Test 5 unverified
+Brutal Helmet,,Exquisite,Devastate,,"'+5.0%, +30.0%",Sappers and Breakers,L02,Exquisite Equipment!T19,1.0-era reference; Test 5 unverified
+Brutal Helmet,,Exquisite,Dread,,"8.3%, 50.0%, 1",Every 3 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Equipment!T20,1.0-era reference; Test 5 unverified
+Brutal Helmet,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Equipment!T21,1.0-era reference; Test 5 unverified
+Brutal Helmet,,Exquisite,Uruk-hai Vigour,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Equipment!T22,1.0-era reference; Test 5 unverified
+Carver,,Exquisite,Flay,,"5.0%, 30.0%",First 4 Round(s) | Allied Commander,L02,Exquisite Equipment!T23,1.0-era reference; Test 5 unverified
+Carver,,Exquisite,Last Will,,"'+5.0%, +30.0%",Rangers,L02,Exquisite Equipment!T24,1.0-era reference; Test 5 unverified
+Carver,,Exquisite,Men Strength,,"'+1.5%, +9.0%",Men Allied Unit(s),L02,Exquisite Equipment!T25,1.0-era reference; Test 5 unverified
+Carver,,Exquisite,Smite,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T26,1.0-era reference; Test 5 unverified
+Cutlass,,Exquisite,Flay,,"5.0%, 30.0%",First 4 Round(s) | Allied Commander,L02,Exquisite Equipment!T27,1.0-era reference; Test 5 unverified
+Cutlass,,Exquisite,Melee Might,,"'+1.5%, +9.0%",Allied Melee Units,L02,Exquisite Equipment!T28,1.0-era reference; Test 5 unverified
+Cutlass,,Exquisite,Overconfidence,,"'+1, +6, +1, +6, +1, +6, -1, -6",Army,L02,Exquisite Equipment!T29,1.0-era reference; Test 5 unverified
+Cutlass,,Exquisite,Smite,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T30,1.0-era reference; Test 5 unverified
+Drums of Moria,,Exquisite,Bane fo Dwarves,,"'+3.0%, +18.0%",Against Enemy Dwarves Units,L02,Exquisite Equipment!T31,1.0-era reference; Test 5 unverified
+Drums of Moria,,Exquisite,Haste of Soldiers,,"'+2, +12",Army,L02,Exquisite Equipment!T32,1.0-era reference; Test 5 unverified
+Drums of Moria,,Exquisite,Shadow Minion,,"2.0%, 12.0%",Stalkers,L02,Exquisite Equipment!T33,1.0-era reference; Test 5 unverified
+Drums of Moria,,Exquisite,Siege of Dwarves,,"'+2, +12",Army,L02,Exquisite Equipment!T34,1.0-era reference; Test 5 unverified
+Easterling Spear,,Exquisite,Bane of Mounted Units,,"'+3.0%, +18.0%",Against Enemy Mounted Units,L02,Exquisite Equipment!T35,1.0-era reference; Test 5 unverified
+Easterling Spear,,Exquisite,Eastern Spear,,"'+2.0%, +12.0%",Skirmishers,L02,Exquisite Equipment!T36,1.0-era reference; Test 5 unverified
+Easterling Spear,,Exquisite,Mounted Might,,"'+1.5%, +9.0%",Allied Mounted Units,L02,Exquisite Equipment!T37,1.0-era reference; Test 5 unverified
+Easterling Spear,,Exquisite,Pierce,,"13.3%, 80.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T38,1.0-era reference; Test 5 unverified
+Elven Dirk,,Exquisite,Bane of Archers,,"'+3.0%, +18.0%",Against Enemy Ranged Units,L02,Exquisite Equipment!T39,1.0-era reference; Test 5 unverified
+Elven Dirk,,Exquisite,Elven Craftsmanship,,"'+2, +12",Army,L02,Exquisite Equipment!T40,1.0-era reference; Test 5 unverified
+Elven Dirk,,Exquisite,Pierce,,"13.3%, 80.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T41,1.0-era reference; Test 5 unverified
+Elven Dirk,,Exquisite,Ranged Might,,"'+1.5%, +9.0%",Allied Ranged Units,L02,Exquisite Equipment!T42,1.0-era reference; Test 5 unverified
+Feather Hat,,Exquisite,Civility,,,,L02,Exquisite Equipment!T43,1.0-era reference; Test 5 unverified
+Full Helm,,Exquisite,Blinding Barrier,,"'-10.0%, -60.0%",Knights,L02,Exquisite Equipment!T44,1.0-era reference; Test 5 unverified
+Full Helm,,Exquisite,Remotivate,,"'+5.0%, +30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Equipment!T45,1.0-era reference; Test 5 unverified
+Full Helm,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Equipment!T46,1.0-era reference; Test 5 unverified
+Full Helm,,Exquisite,Men Vigour,,"'-1.0%, -6.0%",Men Allied Unit(s),L02,Exquisite Equipment!T47,1.0-era reference; Test 5 unverified
+Goblin Armour,,Exquisite,Gallant,,"'+3, +18",Commander,L02,Exquisite Equipment!T48,1.0-era reference; Test 5 unverified
+Goblin Armour,,Exquisite,Poison Protection ,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Equipment!T49,1.0-era reference; Test 5 unverified
+Goblin Armour,,Exquisite,Orcs Vigour,,"'+1.5%, +9.0%",Orcs Allied Unit(s),L02,Exquisite Equipment!T50,1.0-era reference; Test 5 unverified
+Goblin Armour,,Exquisite,Disgust ,,"'+5.0%, +30.0%",Brutes,L02,Exquisite Equipment!T51,1.0-era reference; Test 5 unverified
+Harp of Lothlórien,,Exquisite,Elves Strength,,"'+1.5%, +9.0%",Elves Allied Unit(s),L02,Exquisite Equipment!T52,1.0-era reference; Test 5 unverified
+Harp of Lothlórien,,Exquisite,Hunter's Mark,,"15.0%, 90.0%",First 3 Round(s) | All Allies,L02,Exquisite Equipment!T53,1.0-era reference; Test 5 unverified
+Harp of Lothlórien,,Exquisite,Melee Might,,"'+1.5%, +9.0%",Allied Melee Units,L02,Exquisite Equipment!T54,1.0-era reference; Test 5 unverified
+Harp of Lothlórien,,Exquisite,Sustain,,"6.3%, 38.0%",Every 2 Round(s) | All Allies,L02,Exquisite Equipment!T55,1.0-era reference; Test 5 unverified
+Hithlain,,Exquisite,Bane of Orcs,,"'+3.0%, +18.0%",Against Enemy Orcs Units,L02,Exquisite Equipment!T56,1.0-era reference; Test 5 unverified
+Hithlain,,Exquisite,Manoeuver,,"'+2.0%, +12.0%",Army,L02,Exquisite Equipment!T57,1.0-era reference; Test 5 unverified
+Hithlain,,Exquisite,Mend,,"20.0%, 120.0%",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Equipment!T58,1.0-era reference; Test 5 unverified
+Hithlain,,Exquisite,Siege of Elves,,"'+2, +12",Army,L02,Exquisite Equipment!T59,1.0-era reference; Test 5 unverified
+Hobbit Fiddle,,Exquisite,Ents' March,,"'+4, +24",Army,L02,Exquisite Equipment!T60,1.0-era reference; Test 5 unverified
+Hobbit Fiddle,,Exquisite,March Haste,,"'+2.0%, +12.0%",Army,L02,Exquisite Equipment!T61,1.0-era reference; Test 5 unverified
+Hobbit Fiddle,,Exquisite,Haste of Soldiers,,"'+2, +12",Army,L02,Exquisite Equipment!T62,1.0-era reference; Test 5 unverified
+Hobbit Fiddle,,Exquisite,Sure-footed,,"'+3, +18",Army,L02,Exquisite Equipment!T63,1.0-era reference; Test 5 unverified
+Hobbit's Pan,,Exquisite,More Breakfast,,6,,L02,Exquisite Equipment!T64,1.0-era reference; Test 5 unverified
+Horseman's Helm,,Exquisite,Grinding Assault,,"'+10.0%, +60.0%",Light Cavalry,L02,Exquisite Equipment!T65,1.0-era reference; Test 5 unverified
+Horseman's Helm,,Exquisite,Mounted Vigour,,"'-1.0%, -6.0%",Allied Mounted Units,L02,Exquisite Equipment!T66,1.0-era reference; Test 5 unverified
+Horseman's Helm,,Exquisite,Resolve,,"16.7%, 100.0%",First 3 Round(s) | All Allies,L02,Exquisite Equipment!T67,1.0-era reference; Test 5 unverified
+Horseman's Helm,,Exquisite,Warding,,"16.7%, 100.0%",First 2 Round(s) | All Allies,L02,Exquisite Equipment!T68,1.0-era reference; Test 5 unverified
+Hunter's Skin,,Exquisite,Guard,,"'+5.0%, +30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Equipment!T69,1.0-era reference; Test 5 unverified
+Hunter's Skin,,Exquisite,Poison Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Equipment!T70,1.0-era reference; Test 5 unverified
+Hunter's Skin,,Exquisite,Ranged Vigour,,"'-1.0%, -6.0%",Allied Ranged Units,L02,Exquisite Equipment!T71,1.0-era reference; Test 5 unverified
+Hunter's Skin,,Exquisite,Thrill of the Hunt,,"'+2.0%, 12.0%",Cavalry Archer,L02,Exquisite Equipment!T72,1.0-era reference; Test 5 unverified
+Long March Bag,,Exquisite,Unexpected Journey,,,,L02,Exquisite Equipment!T73,1.0-era reference; Test 5 unverified
+Mirkwood Bow,,Exquisite,Elves Strength,,"'+1.5%, +9.0%",Elves Allied Unit(s),L02,Exquisite Equipment!T74,1.0-era reference; Test 5 unverified
+Mirkwood Bow,,Exquisite,Pierce,,"13.3%, 80.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T75,1.0-era reference; Test 5 unverified
+Mirkwood Bow,,Exquisite,Ranged Might,,"'+1.5%, +9.0%",Allied Ranged Units,L02,Exquisite Equipment!T76,1.0-era reference; Test 5 unverified
+Mirkwood Bow,,Exquisite,Sharpshooter,,"50.0%, +5.0%, +30.0%",Marksman Units,L02,Exquisite Equipment!T77,1.0-era reference; Test 5 unverified
+Quilted Armour,,Exquisite,Attunement,,"'+3, +18",Commander,L02,Exquisite Equipment!T78,1.0-era reference; Test 5 unverified
+Quilted Armour,,Exquisite,Focus Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Equipment!T79,1.0-era reference; Test 5 unverified
+Quilted Armour,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Equipment!T80,1.0-era reference; Test 5 unverified
+Quilted Armour,,Exquisite,Mounted Superiority,,"'+2, +12",Army,L02,Exquisite Equipment!T81,1.0-era reference; Test 5 unverified
+Scale Mail,,Exquisite,Gallant,,"'+3, +18",Commander,L02,Exquisite Equipment!T82,1.0-era reference; Test 5 unverified
+Scale Mail,,Exquisite,Guard,,"'+5.0%, +30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Equipment!T83,1.0-era reference; Test 5 unverified
+Scale Mail,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Equipment!T84,1.0-era reference; Test 5 unverified
+Scale Mail,,Exquisite,Upright,,"'-10.0%, -60.0%",Spearmen,L02,Exquisite Equipment!T85,1.0-era reference; Test 5 unverified
+Scout's Mail,,Exquisite,Deftness,,"'+3, +18",Commander,L02,Exquisite Equipment!T86,1.0-era reference; Test 5 unverified
+Scout's Mail,,Exquisite,Ranged Vigour,,"'-1.0%, -6.0%",Allied Ranged Units,L02,Exquisite Equipment!T87,1.0-era reference; Test 5 unverified
+Scout's Mail,,Exquisite,Shroud,,"10.0%, 60.0%",3 Allied Unit(s),L02,Exquisite Equipment!T88,1.0-era reference; Test 5 unverified
+Scout's Mail,,Exquisite,Tame,,"15.0%, 90.0%",Each Round | Trackers,L02,Exquisite Equipment!T89,1.0-era reference; Test 5 unverified
+Shield of the White Hand,,Exquisite,Haste of Uruk-hai,,"'+2, +12",Army,L02,Exquisite Equipment!T90,1.0-era reference; Test 5 unverified
+Shield of the White Hand,,Exquisite,Siege of Uruk-hai,,"'+3, +18",Army,L02,Exquisite Equipment!T91,1.0-era reference; Test 5 unverified
+Shield of the White Hand,,Exquisite,Manoeuver,,"'+2.0%, +12.0%",Army,L02,Exquisite Equipment!T92,1.0-era reference; Test 5 unverified
+Shield of the White Hand,,Exquisite,Blood Rush,,"15.0%, 90.0%",Brawlers,L02,Exquisite Equipment!T93,1.0-era reference; Test 5 unverified
+Superior Hauberk,,Exquisite,Disgust,,"'+5.0%, +30.0%",Brutes,L02,Exquisite Equipment!T94,1.0-era reference; Test 5 unverified
+Superior Hauberk,,Exquisite,Fire Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Equipment!T95,1.0-era reference; Test 5 unverified
+Superior Hauberk,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Equipment!T96,1.0-era reference; Test 5 unverified
+Superior Hauberk,,Exquisite,Shroud,,"10.0%, 60.0%",3 Allied Unit(s),L02,Exquisite Equipment!T97,1.0-era reference; Test 5 unverified
+Trapper's Hood,,Exquisite,Dragon Slaying,,"'+5.0%, +30.0%",Goat Rider,L02,Exquisite Equipment!T98,1.0-era reference; Test 5 unverified
+Trapper's Hood,,Exquisite,Hysteria,,"16.7%, 100.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Equipment!T99,1.0-era reference; Test 5 unverified
+Trapper's Hood,,Exquisite,Poison,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Equipment!T100,1.0-era reference; Test 5 unverified
+Trapper's Hood,,Exquisite,Ranged Vigour,,"'-1.0%, -6.0%",Allied Ranged Units,L02,Exquisite Equipment!T101,1.0-era reference; Test 5 unverified
+Uruk Crossbow,,Exquisite,Shatter,,"50.0%, -5.0%, -30.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Equipment!T102,1.0-era reference; Test 5 unverified
+Uruk Crossbow,,Exquisite,Uruk Pride,,"'+3, +18",Army,L02,Exquisite Equipment!T103,1.0-era reference; Test 5 unverified
+Uruk Crossbow,,Exquisite,Uruk-hai Strength,,"'+1.5%, +9.0%",Uruk-hai Allied Unit(s),L02,Exquisite Equipment!T104,1.0-era reference; Test 5 unverified
+Uruk Crossbow,,Exquisite,Venom,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T105,1.0-era reference; Test 5 unverified
+Uruk-hai Broadsword,,Exquisite,Blaze,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T106,1.0-era reference; Test 5 unverified
+Uruk-hai Broadsword,,Exquisite,Blood Rush,,"15.0%, 90.0%",Brawlers,L02,Exquisite Equipment!T107,1.0-era reference; Test 5 unverified
+Uruk-hai Broadsword,,Exquisite,Orcs Strength,,"'+1.5%, +9.0%",Orcs Allied Unit(s),L02,Exquisite Equipment!T108,1.0-era reference; Test 5 unverified
+Uruk-hai Broadsword,,Exquisite,Pierce,,"13.3%, 80.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Equipment!T109,1.0-era reference; Test 5 unverified
+War Hammer,,Exquisite,Concussion,,"50.0%, -6.0%, -36.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Equipment!T110,1.0-era reference; Test 5 unverified
+War Hammer,,Exquisite,Dwarven Training,,"'+2, +12",Army,L02,Exquisite Equipment!T111,1.0-era reference; Test 5 unverified
+War Hammer,,Exquisite,Dwarves Strength,,"'+1.5%, +9.0%",Dwarves Allied Unit(s),L02,Exquisite Equipment!T112,1.0-era reference; Test 5 unverified
+War Hammer,,Exquisite,Shatter,,"50.0%, -5.0%, -30.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Equipment!T113,1.0-era reference; Test 5 unverified
+Wizard's Fireworks,,Exquisite,Bane of Mounted Units,,"'+3.0%, +18.0%",Against Enemy Mounted Units,L02,Exquisite Equipment!T114,1.0-era reference; Test 5 unverified
+Wizard's Fireworks,,Exquisite,Hunter's Mark,,"15.0%, 90.0%",First 3 Round(s) | All Allies,L02,Exquisite Equipment!T115,1.0-era reference; Test 5 unverified
+Wizard's Fireworks,,Exquisite,Mend,,"20.0%, 120.0%",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Equipment!T116,1.0-era reference; Test 5 unverified
+Wizard's Fireworks,,Exquisite,Ranged Might,,"'+1.5%, +9.0%",Allied Ranged Units,L02,Exquisite Equipment!T117,1.0-era reference; Test 5 unverified
+Worn-out Smoking Pipe,,Exquisite,Dragon Slaying,,"'+5.0%, +30.0%",Goat Rider,L02,Exquisite Equipment!T118,1.0-era reference; Test 5 unverified
+Worn-out Smoking Pipe,,Exquisite,Haste of Dwarves,,"'+2, +12",Army,L02,Exquisite Equipment!T119,1.0-era reference; Test 5 unverified
+Worn-out Smoking Pipe,,Exquisite,March Haste,,"'+2.0%, +12.0%",Army,L02,Exquisite Equipment!T120,1.0-era reference; Test 5 unverified
+Worn-out Smoking Pipe,,Exquisite,Sustain,,"6.3%, 38.0%",Every 2 Round(s) | All Allies,L02,Exquisite Equipment!T121,1.0-era reference; Test 5 unverified
+Ancient Númenórean Helm,,Flawless,Fortitude of Elves,,"'-1.5%, -9.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z2,1.0-era reference; Test 5 unverified
+Ancient Númenórean Helm,,Flawless,Dominion,,"'-6.0%, -36.0%",First 2 Round(s) | Enemy Commander,L02,Flawless Equipment!Z3,1.0-era reference; Test 5 unverified
+Ancient Númenórean Helm,,Flawless,Shock,,"10.0%, 60.0%",First 1 round(s) of battle | All Enemies,L02,Flawless Equipment!Z4,1.0-era reference; Test 5 unverified
+Ancient Númenórean Helm,,Flawless,Tranquility,,"5.0%, 30.0%",Every 3 Round(s) | All Allied Units | 3 Allied Unit(s),L02,Flawless Equipment!Z5,1.0-era reference; Test 5 unverified
+Ancient Númenórean Helm,,Flawless,Formation Break,,"'+4.0%, +24.0%",First 4 Round(s) | This Commander,L02,Flawless Equipment!Z6,1.0-era reference; Test 5 unverified
+Axe of Khazad-dum,,Flawless,Motivate,,"'+2.0%, +12.0%, 1",After the Commander Attacks | 1 Allied Unit(s),L02,Flawless Equipment!Z7,1.0-era reference; Test 5 unverified
+Axe of Khazad-dum,,Flawless,Panic,,"8.3%, 50.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z8,1.0-era reference; Test 5 unverified
+Axe of Khazad-dum,,Flawless,Strip Armour,,"50.0%, -8.3%, -50.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Flawless Equipment!Z9,1.0-era reference; Test 5 unverified
+Axe of Khazad-dum,,Flawless,Cleave,,"50.0%, 40.0%, 240.0%",Commander,L02,Flawless Equipment!Z10,1.0-era reference; Test 5 unverified
+Axe of Khazad-dum,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z11,1.0-era reference; Test 5 unverified
+Belt of the Citadel,,Flawless,Arnor Defence,,"'+6, 36, -2, -12",Army,L02,Flawless Equipment!Z12,1.0-era reference; Test 5 unverified
+Belt of the Citadel,,Flawless,Improved Manoeuver,,"'+3.0%, +18.0%",Army,L02,Flawless Equipment!Z13,1.0-era reference; Test 5 unverified
+Belt of the Citadel,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Equipment!Z14,1.0-era reference; Test 5 unverified
+Belt of the Citadel,,Flawless,Might of Men,,"'+2.0%, +12.0%",Men Allied Unit(s),L02,Flawless Equipment!Z15,1.0-era reference; Test 5 unverified
+Belt of the Citadel,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z16,1.0-era reference; Test 5 unverified
+Berserker's Gaze,,Flawless,Determination,,"15.0%, 90.0%",Allied Commander | Each round,L02,Flawless Equipment!Z17,1.0-era reference; Test 5 unverified
+Berserker's Gaze,,Flawless,Resolve of Uruk-hai,,"50.0%, 100.0%",Each Round | Uruk-hai Units,L02,Flawless Equipment!Z18,1.0-era reference; Test 5 unverified
+Berserker's Gaze,,Flawless,Shock,,"10.0%, 60.0%",First 1 round(s) of battle | All Enemies,L02,Flawless Equipment!Z19,1.0-era reference; Test 5 unverified
+Berserker's Gaze,,Flawless,Curse,,"'-6.0%, -36.0%",First 2 Rounds | Against All Enemies,L02,Flawless Equipment!Z20,1.0-era reference; Test 5 unverified
+Berserker's Gaze,,Flawless,Fortitude of Uruk-hai ,,"'-1.5%, -9.0%",Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z21,1.0-era reference; Test 5 unverified
+Berserker's Raiment,,Flawless,Resilience of Uruk-hai,,"'+4, +24",Army,L02,Flawless Equipment!Z22,1.0-era reference; Test 5 unverified
+Berserker's Raiment,,Flawless,Concentration,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Equipment!Z23,1.0-era reference; Test 5 unverified
+Berserker's Raiment,,Flawless,Vulnerability,,"'-5.8%, -35.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Equipment!Z24,1.0-era reference; Test 5 unverified
+Berserker's Raiment,,Flawless,Fortitude of Uruk-hai,,"'-1.5%, -9.0%",Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z25,1.0-era reference; Test 5 unverified
+Berserker's Raiment,,Flawless,Forestall,,"'-1.5%, -9.0%",While attacking | Allied Army,L02,Flawless Equipment!Z26,1.0-era reference; Test 5 unverified
+Black Bow,,Flawless,Motivate,,"'+2.0%, +12.0%, 1",After the Commander Attacks | 1 Allied Unit(s),L02,Flawless Equipment!Z27,1.0-era reference; Test 5 unverified
+Black Bow,,Flawless,Might of Archers,,"'+2.0%, +12.0%",Allied Ranged Units,L02,Flawless Equipment!Z28,1.0-era reference; Test 5 unverified
+Black Bow,,Flawless,Cleave,,"50.0%, 40.0%, 240.0%",Commander,L02,Flawless Equipment!Z29,1.0-era reference; Test 5 unverified
+Black Bow,,Flawless,Might of Orcs,,"'+2.0%, +12.0%",Orcs Allied Unit(s),L02,Flawless Equipment!Z30,1.0-era reference; Test 5 unverified
+Black Bow,,Flawless,An Eye for an Eye,,"'+5.0%, +30.0%",Round 7 Onwards | All Allies,L02,Flawless Equipment!Z31,1.0-era reference; Test 5 unverified
+Blazing Tongue,,Flawless,Ignition,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z32,1.0-era reference; Test 5 unverified
+Blazing Tongue,,Flawless,Scorch,,"50.0%, 26.6%, 160.0%",Commander,L02,Flawless Equipment!Z33,1.0-era reference; Test 5 unverified
+Blazing Tongue,,Flawless,Mind Split,,"50.0%, 26.6%, 160.0%",After the Commander Performs a Normal Attack,L02,Flawless Equipment!Z34,1.0-era reference; Test 5 unverified
+Blazing Tongue,,Flawless,Might of Evil Men,,"'+2.0%, +12.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z35,1.0-era reference; Test 5 unverified
+Blazing Tongue,,Flawless,Panic,,"8.3%, 50.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z36,1.0-era reference; Test 5 unverified
+Bone Armour,,Flawless,Resilience of Trolls,,"'+4, +24",Army,L02,Flawless Equipment!Z37,1.0-era reference; Test 5 unverified
+Bone Armour,,Flawless,Mindfulness,,"'+2.0, +12.0",Commander,L02,Flawless Equipment!Z38,1.0-era reference; Test 5 unverified
+Bone Armour,,Flawless,Fortitude of Orcs,,"'-1.5%, -9.0%",Orcs Allied Unit(s),L02,Flawless Equipment!Z39,1.0-era reference; Test 5 unverified
+Bone Armour,,Flawless,Tactical Retreat,,"'-5.0%, -30%",Round 6 Onwards | Allied Units,L02,Flawless Equipment!Z40,1.0-era reference; Test 5 unverified
+Bone Armour,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Equipment!Z41,1.0-era reference; Test 5 unverified
+Bow of the High Elves,,Flawless,Mind Split,,"50.0%, 26.6%, 160.0%",After the Commander Performs a Normal Attack,L02,Flawless Equipment!Z42,1.0-era reference; Test 5 unverified
+Bow of the High Elves,,Flawless,Rend,,"3.0%, 18.0%",Allied Army,L02,Flawless Equipment!Z43,1.0-era reference; Test 5 unverified
+Bow of the High Elves,,Flawless,Might of Cavalry,,"'+2.0%, +12.0%",Allied Mounted Units,L02,Flawless Equipment!Z44,1.0-era reference; Test 5 unverified
+Bow of the High Elves,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z45,1.0-era reference; Test 5 unverified
+Bow of the High Elves,,Flawless,Reckoning,,"100.0%, 600.0%",Every 5 Round(s) | Against Target with the Lowest Defence,L02,Flawless Equipment!Z46,1.0-era reference; Test 5 unverified
+Box of Knowledge,,Flawless,Lore of the Arcane - Warrior,,"10.0%, 60.0%, +1.5%, +9.0%, 5.0%, 30.0%",Warrior | Commander | Each Effect | Each Round,L02,Flawless Equipment!Z47,1.0-era reference; Test 5 unverified
+Box of Knowledge,,Flawless,Lore of the Arcane - Strategist,,"10.0%, 60.0%, +1.5%, 9.0%, 13.3%, 80.0%",Strategist | Commander | Each Effect | Each Round | Against 1 Random Target,L02,Flawless Equipment!Z48,1.0-era reference; Test 5 unverified
+Box of Knowledge,,Flawless,Lore of the Arcane - Leader,,"10.0%, 60.0%, -1.5%, -9.0%",Leader | Commander | Each Effect | Each Round,L02,Flawless Equipment!Z49,1.0-era reference; Test 5 unverified
+Box of Knowledge,,Flawless,Lore of the Arcane - Support,,"10.0%, 60.0%, +1.5%, +9.0%, 4.0%, 24.0%",Support | Commander | Each Effect | Each Round,L02,Flawless Equipment!Z50,1.0-era reference; Test 5 unverified
+Box of Knowledge,,Flawless,Lore of the Arcane - Balance,,"10.0%, 60.0%, +1.5%, +9.0%, 1",Balance | Commander | Each Effect | Each Round,L02,Flawless Equipment!Z51,1.0-era reference; Test 5 unverified
+Casque of Pride,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z52,1.0-era reference; Test 5 unverified
+Casque of Pride,,Flawless,Fortitude of Soldiers,,"'-1.5%, -9.0%",Allied Melee Units,L02,Flawless Equipment!Z53,1.0-era reference; Test 5 unverified
+Casque of Pride,,Flawless,Terror,,"10.0%, 60.0%",First 1 Round(s) | Enemy Commander,L02,Flawless Equipment!Z54,1.0-era reference; Test 5 unverified
+Casque of Pride,,Flawless,War Cry,,"'+3.0%, +18.0%",First 2 Round(s) | All Allies,L02,Flawless Equipment!Z55,1.0-era reference; Test 5 unverified
+Casque of Pride,,Flawless,Melee Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Melee Units,L02,Flawless Equipment!Z56,1.0-era reference; Test 5 unverified
+Casque of Submerged Isle,,Flawless,Determination,,"15.0%, 90.0%",Allied Commander | Each round,L02,Flawless Equipment!Z57,1.0-era reference; Test 5 unverified
+Casque of Submerged Isle,,Flawless,Aegis,,"16.7%, 100.0%",First 1 Round(s) | All Allies,L02,Flawless Equipment!Z58,1.0-era reference; Test 5 unverified
+Casque of Submerged Isle,,Flawless,Intimidation,,"8.3%, 50.0%",First 3 Round(s) | Enemy Commander,L02,Flawless Equipment!Z59,1.0-era reference; Test 5 unverified
+Casque of Submerged Isle,,Flawless,Formation Break,,"'+4.0%, +24.0%",First 4 Round(s) | This Commander,L02,Flawless Equipment!Z60,1.0-era reference; Test 5 unverified
+Casque of Submerged Isle,,Flawless,Last Resort,,"'+5.0%, +30.0%",Round 6 Onwards | Allied Commander,L02,Flawless Equipment!Z61,1.0-era reference; Test 5 unverified
+Caul of the Forest,,Flawless,War Cry,,"'+3.0%, +18.0%",First 2 Round(s) | All Allies,L02,Flawless Equipment!Z62,1.0-era reference; Test 5 unverified
+Caul of the Forest,,Flawless,Beasts' Toughness,,"'-1.5%, -9.0%",Beasts Allied Unit(s),L02,Flawless Equipment!Z63,1.0-era reference; Test 5 unverified
+Caul of the Forest,,Flawless,Woodland Protection,,"50.0%, 100.0%",Preparation 5 | Each Round | Allied Beast,L02,Flawless Equipment!Z64,1.0-era reference; Test 5 unverified
+Caul of the Forest,,Flawless,Defensive Stance,,"'-5.0%, -30.0%, -5.0%, -30.0%",First 4 Round(s) | Allied Beasts Units,L02,Flawless Equipment!Z65,1.0-era reference; Test 5 unverified
+Caul of the Forest,,Flawless,Curse,,"'-6.0%, -36.0%",First 2 Rounds | Against All Enemies,L02,Flawless Equipment!Z66,1.0-era reference; Test 5 unverified
+Chieftain's Gaze,,Flawless,Melee Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Melee Units,L02,Flawless Equipment!Z67,1.0-era reference; Test 5 unverified
+Chieftain's Gaze,,Flawless,Arrow Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Ranged Units,L02,Flawless Equipment!Z68,1.0-era reference; Test 5 unverified
+Chieftain's Gaze,,Flawless,Cavalry Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Mounted Units,L02,Flawless Equipment!Z69,1.0-era reference; Test 5 unverified
+Chieftain's Gaze,,Flawless,Uruk-hai Armour,,"'-20.0, -2.0%, -12.0%",Allied Uruk-hai Unit(s),L02,Flawless Equipment!Z70,1.0-era reference; Test 5 unverified
+Chieftain's Gaze,,Flawless,Uruk-hai's Command,,"'+9.0%, +45.0%, 1",Each 2 Round(s) | 2 Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z71,1.0-era reference; Test 5 unverified
+Cruel Hooks,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z72,1.0-era reference; Test 5 unverified
+Cruel Hooks,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Equipment!Z73,1.0-era reference; Test 5 unverified
+Cruel Hooks,,Flawless,Lethal Weapon,,"25.0%, +10.0%, 60.0%",Allied Commander,L02,Flawless Equipment!Z74,1.0-era reference; Test 5 unverified
+Cruel Hooks,,Flawless,Accelerate,,"15.0%, 90.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z75,1.0-era reference; Test 5 unverified
+Cruel Hooks,,Flawless,Melee Blitz,,"16.7%, 100.0%",First 1 Round(s) | Allied Melee Units,L02,Flawless Equipment!Z76,1.0-era reference; Test 5 unverified
+Dawn,,Flawless,Trauma,,"5.0%, 30.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z77,1.0-era reference; Test 5 unverified
+Dawn,,Flawless,Strip Armour,,"50.0%, -8.3%, -50.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Flawless Equipment!Z78,1.0-era reference; Test 5 unverified
+Dawn,,Flawless,Bane of Soldiers,,"'+3.0%, +18.0%",Against Enemy Melee Units,L02,Flawless Equipment!Z79,1.0-era reference; Test 5 unverified
+Dawn,,Flawless,Lethal Weapon,,"25.0%, +10.0%, 60.0%",Allied Commander,L02,Flawless Equipment!Z80,1.0-era reference; Test 5 unverified
+Dawn,,Flawless,Might of Men,,"'+2.0%, +12.0%",Men Allied Unit(s),L02,Flawless Equipment!Z81,1.0-era reference; Test 5 unverified
+Defender of the Mountain,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z82,1.0-era reference; Test 5 unverified
+Defender of the Mountain,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z83,1.0-era reference; Test 5 unverified
+Defender of the Mountain,,Flawless,Wound Treatment,,"'+2.0%, +12.0%",All Allied Units,L02,Flawless Equipment!Z84,1.0-era reference; Test 5 unverified
+Defender of the Mountain,,Flawless,Alarm,,"10.0%, 60.0%",Each Round | Commander,L02,Flawless Equipment!Z85,1.0-era reference; Test 5 unverified
+Defender of the Mountain,,Flawless,Hold the Line,,"'+3.0%, +15.0%",All Allied Units,L02,Flawless Equipment!Z86,1.0-era reference; Test 5 unverified
+Drums of Barad-dur,,Flawless,Irreparable Injury,,"'-5.0%, -30.0%",Against All Enemies,L02,Flawless Equipment!Z87,1.0-era reference; Test 5 unverified
+Drums of Barad-dur,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z88,1.0-era reference; Test 5 unverified
+Drums of Barad-dur,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z89,1.0-era reference; Test 5 unverified
+Drums of Barad-dur,,Flawless,Grudge of Gundabad,,"'+1, +3, -6, -36",Army,L02,Flawless Equipment!Z90,1.0-era reference; Test 5 unverified
+Drums of Barad-dur,,Flawless,Improved Manoeuver,,"'+3.0%, +18.0%",Army,L02,Flawless Equipment!Z91,1.0-era reference; Test 5 unverified
+Durin's Plate,,Flawless,Resilience of Soldiers,,"'+4, +24",Army,L02,Flawless Equipment!Z92,1.0-era reference; Test 5 unverified
+Durin's Plate,,Flawless,Dominance,,"'+5, +30",Commander,L02,Flawless Equipment!Z93,1.0-era reference; Test 5 unverified
+Durin's Plate,,Flawless,Fortitude of Dwarves,,"'-1.5%, -9.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z94,1.0-era reference; Test 5 unverified
+Durin's Plate,,Flawless,Vulnerability,,"'-5.8%, -35.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Equipment!Z95,1.0-era reference; Test 5 unverified
+Durin's Plate,,Flawless,Tactical Manoeuvers,,"'-3.0%, -18.0%",First 3 Round(s) | Allied Units,L02,Flawless Equipment!Z96,1.0-era reference; Test 5 unverified
+Easterling Helm,,Flawless,War Cry,,"'+3.0%, +18.0%",First 2 Round(s) | All Allies,L02,Flawless Equipment!Z97,1.0-era reference; Test 5 unverified
+Easterling Helm,,Flawless,Courage,,"'+5.0%, +30.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z98,1.0-era reference; Test 5 unverified
+Easterling Helm,,Flawless,Fortitude of Evil Men,,"'-1.5%, -9.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z99,1.0-era reference; Test 5 unverified
+Easterling Helm,,Flawless,Intimidation,,"8.3%, 50.0%",First 3 Round(s) | Enemy Commander,L02,Flawless Equipment!Z100,1.0-era reference; Test 5 unverified
+Easterling Helm,,Flawless,Resolve of Evil Men,,"50.0%, 100.0%",Each Round | Elven Units,L02,Flawless Equipment!Z101,1.0-era reference; Test 5 unverified
+Elven Cloak,,Flawless,Resistance,,"'-5.0%, -30.0%",All Allies,L02,Flawless Equipment!Z102,1.0-era reference; Test 5 unverified
+Elven Cloak,,Flawless,Resilience of Elves,,"'+4, +24",Army,L02,Flawless Equipment!Z103,1.0-era reference; Test 5 unverified
+Elven Cloak,,Flawless,Unity,,"'+5, +30",Commander,L02,Flawless Equipment!Z104,1.0-era reference; Test 5 unverified
+Elven Cloak,,Flawless,Fortitude of Elves,,"'-1.5%, -9.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z105,1.0-era reference; Test 5 unverified
+Elven Cloak,,Flawless,Hazard Training,,"2, -10.0%, -60.0%",Melee Units,L02,Flawless Equipment!Z106,1.0-era reference; Test 5 unverified
+Elven White Knife,,Flawless,Specialist,,"'+2.5%, +15.0%, 2.5%, -15.0%",Commander,L02,Flawless Equipment!Z107,1.0-era reference; Test 5 unverified
+Elven White Knife,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z108,1.0-era reference; Test 5 unverified
+Elven White Knife,,Flawless,Frenzy,,"15.0%, 90.0%, -8.3%, -50.0%",Every Round | Allied Commander,L02,Flawless Equipment!Z109,1.0-era reference; Test 5 unverified
+Elven White Knife,,Flawless,Bane of Giants,,"'+3.0%, +18.0%",Large Units,L02,Flawless Equipment!Z110,1.0-era reference; Test 5 unverified
+Elven White Knife,,Flawless,An Eye for an Eye,,"'+5.0%, +30.0%",Round 7 Onwards | All Allies,L02,Flawless Equipment!Z111,1.0-era reference; Test 5 unverified
+Ent-draught Calabash,,Flawless,Wound Treatment,,"'+2.0%, +12.0%",All Allied Units,L02,Flawless Equipment!Z112,1.0-era reference; Test 5 unverified
+Ent-draught Calabash,,Flawless,Ents' Rage,,"'+8, +48, +150, +900",Army,L02,Flawless Equipment!Z113,1.0-era reference; Test 5 unverified
+Ent-draught Calabash,,Flawless,Hobbits' Health,,"'+3.3%, +20.0%",Allied Hobbits Units,L02,Flawless Equipment!Z114,1.0-era reference; Test 5 unverified
+Ent-draught Calabash,,Flawless,Gift of Nature,,"'+3, +18, +3, +18, +3, +18",Comander | Commander,L02,Flawless Equipment!Z115,1.0-era reference; Test 5 unverified
+Ent-draught Calabash,,Flawless,Bane of Giants,,"'+3.0%, +18.0%",Large Units,L02,Flawless Equipment!Z116,1.0-era reference; Test 5 unverified
+Erebor's Pride,,Flawless,Bane of Evil Men,,"'+3.0%, +18.0%",Against Enemy Evil Men Units,L02,Flawless Equipment!Z117,1.0-era reference; Test 5 unverified
+Erebor's Pride,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z118,1.0-era reference; Test 5 unverified
+Erebor's Pride,,Flawless,Ered Luin Formation,,"'+2.0%, +12.0%",Dwarven units,L02,Flawless Equipment!Z119,1.0-era reference; Test 5 unverified
+Erebor's Pride,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z120,1.0-era reference; Test 5 unverified
+Erebor's Pride,,Flawless,Second Wind,,"11.6%, 70.0%",Round 4 | All Allies,L02,Flawless Equipment!Z121,1.0-era reference; Test 5 unverified
+Estëcára,,Flawless,Strip Armour,,"50.0%, -8.3%, -50.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Flawless Equipment!Z122,1.0-era reference; Test 5 unverified
+Estëcára,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z123,1.0-era reference; Test 5 unverified
+Estëcára,,Flawless,Counterstrike,,"8.3%, 50.0%",First 2 Round(s) | Allied Melee Units,L02,Flawless Equipment!Z124,1.0-era reference; Test 5 unverified
+Estëcára,,Flawless,Frenzy,,"15.0%, 90.0%, -8.3%, -50.0%",Every Round | Allied Commander,L02,Flawless Equipment!Z125,1.0-era reference; Test 5 unverified
+Estëcára,,Flawless,Rend,,"3.0%, 18.0%",Allied Army,L02,Flawless Equipment!Z126,1.0-era reference; Test 5 unverified
+Explorer's Outfit,,Flawless,Mindfulness,,"'+2.0, +12.0",Commander,L02,Flawless Equipment!Z127,1.0-era reference; Test 5 unverified
+Explorer's Outfit,,Flawless,The Pathbreaker,,"'+3.3, +20.0, +3.3, +20.0",Commander,L02,Flawless Equipment!Z128,1.0-era reference; Test 5 unverified
+Explorer's Outfit,,Flawless,Resilience of Men,,"'+4, +24",Army,L02,Flawless Equipment!Z129,1.0-era reference; Test 5 unverified
+Explorer's Outfit,,Flawless,Hobbits' Tenacity,,"'+4, +24",Army,L02,Flawless Equipment!Z130,1.0-era reference; Test 5 unverified
+Explorer's Outfit,,Flawless,Spirit of Adventure,,"'+4.0, +24.0",Allied Unit(s),L02,Flawless Equipment!Z131,1.0-era reference; Test 5 unverified
+Fiddle of the Eldest,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z132,1.0-era reference; Test 5 unverified
+Fiddle of the Eldest,,Flawless,Heroism,,"'+3.0%, 18.0%, -1.0%, -6.0%",Commander | Allied Units,L02,Flawless Equipment!Z133,1.0-era reference; Test 5 unverified
+Fiddle of the Eldest,,Flawless,Blitz,,"16.7%, 100.0%",First 4 Round(s) | Commander and Army,L02,Flawless Equipment!Z134,1.0-era reference; Test 5 unverified
+Fiddle of the Eldest,,Flawless,Second Wind,,"11.6%, 70.0%",Round 4 | All Allies,L02,Flawless Equipment!Z135,1.0-era reference; Test 5 unverified
+Fiddle of the Eldest,,Flawless,Improved Husbandry,,"'+3.0%, +18.0%",,L02,Flawless Equipment!Z136,1.0-era reference; Test 5 unverified
+Fine Smoking Pipe,,Flawless,Critical Care,,"10.0%, 60.0%, 4",All Allied Units,L02,Flawless Equipment!Z137,1.0-era reference; Test 5 unverified
+Fine Smoking Pipe,,Flawless,Heroism,,"'+3.0%, 18.0%, -1.0%, -6.0%",Commander | Allied Units,L02,Flawless Equipment!Z138,1.0-era reference; Test 5 unverified
+Fine Smoking Pipe,,Flawless,Defensive Tactics,,"'-2.0%, -12.0%, –2.0%, -12.0%",Melee Units,L02,Flawless Equipment!Z139,1.0-era reference; Test 5 unverified
+Fine Smoking Pipe,,Flawless,Second Wind,,"11.6%, 70.0%",Round 4 | All Allies,L02,Flawless Equipment!Z140,1.0-era reference; Test 5 unverified
+Fine Smoking Pipe,,Flawless,Improved Husbandry,,"'+3.0%, +18.0%",,L02,Flawless Equipment!Z141,1.0-era reference; Test 5 unverified
+Gigantic Hammer,,Flawless,Giant Power,,"'+4.0%, +24.0%",First 4 Round(s) | Allied Commander,L02,Flawless Equipment!Z142,1.0-era reference; Test 5 unverified
+Gigantic Hammer,,Flawless,Rend,,"3.0%, 18.0%",Allied Army,L02,Flawless Equipment!Z143,1.0-era reference; Test 5 unverified
+Gigantic Hammer,,Flawless,Frenzy,,"15.0%, 90.0%, -8.3%, -50.0%",Every Round | Allied Commander,L02,Flawless Equipment!Z144,1.0-era reference; Test 5 unverified
+Gigantic Hammer,,Flawless,Trolls' Command,,"'+7.5%, +45.0%, 1",Each 2 Round(s) | 1 Troll(s),L02,Flawless Equipment!Z145,1.0-era reference; Test 5 unverified
+Gigantic Hammer,,Flawless,Break Defences,,"'-1.0, -6.0, 10",After the Commander Attacks | Against Target,L02,Flawless Equipment!Z146,1.0-era reference; Test 5 unverified
+Golden Skin,,Flawless,Fortitude of Cavalry,,"'-1.5%, -9.0%",Allied Mounted Units,L02,Flawless Equipment!Z147,1.0-era reference; Test 5 unverified
+Golden Skin,,Flawless,Dominance,,"'+5, +30",Commander,L02,Flawless Equipment!Z148,1.0-era reference; Test 5 unverified
+Golden Skin,,Flawless,Contemplate,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Equipment!Z149,1.0-era reference; Test 5 unverified
+Golden Skin,,Flawless,Concentration,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Equipment!Z150,1.0-era reference; Test 5 unverified
+Golden Skin,,Flawless,Improved Shroud,,"5.0%, 30.0%",First 1 Round(s) | 3 Allied Unit(s),L02,Flawless Equipment!Z151,1.0-era reference; Test 5 unverified
+Greatplate of the East,,Flawless,Fortitude of Cavalry,,"'-1.5%, -9.0%",Allied Mounted Units,L02,Flawless Equipment!Z152,1.0-era reference; Test 5 unverified
+Greatplate of the East,,Flawless,Resilience of Evil Men,,"'+4, +24",Army,L02,Flawless Equipment!Z153,1.0-era reference; Test 5 unverified
+Greatplate of the East,,Flawless,Fortitude of Evil Men,,"'-1.5%, -9.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z154,1.0-era reference; Test 5 unverified
+Greatplate of the East,,Flawless,Hazard Training,,"2, -10.0%, -60.0%",Melee Units,L02,Flawless Equipment!Z155,1.0-era reference; Test 5 unverified
+Greatplate of the East,,Flawless,Forestall,,"'-1.5%, -9.0%",While attacking | Allied Army,L02,Flawless Equipment!Z156,1.0-era reference; Test 5 unverified
+Grey Wizard Hat,,Flawless,Fortitude of Cavalry,,"'-1.5%, -9.0%",Allied Mounted Units,L02,Flawless Equipment!Z157,1.0-era reference; Test 5 unverified
+Grey Wizard Hat,,Flawless,Dominion,,"'-6.0%, -36.0%",First 2 Round(s) | Enemy Commander,L02,Flawless Equipment!Z158,1.0-era reference; Test 5 unverified
+Grey Wizard Hat,,Flawless,Arrow Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Ranged Units,L02,Flawless Equipment!Z159,1.0-era reference; Test 5 unverified
+Grey Wizard Hat,,Flawless,Courage,,"'+5.0%, +30.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z160,1.0-era reference; Test 5 unverified
+Grey Wizard Hat,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Equipment!Z161,1.0-era reference; Test 5 unverified
+Hammer of Moria,,Flawless,Dominate,,"50.0%, 10.0%, 60.0%",After Commander Attacks | Against Enemy Commander,L02,Flawless Equipment!Z162,1.0-era reference; Test 5 unverified
+Hammer of Moria,,Flawless,Trauma,,"5.0%, 30.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z163,1.0-era reference; Test 5 unverified
+Hammer of Moria,,Flawless,Panic,,"8.3%, 50.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z164,1.0-era reference; Test 5 unverified
+Hammer of Moria,,Flawless,Lethal Weapon,,"25.0%, +10.0%, 60.0%",Allied Commander,L02,Flawless Equipment!Z165,1.0-era reference; Test 5 unverified
+Hammer of Moria,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z166,1.0-era reference; Test 5 unverified
+Harad Casque,,Flawless,Fortitude of Evil Men,,"'-1.5%, -9.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z167,1.0-era reference; Test 5 unverified
+Harad Casque,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z168,1.0-era reference; Test 5 unverified
+Harad Casque,,Flawless,Resolve of Evil Men,,"50.0%, 100.0%",Each Round | Elven Units,L02,Flawless Equipment!Z169,1.0-era reference; Test 5 unverified
+Harad Casque,,Flawless,Evil Man Overlord,,"'-8.3%, -50.0%",Allied Evil Men Unit(s),L02,Flawless Equipment!Z170,1.0-era reference; Test 5 unverified
+Harad Casque,,Flawless,Southern Leader,,"'+1.0%, +6.0%",Commaner,L02,Flawless Equipment!Z171,1.0-era reference; Test 5 unverified
+High Elf Hauberk,,Flawless,Resistance,,"'-5.0%, -30.0%",All Allies,L02,Flawless Equipment!Z172,1.0-era reference; Test 5 unverified
+High Elf Hauberk,,Flawless,Resilience of Elves,,"'+4, +24",Army,L02,Flawless Equipment!Z173,1.0-era reference; Test 5 unverified
+High Elf Hauberk,,Flawless,Mindfulness,,"'+2.0, +12.0",Commander,L02,Flawless Equipment!Z174,1.0-era reference; Test 5 unverified
+High Elf Hauberk,,Flawless,Unity,,"'+5, +30",Commander,L02,Flawless Equipment!Z175,1.0-era reference; Test 5 unverified
+High Elf Hauberk,,Flawless,Fortitude of Elves,,"'-1.5%, -9.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z176,1.0-era reference; Test 5 unverified
+High Elf's Helmet,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z177,1.0-era reference; Test 5 unverified
+High Elf's Helmet,,Flawless,Fortitude of Archers,,"'-1.5%, -9.0%",Allied Ranged Units,L02,Flawless Equipment!Z178,1.0-era reference; Test 5 unverified
+High Elf's Helmet,,Flawless,Resolve of Elves,,"50.0%, 100.0%",Each Round | Elven Units,L02,Flawless Equipment!Z179,1.0-era reference; Test 5 unverified
+High Elf's Helmet,,Flawless,Fortitude of Elves,,"'-1.5%, -9.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z180,1.0-era reference; Test 5 unverified
+High Elf's Helmet,,Flawless,Cavalry Supression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Mounted Units,L02,Flawless Equipment!Z181,1.0-era reference; Test 5 unverified
+Hunter's Guide,,Flawless,Fortitude of Archers,,"'-1.5%, -9.0%",Allied Ranged Units,L02,Flawless Equipment!Z182,1.0-era reference; Test 5 unverified
+Hunter's Guide,,Flawless,Aegis,,"16.7%, 100.0%",First 1 Round(s) | All Allies,L02,Flawless Equipment!Z183,1.0-era reference; Test 5 unverified
+Hunter's Guide,,Flawless,Discord,,"16.7%, 100.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Equipment!Z184,1.0-era reference; Test 5 unverified
+Hunter's Guide,,Flawless,Melee Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Melee Units,L02,Flawless Equipment!Z185,1.0-era reference; Test 5 unverified
+Hunter's Guide,,Flawless,Last Resort,,"'+5.0%, +30.0%",Round 6 Onwards | Allied Commander,L02,Flawless Equipment!Z186,1.0-era reference; Test 5 unverified
+Iron Basinet,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z187,1.0-era reference; Test 5 unverified
+Iron Basinet,,Flawless,Fortitude of Soldiers,,"'-1.5%, -9.0%",Allied Melee Units,L02,Flawless Equipment!Z188,1.0-era reference; Test 5 unverified
+Iron Basinet,,Flawless,Fortitude of Dwarves,,"'-1.5%, -9.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z189,1.0-era reference; Test 5 unverified
+Iron Basinet,,Flawless,Resolve of Dwarves,,"50.0%, 100.0%",Each Round | Dwarven Units,L02,Flawless Equipment!Z190,1.0-era reference; Test 5 unverified
+Iron Basinet,,Flawless,Arrow Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Ranged Units,L02,Flawless Equipment!Z191,1.0-era reference; Test 5 unverified
+Lhang,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Equipment!Z192,1.0-era reference; Test 5 unverified
+Lhang,,Flawless,Cleave,,"50.0%, 40.0%, 240.0%",Commander,L02,Flawless Equipment!Z193,1.0-era reference; Test 5 unverified
+Lhang,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z194,1.0-era reference; Test 5 unverified
+Lhang,,Flawless,Reckoning,,"100.0%, 600.0%",Every 5 Round(s) | Against Target with the Lowest Defence,L02,Flawless Equipment!Z195,1.0-era reference; Test 5 unverified
+Lhang,,Flawless,Counterstrike,,"8.3%, 50.0%",First 2 Round(s) | Allied Melee Units,L02,Flawless Equipment!Z196,1.0-era reference; Test 5 unverified
+Lothlórien Belt,,Flawless,Wound Treatment,,"'+2.0%, +12.0%",All Allied Units,L02,Flawless Equipment!Z197,1.0-era reference; Test 5 unverified
+Lothlórien Belt,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z198,1.0-era reference; Test 5 unverified
+Lothlórien Belt,,Flawless,Rear Reinforcement,,"6.0%, 36.0%",Allied Ranged Units,L02,Flawless Equipment!Z199,1.0-era reference; Test 5 unverified
+Lothlórien Belt,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z200,1.0-era reference; Test 5 unverified
+Lothlórien Belt,,Flawless,Lindon's Inheritance,,"25.0%, -5.0%, -30.0%",Elves,L02,Flawless Equipment!Z201,1.0-era reference; Test 5 unverified
+Massive Breastplate,,Flawless,Resilience of Giants,,"'+4, +24",Army,L02,Flawless Equipment!Z202,1.0-era reference; Test 5 unverified
+Massive Breastplate,,Flawless,Might Extraction,,"'-3.0, -18.0, +3.0, +18.0",First 4 Round(s) | Against Enemy Commander | Allied Commander,L02,Flawless Equipment!Z203,1.0-era reference; Test 5 unverified
+Massive Breastplate,,Flawless,Concentration,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Equipment!Z204,1.0-era reference; Test 5 unverified
+Massive Breastplate,,Flawless,Significant Protection,,"'+5.0, +30.0",Allied Units(s) with the Lowest Defense,L02,Flawless Equipment!Z205,1.0-era reference; Test 5 unverified
+Massive Breastplate,,Flawless,Plated Armour,,"'+8.0, +48.0, 1, 8",Allied Unit with Highest Defense,L02,Flawless Equipment!Z206,1.0-era reference; Test 5 unverified
+Mattock of the Iron Hills,,Flawless,Dominate,,"50.0%, 10.0%, 60.0%",After Commander Attacks | Against Enemy Commander,L02,Flawless Equipment!Z207,1.0-era reference; Test 5 unverified
+Mattock of the Iron Hills,,Flawless,Motivate,,"'+2.0%, +12.0%, 1",After the Commander Attacks | 1 Allied Unit(s),L02,Flawless Equipment!Z208,1.0-era reference; Test 5 unverified
+Mattock of the Iron Hills,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Equipment!Z209,1.0-era reference; Test 5 unverified
+Mattock of the Iron Hills,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Equipment!Z210,1.0-era reference; Test 5 unverified
+Mattock of the Iron Hills,,Flawless,Fury,,"'+4.0%, +24.0%",First 4 Round(s) | Allied Commander,L02,Flawless Equipment!Z211,1.0-era reference; Test 5 unverified
+Mearas' Reins,,Flawless,Might of Cavalry,,"'+2.0%, +12.0%",Allied Mounted Units,L02,Flawless Equipment!Z212,1.0-era reference; Test 5 unverified
+Mearas' Reins,,Flawless,Riders' Rush,,"'+3, +18",Army,L02,Flawless Equipment!Z213,1.0-era reference; Test 5 unverified
+Mearas' Reins,,Flawless,Mounted Unit Supply,,"6.0%, 36.0%",Allied Mounted Units | Each Round,L02,Flawless Equipment!Z214,1.0-era reference; Test 5 unverified
+Mearas' Reins,,Flawless,Fine Horse,,"'+3.0%, +18.0%",Allied Mounted Units,L02,Flawless Equipment!Z215,1.0-era reference; Test 5 unverified
+Mearas' Reins,,Flawless,Fearless Cavalry,,"16.7%, 100.0%, 16.7%, 100.0%",First 3 Round(s) | Allied Mounted Units | Each Round,L02,Flawless Equipment!Z216,1.0-era reference; Test 5 unverified
+Mirkwood's Thorns,,Flawless,Beasts' Power,,"'+2.0%, +12.0%",Beasts Allied Unit(s),L02,Flawless Equipment!Z217,1.0-era reference; Test 5 unverified
+Mirkwood's Thorns,,Flawless,Animal Husbandry,,"'+7.5%, +45.0%, 1",Each 2 Round(s) | 1 Beasts Allied Unit(s),L02,Flawless Equipment!Z218,1.0-era reference; Test 5 unverified
+Mirkwood's Thorns,,Flawless,Poison Coating,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z219,1.0-era reference; Test 5 unverified
+Mirkwood's Thorns,,Flawless,Blight,,"50.0%, 26.6%, 160.0%",After the Commander Performing a Normal Attack,L02,Flawless Equipment!Z220,1.0-era reference; Test 5 unverified
+Mirkwood's Thorns,,Flawless,Toxin,,"80.0%, 480%",Each 5 Round(s) | Against Target with the Highest Defense,L02,Flawless Equipment!Z221,1.0-era reference; Test 5 unverified
+Mithril Coat,,Flawless,Tactial Manoeuvers,,"50.0%, -8.3%, -50.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Flawless Equipment!Z222,1.0-era reference; Test 5 unverified
+Mithril Coat,,Flawless,Resilience of Dwarves,,"'+4, +24",Army,L02,Flawless Equipment!Z223,1.0-era reference; Test 5 unverified
+Mithril Coat,,Flawless,Mindfulness,,"'+2.0, +12.0",Commander,L02,Flawless Equipment!Z224,1.0-era reference; Test 5 unverified
+Mithril Coat,,Flawless,Improved Shroud,,"5.0%, 30.0%",First 1 Round(s) | 3 Allied Unit(s),L02,Flawless Equipment!Z225,1.0-era reference; Test 5 unverified
+Mithril Coat,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Equipment!Z226,1.0-era reference; Test 5 unverified
+Morgul Blade,,Flawless,Blight,,"50.0%, 26.6%, 160.0%",After the Commander Performing a Normal Attack,L02,Flawless Equipment!Z227,1.0-era reference; Test 5 unverified
+Morgul Blade,,Flawless,Specialist,,"'+2.5%, +15.0%, 2.5%, -15.0%",Commander,L02,Flawless Equipment!Z228,1.0-era reference; Test 5 unverified
+Morgul Blade,,Flawless,Frenzy,,"15.0%, 90.0%, -8.3%, -50.0%",Every Round | Allied Commander,L02,Flawless Equipment!Z229,1.0-era reference; Test 5 unverified
+Morgul Blade,,Flawless,Poison Coating,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z230,1.0-era reference; Test 5 unverified
+Morgul Blade,,Flawless,Might of Uruk-hai,,"'+2.0%, +12.0%",Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z231,1.0-era reference; Test 5 unverified
+Night Star,,Flawless,Bane of Uruk-hai,,"'+3.0%, +18.0%",Against Enemy Uruk-hai Units,L02,Flawless Equipment!Z232,1.0-era reference; Test 5 unverified
+Night Star,,Flawless,Might of Archers,,"'+2.0%, +12.0%",Allied Ranged Units,L02,Flawless Equipment!Z233,1.0-era reference; Test 5 unverified
+Night Star,,Flawless,Rear Reinforcement,,"6.0%, 36.0%",Allied Ranged Units,L02,Flawless Equipment!Z234,1.0-era reference; Test 5 unverified
+Night Star,,Flawless,Opportune Strike,,"16.7%, 100.0%",Each Round | Allied Units,L02,Flawless Equipment!Z235,1.0-era reference; Test 5 unverified
+Night Star,,Flawless,Tactical Mark,,"5.0%, 30.0%",First 3 Round(s) | All Allies,L02,Flawless Equipment!Z236,1.0-era reference; Test 5 unverified
+Nightfall,,Flawless,Battered,,"50.0%, -10.0%, -60.0%",After Commander Attacks | Against Target,L02,Flawless Equipment!Z237,1.0-era reference; Test 5 unverified
+Nightfall,,Flawless,Venom,,"35.0%, 17.3%, 104.0%",After the Commander Performs a Normal Attack,L02,Flawless Equipment!Z238,1.0-era reference; Test 5 unverified
+Nightfall,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Equipment!Z239,1.0-era reference; Test 5 unverified
+Nightfall,,Flawless,An Eye for an Eye,,"'+5.0%, +30.0%",Round 7 Onwards | All Allies,L02,Flawless Equipment!Z240,1.0-era reference; Test 5 unverified
+Nightfall,,Flawless,Might of Uruk-hai,,"'+2.0%, +12.0%",Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z241,1.0-era reference; Test 5 unverified
+Ñoldor Sword,,Flawless,Battered,,"50.0%, -10.0%, -60.0%",After Commander Attacks | Against Target,L02,Flawless Equipment!Z242,1.0-era reference; Test 5 unverified
+Ñoldor Sword,,Flawless,Mind Split,,"50.0%, 26.6%, 160.0%",After the Commander Performs a Normal Attack,L02,Flawless Equipment!Z243,1.0-era reference; Test 5 unverified
+Ñoldor Sword,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z244,1.0-era reference; Test 5 unverified
+Ñoldor Sword,,Flawless,Accelerate,,"15.0%, 90.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z245,1.0-era reference; Test 5 unverified
+Ñoldor Sword,,Flawless,Amplification,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z246,1.0-era reference; Test 5 unverified
+Obsidian Dagger,,Flawless,Amplification,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z247,1.0-era reference; Test 5 unverified
+Obsidian Dagger,,Flawless,Power of Immortality,,"'+2.0%, +12.0%",Undead Allied Unit(s),L02,Flawless Equipment!Z248,1.0-era reference; Test 5 unverified
+Obsidian Dagger,,Flawless,Sharp Point,,"5.0%, 30.0%",Allied Commander,L02,Flawless Equipment!Z249,1.0-era reference; Test 5 unverified
+Obsidian Dagger,,Flawless,Evil's Threat,,"'+2.0%, +12.0%","Commanders | Against Men, Elves and Dwarves",L02,Flawless Equipment!Z250,1.0-era reference; Test 5 unverified
+Obsidian Dagger,,Flawless,Resurrection,,"10.0%, 60.0%",1 Allied Target | Each Round,L02,Flawless Equipment!Z251,1.0-era reference; Test 5 unverified
+Orcish Great Helm,,Flawless,Determination,,"15.0%, 90.0%",Allied Commander | Each round,L02,Flawless Equipment!Z252,1.0-era reference; Test 5 unverified
+Orcish Great Helm,,Flawless,Fortitude of Soldiers,,"'-1.5%, -9.0%",Allied Melee Units,L02,Flawless Equipment!Z253,1.0-era reference; Test 5 unverified
+Orcish Great Helm,,Flawless,Orcish Armour,,"'-3, -20, -2.0%, -12.0%",Allied Orcs Unit(s),L02,Flawless Equipment!Z254,1.0-era reference; Test 5 unverified
+Orcish Great Helm,,Flawless,Orcish Overlord,,"'-8.3%, -50.0%",Allied Orcs Unit(s),L02,Flawless Equipment!Z255,1.0-era reference; Test 5 unverified
+Orcish Great Helm,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z256,1.0-era reference; Test 5 unverified
+Orthanc's Devilry,,Flawless,Bane of Men,,"'+3.0%, +18.0%",Against Enemy Men Units,L02,Flawless Equipment!Z257,1.0-era reference; Test 5 unverified
+Orthanc's Devilry,,Flawless,Opportune Strike,,"16.7%, 100.0%",Each Round | Allied Units,L02,Flawless Equipment!Z258,1.0-era reference; Test 5 unverified
+Orthanc's Devilry,,Flawless,Isen Elixir,,"5.0%, 30.0%",Each Round | Uruk-hai,L02,Flawless Equipment!Z259,1.0-era reference; Test 5 unverified
+Orthanc's Devilry,,Flawless,Tactical Mark,,"5.0%, 30.0%",First 3 Round(s) | All Allies,L02,Flawless Equipment!Z260,1.0-era reference; Test 5 unverified
+Orthanc's Devilry,,Flawless,Might of Uruk-hai,,"'+2.0%, +12.0%",Uruk-hai Allied Unit(s),L02,Flawless Equipment!Z261,1.0-era reference; Test 5 unverified
+Palantir of Orthanc,,Flawless,Irreparable Injury,,"'-5.0%, -30.0%",Against All Enemies,L02,Flawless Equipment!Z262,1.0-era reference; Test 5 unverified
+Palantir of Orthanc,,Flawless,Bane of Elves,,"'+3.0%, +18.0%",Against Enemy Elves Units,L02,Flawless Equipment!Z263,1.0-era reference; Test 5 unverified
+Palantir of Orthanc,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z264,1.0-era reference; Test 5 unverified
+Palantir of Orthanc,,Flawless,Isen Elixir,,"5.0%, 30.0%",Each Round | Uruk-hai,L02,Flawless Equipment!Z265,1.0-era reference; Test 5 unverified
+Palantir of Orthanc,,Flawless,Tactical Mark,,"5.0%, 30.0%",First 3 Round(s) | All Allies,L02,Flawless Equipment!Z266,1.0-era reference; Test 5 unverified
+Plate of Citadel,,Flawless,Barrier,,"'+5.0%, 30.0%",First 2 Round(s) | All Allies,L02,Flawless Equipment!Z267,1.0-era reference; Test 5 unverified
+Plate of Citadel,,Flawless,Resilience of Men,,"'+4, +24",Army,L02,Flawless Equipment!Z268,1.0-era reference; Test 5 unverified
+Plate of Citadel,,Flawless,Fortitude of Men,,"'-1.5%, -9.0%",Men Allied Unit(s),L02,Flawless Equipment!Z269,1.0-era reference; Test 5 unverified
+Plate of Citadel,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Equipment!Z270,1.0-era reference; Test 5 unverified
+Plate of Citadel,,Flawless,Tactical Retreat,,"'-5.0%, -30%",Round 6 Onwards | Allied Units,L02,Flawless Equipment!Z271,1.0-era reference; Test 5 unverified
+Protection of Númenor,,Flawless,Resilience of Evil Men,,"'+4, +24",Army,L02,Flawless Equipment!Z272,1.0-era reference; Test 5 unverified
+Protection of Númenor,,Flawless,Undying Toughness,,"'-1.5%, -9.0%",Undead Allied Unit(s),L02,Flawless Equipment!Z273,1.0-era reference; Test 5 unverified
+Protection of Númenor,,Flawless,Eastern Resolve,,"'-10.0%, -60.0%",First 5 Round(s) | Allied Evil Men Units,L02,Flawless Equipment!Z274,1.0-era reference; Test 5 unverified
+Protection of Númenor,,Flawless,Spirits Awaken,,"'-8.3%, -50.0%, +8.3%, +50.0%",Allied Undead Units,L02,Flawless Equipment!Z275,1.0-era reference; Test 5 unverified
+Protection of Númenor,,Flawless,Resilience of Giants,,"'+4, +24",Army,L02,Flawless Equipment!Z276,1.0-era reference; Test 5 unverified
+Ranger's Shroud,,Flawless,Resistance,,"'-5.0%, -30.0%",All Allies,L02,Flawless Equipment!Z277,1.0-era reference; Test 5 unverified
+Ranger's Shroud,,Flawless,Resilience of Archers,,"'+4, +24",Army,L02,Flawless Equipment!Z278,1.0-era reference; Test 5 unverified
+Ranger's Shroud,,Flawless,Strength from Dexterity,,"'+2.0, 12.0",Commander,L02,Flawless Equipment!Z279,1.0-era reference; Test 5 unverified
+Ranger's Shroud,,Flawless,Contemplate,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Equipment!Z280,1.0-era reference; Test 5 unverified
+Ranger's Shroud,,Flawless,Improved Shroud,,"5.0%, 30.0%",First 1 Round(s) | 3 Allied Unit(s),L02,Flawless Equipment!Z281,1.0-era reference; Test 5 unverified
+Reach of the Riddermark,,Flawless,Battered,,"50.0%, -10.0%, -60.0%",After Commander Attacks | Against Target,L02,Flawless Equipment!Z282,1.0-era reference; Test 5 unverified
+Reach of the Riddermark,,Flawless,Sharp Point,,"5.0%, 30.0%",Allied Commander,L02,Flawless Equipment!Z283,1.0-era reference; Test 5 unverified
+Reach of the Riddermark,,Flawless,Might of Cavalry,,"'+2.0%, +12.0%",Allied Mounted Units,L02,Flawless Equipment!Z284,1.0-era reference; Test 5 unverified
+Reach of the Riddermark,,Flawless,Cleave,,"50.0%, 40.0%, 240.0%",Commander,L02,Flawless Equipment!Z285,1.0-era reference; Test 5 unverified
+Reach of the Riddermark,,Flawless,Accelerate,,"15.0%, 90.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z286,1.0-era reference; Test 5 unverified
+Reckoning,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Equipment!Z287,1.0-era reference; Test 5 unverified
+Reckoning,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Equipment!Z288,1.0-era reference; Test 5 unverified
+Reckoning,,Flawless,Reckoning,,"100.0%, 600.0%",Every 5 Round(s) | Against Target with the Lowest Defence,L02,Flawless Equipment!Z289,1.0-era reference; Test 5 unverified
+Reckoning,,Flawless,Accelerate,,"15.0%, 90.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z290,1.0-era reference; Test 5 unverified
+Reckoning,,Flawless,Fury,,"'+4.0%, +24.0%",First 4 Round(s) | Allied Commander,L02,Flawless Equipment!Z291,1.0-era reference; Test 5 unverified
+Sand Claw,,Flawless,Blight,,"50.0%, 26.6%, 160.0%",After the Commander Performing a Normal Attack,L02,Flawless Equipment!Z292,1.0-era reference; Test 5 unverified
+Sand Claw,,Flawless,Rend,,"3.0%, 18.0%",Allied Army,L02,Flawless Equipment!Z293,1.0-era reference; Test 5 unverified
+Sand Claw,,Flawless,Specialist,,"'+2.5%, +15.0%, 2.5%, -15.0%",Commander,L02,Flawless Equipment!Z294,1.0-era reference; Test 5 unverified
+Sand Claw,,Flawless,Might of Evil Men,,"'+2.0%, +12.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z295,1.0-era reference; Test 5 unverified
+Sand Claw,,Flawless,Poison Coating,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Equipment!Z296,1.0-era reference; Test 5 unverified
+Signet of the Barrows,,Flawless,Bane of Dwarves,,"'+3.0%, +18.0%",Against Enemy Dwarves Units,L02,Flawless Equipment!Z297,1.0-era reference; Test 5 unverified
+Signet of the Barrows,,Flawless,Critical Care,,"10.0%, 60.0%, 4",All Allied Units,L02,Flawless Equipment!Z298,1.0-era reference; Test 5 unverified
+Signet of the Barrows,,Flawless,Might of Evil Men,,"'+2.0%, +12.0%",Evil Men Allied Unit(s),L02,Flawless Equipment!Z299,1.0-era reference; Test 5 unverified
+Signet of the Barrows,,Flawless,Winderland Threats,,"'+4.0%, +24.0%",Evil Men,L02,Flawless Equipment!Z300,1.0-era reference; Test 5 unverified
+Signet of the Barrows,,Flawless,Blitz,,"16.7%, 100.0%",First 4 Round(s) | Commander and Army,L02,Flawless Equipment!Z301,1.0-era reference; Test 5 unverified
+Silver Harp of Rivendell,,Flawless,Bane of Orcs,,"'+3.0%, +18.0%",Against Enemy Orcs Units,L02,Flawless Equipment!Z302,1.0-era reference; Test 5 unverified
+Silver Harp of Rivendell,,Flawless,Wound Treatment,,"'+2.0%, +12.0%",All Allied Units,L02,Flawless Equipment!Z303,1.0-era reference; Test 5 unverified
+Silver Harp of Rivendell,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Equipment!Z304,1.0-era reference; Test 5 unverified
+Silver Harp of Rivendell,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Equipment!Z305,1.0-era reference; Test 5 unverified
+Silver Harp of Rivendell,,Flawless,Lindon's Inheritance,,"25.0%, -5.0%, -30.0%",Elves,L02,Flawless Equipment!Z306,1.0-era reference; Test 5 unverified
+Spear of Udun,,Flawless,Trauma,,"5.0%, 30.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z307,1.0-era reference; Test 5 unverified
+Spear of Udun,,Flawless,Blight,,"50.0%, 26.6%, 160.0%",After the Commander Performing a Normal Attack,L02,Flawless Equipment!Z308,1.0-era reference; Test 5 unverified
+Spear of Udun,,Flawless,Sharp Point,,"5.0%, 30.0%",Allied Commander,L02,Flawless Equipment!Z309,1.0-era reference; Test 5 unverified
+Spear of Udun,,Flawless,Might of Cavalry,,"'+2.0%, +12.0%",Allied Mounted Units,L02,Flawless Equipment!Z310,1.0-era reference; Test 5 unverified
+Spear of Udun,,Flawless,Might of Orcs,,"'+2.0%, +12.0%",Orcs Allied Unit(s),L02,Flawless Equipment!Z311,1.0-era reference; Test 5 unverified
+Star of Elendil,,Flawless,Bane of Evil Men,,"'+3.0%, +18.0%",Against Enemy Evil Men Units,L02,Flawless Equipment!Z312,1.0-era reference; Test 5 unverified
+Star of Elendil,,Flawless,Might of Men,,"'+2.0%, +12.0%",Men Allied Unit(s),L02,Flawless Equipment!Z313,1.0-era reference; Test 5 unverified
+Star of Elendil,,Flawless,Defensive Tactics,,"'-2.0%, -12.0%, –2.0%, -12.0%",Melee Units,L02,Flawless Equipment!Z314,1.0-era reference; Test 5 unverified
+Star of Elendil,,Flawless,Second Wind,,"11.6%, 70.0%",Round 4 | All Allies,L02,Flawless Equipment!Z315,1.0-era reference; Test 5 unverified
+Star of Elendil,,Flawless,Heroism,,"'+3.0%, 18.0%, -1.0%, -6.0%",Commander | Allied Units,L02,Flawless Equipment!Z316,1.0-era reference; Test 5 unverified
+Swan Helm,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Equipment!Z317,1.0-era reference; Test 5 unverified
+Swan Helm,,Flawless,Resolve of Men,,"50.0%, 100.0%",Each Round | Men Units,L02,Flawless Equipment!Z318,1.0-era reference; Test 5 unverified
+Swan Helm,,Flawless,Arrow Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Ranged Units,L02,Flawless Equipment!Z319,1.0-era reference; Test 5 unverified
+Swan Helm,,Flawless,Courage,,"'+5.0%, +30.0%",First 3 Round(s) | Allied Commander,L02,Flawless Equipment!Z320,1.0-era reference; Test 5 unverified
+Swan Helm,,Flawless,Fortitude of Men,,"'-1.5%, -9.0%",Men Allied Unit(s),L02,Flawless Equipment!Z321,1.0-era reference; Test 5 unverified
+The Black Mace,,Flawless,Dominate,,"50.0%, 10.0%, 60.0%",After Commander Attacks | Against Enemy Commander,L02,Flawless Equipment!Z322,1.0-era reference; Test 5 unverified
+The Black Mace,,Flawless,Panic,,"8.3%, 50.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Equipment!Z323,1.0-era reference; Test 5 unverified
+The Black Mace,,Flawless,Lethal Weapon,,"25.0%, +10.0%, 60.0%",Allied Commander,L02,Flawless Equipment!Z324,1.0-era reference; Test 5 unverified
+The Black Mace,,Flawless,Might of Orcs,,"'+2.0%, +12.0%",Orcs Allied Unit(s),L02,Flawless Equipment!Z325,1.0-era reference; Test 5 unverified
+The Black Mace,,Flawless,An Eye for an Eye,,"'+5.0%, +30.0%",Round 7 Onwards | All Allies,L02,Flawless Equipment!Z326,1.0-era reference; Test 5 unverified
+Tracker Plate,,Flawless,Riders' Rush,,"'+3, +18",Army,L02,Flawless Equipment!Z327,1.0-era reference; Test 5 unverified
+Tracker Plate,,Flawless,Manoeuver,,"'+5, +30",Commander,L02,Flawless Equipment!Z328,1.0-era reference; Test 5 unverified
+Tracker Plate,,Flawless,Strength from Dexterity,,"'+2.0, 12.0",Commander,L02,Flawless Equipment!Z329,1.0-era reference; Test 5 unverified
+Tracker Plate,,Flawless,Resilience of Orcs,,"'+4, +24",Army,L02,Flawless Equipment!Z330,1.0-era reference; Test 5 unverified
+Tracker Plate,,Flawless,Hunter's Strike,,"5.0%, 30.0%",First 2 Round(s) | Allied Mounted Units,L02,Flawless Equipment!Z331,1.0-era reference; Test 5 unverified
+War Helm,,Flawless,Discord,,"16.7%, 100.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Equipment!Z332,1.0-era reference; Test 5 unverified
+War Helm,,Flawless,Terror,,"10.0%, 60.0%",First 1 Round(s) | Enemy Commander,L02,Flawless Equipment!Z333,1.0-era reference; Test 5 unverified
+War Helm,,Flawless,Fortitude of Orcs,,"'-1.5%, -9.0%",Orcs Allied Unit(s),L02,Flawless Equipment!Z334,1.0-era reference; Test 5 unverified
+War Helm,,Flawless,War Cry,,"'+3.0%, +18.0%",First 2 Round(s) | All Allies,L02,Flawless Equipment!Z335,1.0-era reference; Test 5 unverified
+War Helm,,Flawless,Resolve of Orcs,,"50.0%, 100.0%",Each Round | Men Units,L02,Flawless Equipment!Z336,1.0-era reference; Test 5 unverified
+Carved Dragon Tooth,,Flawless,Bane of Soldiers,,"'+3.0%, +18.0%",Against Enemy Melee Units,L02,Flawless Equipment!Z337,1.0-era reference; Test 5 unverified
+Carved Dragon Tooth,,Flawless,Dragon Energy,,"'+3.0%, +18.0%",Against Enemy Mounted Units & Large Unit,L02,Flawless Equipment!Z338,1.0-era reference; Test 5 unverified
+Carved Dragon Tooth,,Flawless,Gift of Nature,,"'+3, +18, +3, +18, +3, +18",Comander | Commander,L02,Flawless Equipment!Z339,1.0-era reference; Test 5 unverified
+Carved Dragon Tooth,,Flawless,Blitz,,"16.7%, 100.0%",First 4 Round(s) | Commander and Army,L02,Flawless Equipment!Z340,1.0-era reference; Test 5 unverified
+Carved Dragon Tooth,,Flawless,Tactical Mark,,"5.0%, 30.0%",First 3 Round(s) | All Allies,L02,Flawless Equipment!Z341,1.0-era reference; Test 5 unverified
+Warborn Battle Plate,,Flawless,Fortitude of Soldiers,,"'-1.5%, -9.0%",Allied Melee Units,L02,Flawless Equipment!Z342,1.0-era reference; Test 5 unverified
+Warborn Battle Plate,,Flawless,Resilience of Soldiers,,"'+4, +24",Army,L02,Flawless Equipment!Z343,1.0-era reference; Test 5 unverified
+Warborn Battle Plate,,Flawless,Strength from Dexterity,,"'+2.0, 12.0",Commander,L02,Flawless Equipment!Z344,1.0-era reference; Test 5 unverified
+Warborn Battle Plate,,Flawless,Improved Shroud,,"5.0%, 30.0%",First 1 Round(s) | 3 Allied Unit(s),L02,Flawless Equipment!Z345,1.0-era reference; Test 5 unverified
+Warborn Battle Plate,,Flawless,Forestall,,"'-1.5%, -9.0%",While attacking | Allied Army,L02,Flawless Equipment!Z346,1.0-era reference; Test 5 unverified
+Dread Cuirass,Adûnae,Commander,Revel in Fear,,"150, +1.0%, +6.0%, 300, +1.0%, +6.0%, 150, -1.0%, -6.0%, 300, -1.0%, -6.0%",Allied Army,L02,Commander Exclusive!T2,1.0-era reference; Test 5 unverified
+Giant Axe,Agzok,Commander,Mountain-bound,,"'+5.0%, +30.0%",Agzok,L02,Commander Exclusive!T3,1.0-era reference; Test 5 unverified
+Evenstar,Aragorn II,Commander,Undómiel,,"5.0%, 30.0%",Every Round | Allied Army | Allied Mannish Unit with Highest Defence,L02,Commander Exclusive!T4,1.0-era reference; Test 5 unverified
+Andúril,"Aragorn II, King of Men",Commander,Kingly Inspiration,,"50.0%, +1.0%, +6.0%, 20",All Mannish Units,L02,Commander Exclusive!T5,1.0-era reference; Test 5 unverified
+Ring of Barahir,Arwen,Commander,Bond,,"'+5.0%, +30, +5.0%, 30.0%",Arwen,L02,Commander Exclusive!T6,1.0-era reference; Test 5 unverified
+Pirate's Flask,Azru-Khôr,Commander,Combustion,,"'+10.0%, +60.0%",Against Enemy Army,L02,Commander Exclusive!T7,1.0-era reference; Test 5 unverified
+Greatsword of Khazad-dûn,Balin,Commander,Ancestral Strength,,"'+5.0%, +30.0%",Balin and Dwarves Units | Against Dragons and Orcs,L02,Commander Exclusive!T8,1.0-era reference; Test 5 unverified
+Tribal Mortal Bond,Beorn,Commander,Foe,,"'+8.0, +48.0, +4.0, +24.0",Commander | Against Orcs,L02,Commander Exclusive!T9,1.0-era reference; Test 5 unverified
+Tiara of the Fallen Queen,Berúthiel,Commander,Contempt,,"'+10.0, +60.0, +4.0%, +24.0%",Berúthiel | Allied Army,L02,Commander Exclusive!T10,1.0-era reference; Test 5 unverified
+Black Serpent's Horn,Black Serpent,Commander,Unstoppable Assault,,"1, 6",6 Round Onwards,L02,Commander Exclusive!T11,1.0-era reference; Test 5 unverified
+Horn of Gondor,Boromir,Commander,Gondor's Inspiration,,"'+10.0%, +60.0%",Round 6 and Onwards | Allied Mannish Units,L02,Commander Exclusive!T12,1.0-era reference; Test 5 unverified
+Sindar Scepter,Celeborn,Commander,Wise Guidance,,"1, 5.0%, 30.0%, +5.0, +30.0, 1",Each 2 Round,L02,Commander Exclusive!T13,1.0-era reference; Test 5 unverified
+Staff of Morgul,Cestaro,Commander,Curse Weaver,,"40.0%, +2.0%, +12.0%, 5",Self,L02,Commander Exclusive!T14,1.0-era reference; Test 5 unverified
+Sailor Fieldglass,Cirdan,Commander,Crow's Nest,,"10.0%, 60.0%, 5",Each Round | All Allies | When battling on Crossings,L02,Commander Exclusive!T15,1.0-era reference; Test 5 unverified
+Helm of the Mountain,"Dain, Ironfoot",Commander,Relentless Vigor,,"'+1.0%, +6.0%, 10",This Commander,L02,Commander Exclusive!T16,1.0-era reference; Test 5 unverified
+Goblet of the First Steward,Denethor II,Commander,Steward's Hubris,,"'-3.0%, -18.0%","Militia, Spearmen and Guards of the Tower",L02,Commander Exclusive!T17,1.0-era reference; Test 5 unverified
+Twin Axes,Dwalin,Commander,Battle Dance,,"20%, +16.6%, +100.0%",Dwalin,L02,Commander Exclusive!T18,1.0-era reference; Test 5 unverified
+Nocturne,Elladan,Commander,Sudden Strike,,"'-5.0, -30.0, 1, -1.0, -6.0, 20.0%",,L02,Commander Exclusive!T19,1.0-era reference; Test 5 unverified
+Imladris Quiver,Elrohir,Commander,Homeland Guardians,,"'+3.0%, +18.0%, -2.0%, -12.0%",Allied Units | Elves | Men | Dwarves,L02,Commander Exclusive!T20,1.0-era reference; Test 5 unverified
+Hadhafang,Elrond,Commander,Throng-cleaver,,"11.6%, 70.0%",Against Enemy Army,L02,Commander Exclusive!T21,1.0-era reference; Test 5 unverified
+Gúthwinë,Éomer,Commander,Like the Wind,,"10.0%, 60.0%, 200, 350",Each Round,L02,Commander Exclusive!T22,1.0-era reference; Test 5 unverified
+Rohan's Refuge,Eowyn,Commander,Shieldmaiden's Cover,,"'-5.0%, -30.0%",First 4 Round(s) | Melee Units,L02,Commander Exclusive!T23,1.0-era reference; Test 5 unverified
+Hardy Buckler,Falgin,Commander,Adventurer's Determination,,"'-0.5%, -3.0%, +0.5%, +3.0%",All Melee Units | All Ranged Units,L02,Commander Exclusive!T24,1.0-era reference; Test 5 unverified
+Ranger's Cape,Faramir,Commander,Ithilien Ambush,,"'+10.0%, +30.0%",First 2 Round(s) | Faramir and Allied Ranged Units,L02,Commander Exclusive!T25,1.0-era reference; Test 5 unverified
+Sting,Frodo & Sam,Commander,Sting is my Name,,"11.7%, 70.0%",First 2 Round(s) | Allied Army,L02,Commander Exclusive!T26,1.0-era reference; Test 5 unverified
+Phial of Galadriel,Galadriel,Commander,Lady of Light,,"20.0%, 120.0%",1 Allied Target(s),L02,Commander Exclusive!T27,1.0-era reference; Test 5 unverified
+Wizard of Smoking Pipe,"Gandalf, The Grey",Commander,Leader of the Free Folk,,"'-2.5%, -15.0%, 3",,L02,Commander Exclusive!T28,1.0-era reference; Test 5 unverified
+Glamdring,"Gandalf, The White",Commander,Back to the Shadow,,"10.0%, 60.0%, 10.0%, 60.0%, -1.0%, -6.0%",After the Commander Attacks | Allied Army,L02,Commander Exclusive!T29,1.0-era reference; Test 5 unverified
+Aeglos,Gil Galad,Commander,Blessing of the High King,,"'+1.0%, +6.0%, 5, 5.0%, 30.0%",Allied Army,L02,Commander Exclusive!T30,1.0-era reference; Test 5 unverified
+Balin's Axe,Gimli,Commander,Durin's Focus,,"150, +2.0%, +12.0%, 300, +2.0%, +12.0%, 100",,L02,Commander Exclusive!T31,1.0-era reference; Test 5 unverified
+Crow Staff,Glasha,Commander,Mysterious Ritual,,"'+1.0%, +6.0%, 10",,L02,Commander Exclusive!T32,1.0-era reference; Test 5 unverified
+Glaive of Minas Morgul,Gorbag,Commander,War Veteran,,"'+4.3, +26.0",Orcs,L02,Commander Exclusive!T33,1.0-era reference; Test 5 unverified
+Wrath,Gothmog,Commander,Siege Tactics,,"3.0%, +18.0%",Allied Orcs and Trolls,L02,Commander Exclusive!T34,1.0-era reference; Test 5 unverified
+Grima's Dagger,Grima,Commander,Silver Tongue,,"16.7%, 100.0%, 1, 6",First Round,L02,Commander Exclusive!T35,1.0-era reference; Test 5 unverified
+Eviscerator,Grishnákh,Commander,Exploit,,"'+2.0%, +12.0%",Reaper | Random Melee Unit,L02,Commander Exclusive!T36,1.0-era reference; Test 5 unverified
+Marchwarden Outfit,Haldir,Commander,Warden of the Forest,,"'+5.0, +30.0",Elves Units,L02,Commander Exclusive!T37,1.0-era reference; Test 5 unverified
+Red Arrow,Hirgon,Commander,Dual Heritage,,"10.0%, +30.0%",Allied Units,L02,Commander Exclusive!T38,1.0-era reference; Test 5 unverified
+Dol Amroth Bulwark,Imrahil,Commander,Unyielding,,"16.7%, 100.0%",Each Round | Allied Men Units,L02,Commander Exclusive!T39,1.0-era reference; Test 5 unverified
+Narsil,Isildur,Commander,Sun and Moon's Splendour,,"15.0%, 90.0%, 1, 15.0%, 90.0%",,L02,Commander Exclusive!T40,1.0-era reference; Test 5 unverified
+Fang of the East,Khaldoon,Commander,Outburst,,"'-4.0%, -24.0%",First 4 Round(s) | Allied Units,L02,Commander Exclusive!T41,1.0-era reference; Test 5 unverified
+Wraith Long Sword,Khamûl,Commander,Dark Ways,,"'+3.0, +18.0",Khamûl,L02,Commander Exclusive!T42,1.0-era reference; Test 5 unverified
+Coil of Dunharrow,King of the Dead,Commander,The Way is Shut,,"70.0%, 420.0%, 1",First Round | Against All Enemy,L02,Commander Exclusive!T43,1.0-era reference; Test 5 unverified
+Visage of The East,Kirun,Commander,Enfeoffment,,"'+1, +6, +1, +6",Army,L02,Commander Exclusive!T44,1.0-era reference; Test 5 unverified
+Dread Circlet,Lathar,Commander,Fallen Pioneer,,"'-2.0%, -12.0%, 16.7%, 100.0%, 1.0%, 6.0%",Mounted Units | Fallen Knight | First 5 Round(s) | Each Round,L02,Commander Exclusive!T45,1.0-era reference; Test 5 unverified
+Bow of the Galadhrim,Legolas,Commander,Mirkwood Dexterity,,"35.0%, 1, 6",,L02,Commander Exclusive!T46,1.0-era reference; Test 5 unverified
+Bladed Bow,Lurtz,Commander,Pin Down,,"35.0%, 1, 6",Lurtz,L02,Commander Exclusive!T47,1.0-era reference; Test 5 unverified
+Mask of the Beholder,Maltök,Commander,Master Tamer,,"10.0%, 60.0%, 1",Against Enemy Target,L02,Commander Exclusive!T48,1.0-era reference; Test 5 unverified
+Barrow-blade,Merry & Pippin,Commander,Last March,,"10.0%, 60.0%",Each Hobbits Units | Each Round,L02,Commander Exclusive!T49,1.0-era reference; Test 5 unverified
+Faceless Mask,Mouth of Sauron,Commander,Parley,,"10.0%, 60.0%, 3",First Round | Mouth of Sauron and Enemy Commander,L02,Commander Exclusive!T50,1.0-era reference; Test 5 unverified
+Brutal Axe,Oglurg,Commander,Raging Command,,"'+3.0%, +18.0%, 9.0%, 54.0%",Orcs and Trolls | Round 8 and Onwards | Each Round | Allied Units,L02,Commander Exclusive!T51,1.0-era reference; Test 5 unverified
+Dwarven Slingshot,Ori,Commander,Perfect Planning,,"50.0%, 100.0%",Round 4 and Onwards | Allied Dwarves Ranged Units,L02,Commander Exclusive!T52,1.0-era reference; Test 5 unverified
+Ebony Dancer,Qurwan,Commander,Pouring Rain,,"'-3.0%, -18.0%, 1.0%, 6.0%",All Enemy Units,L02,Commander Exclusive!T53,1.0-era reference; Test 5 unverified
+Brown Wizard Hat,Radagast the Brown,Commander,Tender of Beasts,,"'+5.0%, +30.0%",Allied Beast Units,L02,Commander Exclusive!T54,1.0-era reference; Test 5 unverified
+Dark Staff of Power,Saruman,Commander,Unrestrained Power,,"60.0%, 1, 6",,L02,Commander Exclusive!T55,1.0-era reference; Test 5 unverified
+Smith's Gift,Sauron,Commander,Great Deception,,"'+5.0, +30.0, -5.0, -30.0",First 2 Round(s) | Against Enemy Commander | 3 Round Onwards,L02,Commander Exclusive!T56,1.0-era reference; Test 5 unverified
+Rageblade,Shagrat,Commander,Seeing Red,,"'-5.0, -30.0, 10.0%, 60.0%",Allied Army,L02,Commander Exclusive!T57,1.0-era reference; Test 5 unverified
+Bone Totem,Sharku,Commander,Warg Leader,,"'+5.0, +30.0",Sharku,L02,Commander Exclusive!T58,1.0-era reference; Test 5 unverified
+Stalker's Bow,Skalhelm,Commander,Dark Ambush,,"250.0%, 1500.0%, +3.0%, 18.0%",Round 1 | Against 1 Enemy | Prioritizes Enemy Ranged Units | Against Enemy Ranged Units,L02,Commander Exclusive!T59,1.0-era reference; Test 5 unverified
+Desert Gauntlets,Sunind,Commander,Comprehensive Tactics,,"'+4.0%, +24.0%, -4.0%, -24.0%, +10, +60.0%",Allied Orcs | Allied Evil Men | All Allies | When Allied Beasts are present,L02,Commander Exclusive!T60,1.0-era reference; Test 5 unverified
+Corrupted Hauberk,The Shadow,Commander,Troll Wall,,"'-6.0%, -24.0%",When Each Round Begins | When Allied Trolls are present | All Allied Units Except Trolls,L02,Commander Exclusive!T61,1.0-era reference; Test 5 unverified
+Wraith's Cloak,The Undying,Commander,Unspeakable Horror,,"5.0%, 30.0%",Each Round | Against 3 Enemy Target(s),L02,Commander Exclusive!T62,1.0-era reference; Test 5 unverified
+Herugrim,Theoden,Commander,Lord of the Mark,,"'-2.5%, -15.0%","Light Cavalry, Outriders, Cavaliers and Marshals",L02,Commander Exclusive!T63,1.0-era reference; Test 5 unverified
+Orcrist,Thorin,Commander,Slayer of Orcs,,"'+15.0%, +90.0%, -1.0%, -6.0%",Thorin | Allied Army,L02,Commander Exclusive!T64,1.0-era reference; Test 5 unverified
+Mirkwood Mail,Thranduil,Commander,Sindar Nobility,,"'-3.0%, -18.0%",Elves Units,L02,Commander Exclusive!T65,1.0-era reference; Test 5 unverified
+Gift of the Forest,Treebeard,Commander,Natural Force,,"6.0%, 30%, 10.0%, 60%, 1, 1",Commander | 1 Ally,L02,Commander Exclusive!T66,1.0-era reference; Test 5 unverified
+Uglúk's Cleaver,Uglúk,Commander,Dual Strike,,"10.0%, -30.0%, 60.0%, -180.0%",Against Enemy Target,L02,Commander Exclusive!T67,1.0-era reference; Test 5 unverified
+Crimson Axe,Ugthak,Commander,Pyromaniac,,"'+2.0%, +12.0%, 10",This Commander,L02,Commander Exclusive!T68,1.0-era reference; Test 5 unverified
+The Crown of Angmar,Witch King,Commander,Hidden Grasp,,"200, 5.0%, 30.0%, 300, +16.6%, +100.0%, 350, 3.0%, 18.0%",Every Round | Allied Army,L02,Commander Exclusive!T69,1.0-era reference; Test 5 unverified
+Twin Daggers,Yusraa,Commander,War Dance,,"15.0%, 90.0%",First 3 Round(s) | Allied Army,L02,Commander Exclusive!T70,1.0-era reference; Test 5 unverified
+Dark Trinket,Zegrid,Commander,Primal Terror,,"4.0%, 24.0%",Each Round | Against Enemy Mounted Units,L02,Commander Exclusive!T71,1.0-era reference; Test 5 unverified
+,,Fine,Axe Throwers' Vigour,,–5.0%,Allied Axe Throwers' Units,L02,Fine Special Effects List!B2,1.0-era reference; Test 5 unverified
+,,Fine,Balance Stone,,'+10.0%,Commander,L02,Fine Special Effects List!B3,1.0-era reference; Test 5 unverified
+,,Fine,Bowmen's Might,,'+1.5%,Allied Bowmen's Units,L02,Fine Special Effects List!B4,1.0-era reference; Test 5 unverified
+,,Fine,Breaker's Vigour,,–5.0%,Allied Breaker's Units,L02,Fine Special Effects List!B5,1.0-era reference; Test 5 unverified
+,,Fine,Breakers' Might,,'+1.5%,Allied Breakers' Units,L02,Fine Special Effects List!B6,1.0-era reference; Test 5 unverified
+,,Fine,Bruisers' Might,,'+1.5%,Allied Bruisers' Units,L02,Fine Special Effects List!B7,1.0-era reference; Test 5 unverified
+,,Fine,Bruisers' Vigour,,–5.0%,Allied Bruisers' Units,L02,Fine Special Effects List!B8,1.0-era reference; Test 5 unverified
+,,Fine,Dwarven Footmen's Might,,'+1.5%,Allied Dwarven Footmen's Units,L02,Fine Special Effects List!B9,1.0-era reference; Test 5 unverified
+,,Fine,Dwarven Footmen's Vigour,,–5.0%,Allied Dwarven Footmen's Units,L02,Fine Special Effects List!B10,1.0-era reference; Test 5 unverified
+,,Fine,Dwarves Strength,,'+1.5%,Dwarves Allied Unit(s),L02,Fine Special Effects List!B11,1.0-era reference; Test 5 unverified
+,,Fine,Elves Strength,,'+1.5%,Elves Allied Unit(s),L02,Fine Special Effects List!B12,1.0-era reference; Test 5 unverified
+,,Fine,Evil Men Stregth,,'+1.5%,Evil Men Allied Unit(s),L02,Fine Special Effects List!B13,1.0-era reference; Test 5 unverified
+,,Fine,Flay,,5.0%,First 4 Round(s) | Allied Commander,L02,Fine Special Effects List!B14,1.0-era reference; Test 5 unverified
+,,Fine,Grunts' Might,,'+1.5%,Allied Grunts' Units,L02,Fine Special Effects List!B15,1.0-era reference; Test 5 unverified
+,,Fine,Grunts' Vigour,,–5.0%,Allied Grunts' Units,L02,Fine Special Effects List!B16,1.0-era reference; Test 5 unverified
+,,Fine,Haste of Archers,,'+2,Army,L02,Fine Special Effects List!B17,1.0-era reference; Test 5 unverified
+,,Fine,Haste of Soldiers,,'+2,Army,L02,Fine Special Effects List!B18,1.0-era reference; Test 5 unverified
+,,Fine,Horsemen's Might,,'+1.5%,Allied Horsemen's Units,L02,Fine Special Effects List!B19,1.0-era reference; Test 5 unverified
+,,Fine,Horsemen's Vigour,,–5.0%,Allied Horsemen's Units,L02,Fine Special Effects List!B20,1.0-era reference; Test 5 unverified
+,,Fine,Hunters' Vigour,,–5.0%,Allied Hunters' Units,L02,Fine Special Effects List!B21,1.0-era reference; Test 5 unverified
+,,Fine,Light Cavalry's Might,,'+1.5%,Allied Light Cavalry's Units,L02,Fine Special Effects List!B22,1.0-era reference; Test 5 unverified
+,,Fine,Melee Might,,'+1.5%,Allied Melee Units,L02,Fine Special Effects List!B23,1.0-era reference; Test 5 unverified
+,,Fine,Melee Vigour,,–5.0%,Allied Melee Units,L02,Fine Special Effects List!B24,1.0-era reference; Test 5 unverified
+,,Fine,Men Strength,,'+1.5%,Men Allied Unit(s),L02,Fine Special Effects List!B25,1.0-era reference; Test 5 unverified
+,,Fine,Mercenaries' Might,,'+1.5%,Allied Mercenaries' Units,L02,Fine Special Effects List!B26,1.0-era reference; Test 5 unverified
+,,Fine,Mercenaries' Vigour,,–5.0%,Allied Mercenaries' Units,L02,Fine Special Effects List!B27,1.0-era reference; Test 5 unverified
+,,Fine,Militias' Vigour,,–1.0%,Allied Militias' Units,L02,Fine Special Effects List!B28,1.0-era reference; Test 5 unverified
+,,Fine,Mounted Archers' Might,,'+1.5%,Allied Mounted Archers' Units,L02,Fine Special Effects List!B29,1.0-era reference; Test 5 unverified
+,,Fine,Mounted Archers' Vigour,,–5.0%,Allied Mounted Archers' Units,L02,Fine Special Effects List!B30,1.0-era reference; Test 5 unverified
+,,Fine,Mounted Might,,'+1.5%,Allied Mounted Units,L02,Fine Special Effects List!B31,1.0-era reference; Test 5 unverified
+,,Fine,Orc Slingers' Might,,'+1.5%,Allied Orc Slingers' Units,L02,Fine Special Effects List!B32,1.0-era reference; Test 5 unverified
+,,Fine,Orc Slingers' Vigour,,–5.0%,Allied Orc Slingers' Units,L02,Fine Special Effects List!B33,1.0-era reference; Test 5 unverified
+,,Fine,Orc Strength,,'+1.5%,Orc Allied Unit(s),L02,Fine Special Effects List!B34,1.0-era reference; Test 5 unverified
+,,Fine,Pierce,,26.6%,After the Commander Attacks | Against Enemy Target,L02,Fine Special Effects List!B35,1.0-era reference; Test 5 unverified
+,,Fine,Ranged Might,,'+1.5%,Allied Ranged Units,L02,Fine Special Effects List!B36,1.0-era reference; Test 5 unverified
+,,Fine,Ranged Vigour,,–5.0%,Allied Ranged Units,L02,Fine Special Effects List!B37,1.0-era reference; Test 5 unverified
+,,Fine,Scouts' Might,,'+1.5%,Allied Scouts' Units,L02,Fine Special Effects List!B38,1.0-era reference; Test 5 unverified
+,,Fine,Scouts's Vigour,,–5.0%,Allied Scouts' Units,L02,Fine Special Effects List!B39,1.0-era reference; Test 5 unverified
+,,Fine,Shatter,,"50.0%, –5.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Fine Special Effects List!B40,1.0-era reference; Test 5 unverified
+,,Fine,Skimishers' Vigour,,'+1.5%,Allied Skirmishers' Units,L02,Fine Special Effects List!B41,1.0-era reference; Test 5 unverified
+,,Fine,Skirmishers' Vigour,,–5.0%,Allied Skirmishers' Units,L02,Fine Special Effects List!B42,1.0-era reference; Test 5 unverified
+,,Fine,Uruk-hai Strength,,'+1.5%,Uruk-hai Allied Unit(s),L02,Fine Special Effects List!B43,1.0-era reference; Test 5 unverified
+,,Fine,Venom,,5.6%,After the Commander Attacks | Against Enemy Target,L02,Fine Special Effects List!B44,1.0-era reference; Test 5 unverified
+,,Exquisite,1st Anniversary,,1,,L02,Exquisite Special Effects List!B2,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,,"'+3, +18",Commander,L02,Exquisite Special Effects List!B3,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,,"'+3.0%, +18.0%",Against Enemy Dwarves Units,L02,Exquisite Special Effects List!B4,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,,"'+3.0%, +18.0%",Against Enemy Ranged Units,L02,Exquisite Special Effects List!B5,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,,"'+3.0%, +18.0%",Against Enemy Mounted Units,L02,Exquisite Special Effects List!B6,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,,"'+3.0%, +18.0%",Against Enemy Orcs Units,L02,Exquisite Special Effects List!B7,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Special Effects List!B8,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,,"'-10.0%, -60.0%",Knights,L02,Exquisite Special Effects List!B9,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,,"15.0%, 90.0%",Brawlers,L02,Exquisite Special Effects List!B10,1.0-era reference; Test 5 unverified
+,,Exquisite,Civility,,,,L02,Exquisite Special Effects List!B11,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,,"50.0%, -6.0%, -36.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Special Effects List!B12,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,,"'+3, +18",Commander,L02,Exquisite Special Effects List!B13,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,,"'+5.0%, +30.0%",Sappers and Breakers,L02,Exquisite Special Effects List!B14,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,,"'+5.0%, +30.0%",Brutes,L02,Exquisite Special Effects List!B15,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,,"2.0%, 12.0%, 2",Axe Thrower Units,L02,Exquisite Special Effects List!B16,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,,"'+5.0%, +30.0%",Goat Rider,L02,Exquisite Special Effects List!B17,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,,"8.3%, 50.0%, 1",Every 3 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Special Effects List!B18,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,,"'+2, +12",Army,L02,Exquisite Special Effects List!B19,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,,"'+1.5%, +9.0%",Dwarves Allied Unit(s),L02,Exquisite Special Effects List!B20,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,,"'+2.0%, +12.0%",Skirmishers,L02,Exquisite Special Effects List!B21,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,,"'+2, +12",Army,L02,Exquisite Special Effects List!B22,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,,"'+1.5%, +9.0%",Elves Allied Unit(s),L02,Exquisite Special Effects List!B23,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,,"'+4, +24",Army,L02,Exquisite Special Effects List!B24,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,,"'+1.5%, +9.0%",Evil Men Allied Unit(s),L02,Exquisite Special Effects List!B25,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Special Effects List!B26,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,,"5.0%, 30.0%",First 4 Round(s) | Allied Commander,L02,Exquisite Special Effects List!B27,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Special Effects List!B28,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,,"'+3, +18",Commander,L02,Exquisite Special Effects List!B29,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,,"'+10.0%, +60.0%",Light Cavalry,L02,Exquisite Special Effects List!B30,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,,"'+5.0%, +30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Special Effects List!B31,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,,"'+2, +12",Army,L02,Exquisite Special Effects List!B32,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,,"'+2, +12",Army,L02,Exquisite Special Effects List!B33,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,,"'+2, +12",Army,L02,Exquisite Special Effects List!B34,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,,"15.0%, 90.0%",First 3 Round(s) | All Allies,L02,Exquisite Special Effects List!B35,1.0-era reference; Test 5 unverified
+,,Exquisite,Husbandry,,"'+2.0%, +12.0%",,L02,Exquisite Special Effects List!B36,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,,"16.7%, 100.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Special Effects List!B37,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,,"'+5.0%, +30.0%",Rangers,L02,Exquisite Special Effects List!B38,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,,"'-7.0%, -42.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Exquisite Special Effects List!B39,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,,"'+2.0%, +12.0%",Army,L02,Exquisite Special Effects List!B40,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,,"'+2.0%, +12.0%",Army,L02,Exquisite Special Effects List!B41,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,,"'+1.5%, +9.0%",Allied Melee Units,L02,Exquisite Special Effects List!B42,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,,"–1.0%, +6.0%",Allied Melee Units,L02,Exquisite Special Effects List!B43,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,,"'+1.5%, +9.0%",Men Allied Unit(s),L02,Exquisite Special Effects List!B44,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,,"'-1.0%, -6.0%",Men Allied Unit(s),L02,Exquisite Special Effects List!B45,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,,"20.0%, 120.0%",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Special Effects List!B46,1.0-era reference; Test 5 unverified
+,,Exquisite,More Breakfast,,6,,L02,Exquisite Special Effects List!B47,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,,"'+1.5%, +9.0%",Allied Mounted Units,L02,Exquisite Special Effects List!B48,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,,"'+2, +12",Army,L02,Exquisite Special Effects List!B49,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,,"'-1.0%, -6.0%",Allied Mounted Units,L02,Exquisite Special Effects List!B50,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,,"'+1.5%, +9.0%",Orcs Allied Unit(s),L02,Exquisite Special Effects List!B51,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,,"'+1, +6, +1, +6, +1, +6, -1, -6",Army,L02,Exquisite Special Effects List!B52,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,,"13.3%, 80.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Special Effects List!B53,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Special Effects List!B54,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,,"'-10.0%, -60.0%",All Allies,L02,Exquisite Special Effects List!B55,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,,"'+1.5%, +9.0%",Allied Ranged Units,L02,Exquisite Special Effects List!B56,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,,"'-1.0%, -6.0%",Allied Ranged Units,L02,Exquisite Special Effects List!B57,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Special Effects List!B58,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,,"'+5.0%, +30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Exquisite Special Effects List!B59,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,,"16.7%, 100.0%",First 3 Round(s) | All Allies,L02,Exquisite Special Effects List!B60,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Special Effects List!B61,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,,"2.0%, 12.0%",Stalkers,L02,Exquisite Special Effects List!B62,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,,"50.0%, +5.0%, +30.0%",Marksman Units,L02,Exquisite Special Effects List!B63,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,,"50.0%, -5.0%, -30.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Exquisite Special Effects List!B64,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,,"10.0%, 60.0%",3 Allied Unit(s),L02,Exquisite Special Effects List!B65,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,,"'+2, +12",Army,L02,Exquisite Special Effects List!B66,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,,"'+2, +12",Army,L02,Exquisite Special Effects List!B67,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,,"'+2, +12",Army,L02,Exquisite Special Effects List!B68,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,,"'+3, +18",Army,L02,Exquisite Special Effects List!B69,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Special Effects List!B70,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,,"'+3, +18",Army,L02,Exquisite Special Effects List!B71,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,,"'+1, +6",Army,L02,Exquisite Special Effects List!B72,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,,"6.3%, 38.0%",Every 2 Round(s) | All Allies,L02,Exquisite Special Effects List!B73,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,,"15.0%, 90.0%",Each Round | Trackers,L02,Exquisite Special Effects List!B74,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,,"16.7%, 100.0%",First 2 Round(s) | Allied Commander,L02,Exquisite Special Effects List!B75,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,,"'+2.0%, 12.0%",Cavalry Archer,L02,Exquisite Special Effects List!B76,1.0-era reference; Test 5 unverified
+,,Exquisite,Unexpected Journey,,,,L02,Exquisite Special Effects List!B77,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,,"'-10.0%, -60.0%",Spearmen,L02,Exquisite Special Effects List!B78,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,,"'+3, +18",Army,L02,Exquisite Special Effects List!B79,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-hai Strength,,"'+1.5%, +9.0%",Uruk-hai Allied Unit(s),L02,Exquisite Special Effects List!B80,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-hai Vigour,,"'+2.0%, +12.0%",Allied Commander,L02,Exquisite Special Effects List!B81,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,,"5.6%, 34.0%",After the Commander Attacks | Against Enemy Target,L02,Exquisite Special Effects List!B82,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,,"16.7%, 100.0%",First 2 Round(s) | All Allies,L02,Exquisite Special Effects List!B83,1.0-era reference; Test 5 unverified
+,,Flawless,Accelerate,,"15.0%, 90.0%",First 3 Round(s) | Allied Commander,L02,Flawless Special Effects List!B2,1.0-era reference; Test 5 unverified
+,,Flawless,Aegis,,"16.7%, 100.0%",First 1 Round(s) | All Allies,L02,Flawless Special Effects List!B3,1.0-era reference; Test 5 unverified
+,,Flawless,Alarm,,"10.0%, 60.0%",Each Round | Commander,L02,Flawless Special Effects List!B4,1.0-era reference; Test 5 unverified
+,,Flawless,Amplification,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Special Effects List!B5,1.0-era reference; Test 5 unverified
+,,Flawless,An Eye for an Eye,,"'+5.0%, +30.0%",Round 7 Onwards | All Allies,L02,Flawless Special Effects List!B6,1.0-era reference; Test 5 unverified
+,,Flawless,Animal Husbandry,,"'+7.5%, +45.0%, 1",Each 2 Round(s) | 1 Beasts Allied Unit(s),L02,Flawless Special Effects List!B7,1.0-era reference; Test 5 unverified
+,,Flawless,Arnor Defence,,"'+6, 36, -2, -12",Army,L02,Flawless Special Effects List!B8,1.0-era reference; Test 5 unverified
+,,Flawless,Arrow Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Ranged Units,L02,Flawless Special Effects List!B9,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Dwarves,,"'+3.0%, +18.0%",Against Enemy Dwarves Units,L02,Flawless Special Effects List!B10,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Elves,,"'+3.0%, +18.0%",Against Enemy Elves Units,L02,Flawless Special Effects List!B11,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Evil Men,,"'+3.0%, +18.0%",Against Enemy Evil Men Units,L02,Flawless Special Effects List!B12,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Giants,,"'+3.0%, +18.0%",Large Units,L02,Flawless Special Effects List!B13,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Men,,"'+3.0%, +18.0%",Against Enemy Men Units,L02,Flawless Special Effects List!B14,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Orcs,,"'+3.0%, +18.0%",Against Enemy Orcs Units,L02,Flawless Special Effects List!B15,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Soldiers,,"'+3.0%, +18.0%",Against Enemy Melee Units,L02,Flawless Special Effects List!B16,1.0-era reference; Test 5 unverified
+,,Flawless,Bane of Uruk-hai,,"'+3.0%, +18.0%",Against Enemy Uruk-hai Units,L02,Flawless Special Effects List!B17,1.0-era reference; Test 5 unverified
+,,Flawless,Barrier,,"'+5.0%, 30.0%",First 2 Round(s) | All Allies,L02,Flawless Special Effects List!B18,1.0-era reference; Test 5 unverified
+,,Flawless,Battered,,"50.0%, -10.0%, -60.0%",After Commander Attacks | Against Target,L02,Flawless Special Effects List!B19,1.0-era reference; Test 5 unverified
+,,Flawless,Beasts' Power,,"'+2.0%, +12.0%",Beasts Allied Unit(s),L02,Flawless Special Effects List!B20,1.0-era reference; Test 5 unverified
+,,Flawless,Beasts' Toughness,,"'-1.5%, -9.0%",Beasts Allied Unit(s),L02,Flawless Special Effects List!B21,1.0-era reference; Test 5 unverified
+,,Flawless,Blight,,"50.0%, 26.6%, 160.0%",After the Commander Performing a Normal Attack,L02,Flawless Special Effects List!B22,1.0-era reference; Test 5 unverified
+,,Flawless,Blitz,,"16.7%, 100.0%",First 4 Round(s) | Commander and Army,L02,Flawless Special Effects List!B23,1.0-era reference; Test 5 unverified
+,,Flawless,Break Defences,,"'-1.0, -6.0, 10",After the Commander Attacks | Against Target,L02,Flawless Special Effects List!B24,1.0-era reference; Test 5 unverified
+,,Flawless,Cavalry Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Mounted Units,L02,Flawless Special Effects List!B25,1.0-era reference; Test 5 unverified
+,,Flawless,Cleave,,"50.0%, 40.0%, 240.0%",Commander,L02,Flawless Special Effects List!B26,1.0-era reference; Test 5 unverified
+,,Flawless,Concentration,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Special Effects List!B27,1.0-era reference; Test 5 unverified
+,,Flawless,Contemplate,,"'+2.0, +12.0, 5",Each Round | Commander,L02,Flawless Special Effects List!B28,1.0-era reference; Test 5 unverified
+,,Flawless,Counterstrike,,"8.3%, 50.0%",First 2 Round(s) | Allied Melee Units,L02,Flawless Special Effects List!B29,1.0-era reference; Test 5 unverified
+,,Flawless,Courage,,"'+5.0%, +30.0%",First 3 Round(s) | Allied Commander,L02,Flawless Special Effects List!B30,1.0-era reference; Test 5 unverified
+,,Flawless,Critical Care,,"10.0%, 60.0%, 4",All Allied Units,L02,Flawless Special Effects List!B31,1.0-era reference; Test 5 unverified
+,,Flawless,Curse,,"'-6.0%, -36.0%",First 2 Rounds | Against All Enemies,L02,Flawless Special Effects List!B32,1.0-era reference; Test 5 unverified
+,,Flawless,Defensive Stance,,"'-5.0%, -30.0%, -5.0%, -30.0%",First 4 Round(s) | Allied Beasts Units,L02,Flawless Special Effects List!B33,1.0-era reference; Test 5 unverified
+,,Flawless,Defensive Tactics,,"'-2.0%, -12.0%, –2.0%, -12.0%",Melee Units,L02,Flawless Special Effects List!B34,1.0-era reference; Test 5 unverified
+,,Flawless,Determination,,"15.0%, 90.0%",Allied Commander | Each round,L02,Flawless Special Effects List!B35,1.0-era reference; Test 5 unverified
+,,Flawless,Discord,,"16.7%, 100.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Special Effects List!B36,1.0-era reference; Test 5 unverified
+,,Flawless,Dominance,,"'+5, +30",Commander,L02,Flawless Special Effects List!B37,1.0-era reference; Test 5 unverified
+,,Flawless,Dominate,,"50.0%, 10.0%, 60.0%",After Commander Attacks | Against Enemy Commander,L02,Flawless Special Effects List!B38,1.0-era reference; Test 5 unverified
+,,Flawless,Dominion,,"'-6.0%, -36.0%",First 2 Round(s) | Enemy Commander,L02,Flawless Special Effects List!B39,1.0-era reference; Test 5 unverified
+,,Flawless,Dragon Energy,,"'+3.0%, +18.0%",Against Enemy Mounted Units & Large Unit,L02,Flawless Special Effects List!B40,1.0-era reference; Test 5 unverified
+,,Flawless,Eastern Resolve,,"'-10.0%, -60.0%",First 5 Round(s) | Allied Evil Men Units,L02,Flawless Special Effects List!B41,1.0-era reference; Test 5 unverified
+,,Flawless,Ents' Rage,,"'+8, +48, +150, +900",Army,L02,Flawless Special Effects List!B42,1.0-era reference; Test 5 unverified
+,,Flawless,Ered Luin Formation,,"'+2.0%, +12.0%",Dwarven units,L02,Flawless Special Effects List!B43,1.0-era reference; Test 5 unverified
+,,Flawless,Evil Man Overlord,,"'-8.3%, -50.0%",Allied Evil Men Unit(s),L02,Flawless Special Effects List!B44,1.0-era reference; Test 5 unverified
+,,Flawless,Evil's Threat,,"'+2.0%, +12.0%","Commanders | Against Men, Elves and Dwarves",L02,Flawless Special Effects List!B45,1.0-era reference; Test 5 unverified
+,,Flawless,Fearless Cavalry,,"16.7%, 100.0%, 16.7%, 100.0%",First 3 Round(s) | Allied Mounted Units | Each Round,L02,Flawless Special Effects List!B46,1.0-era reference; Test 5 unverified
+,,Flawless,Fine Horse,,"'+3.0%, +18.0%",Allied Mounted Units,L02,Flawless Special Effects List!B47,1.0-era reference; Test 5 unverified
+,,Flawless,Forestall,,"'-1.5%, -9.0%",While attacking | Allied Army,L02,Flawless Special Effects List!B48,1.0-era reference; Test 5 unverified
+,,Flawless,Formation Break,,"'+4.0%, +24.0%",First 4 Round(s) | This Commander,L02,Flawless Special Effects List!B49,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Archers,,"'-1.5%, -9.0%",Allied Ranged Units,L02,Flawless Special Effects List!B50,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Cavalry,,"'-1.5%, -9.0%",Allied Mounted Units,L02,Flawless Special Effects List!B51,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Dwarves,,"'-1.5%, -9.0%",Dwarves Allied Unit(s),L02,Flawless Special Effects List!B52,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Elves,,"'-1.5%, -9.0%",Elves Allied Unit(s),L02,Flawless Special Effects List!B53,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Evil Men,,"'-1.5%, -9.0%",Evil Men Allied Unit(s),L02,Flawless Special Effects List!B54,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Men,,"'-1.5%, -9.0%",Men Allied Unit(s),L02,Flawless Special Effects List!B55,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Orcs,,"'-1.5%, -9.0%",Orcs Allied Unit(s),L02,Flawless Special Effects List!B56,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Soldiers,,"'-1.5%, -9.0%",Allied Melee Units,L02,Flawless Special Effects List!B57,1.0-era reference; Test 5 unverified
+,,Flawless,Fortitude of Uruk-hai,,"'-1.5%, -9.0%",Uruk-hai Allied Unit(s),L02,Flawless Special Effects List!B58,1.0-era reference; Test 5 unverified
+,,Flawless,Frenzy,,"15.0%, 90.0%, -8.3%, -50.0%",Every Round | Allied Commander,L02,Flawless Special Effects List!B59,1.0-era reference; Test 5 unverified
+,,Flawless,Fury,,"'+4.0%, +24.0%",First 4 Round(s) | Allied Commander,L02,Flawless Special Effects List!B60,1.0-era reference; Test 5 unverified
+,,Flawless,Giant's Power,,"'+6, +36",Army,L02,Flawless Special Effects List!B61,1.0-era reference; Test 5 unverified
+,,Flawless,Gift of Nature,,"'+3, +18, +3, +18, +3, +18",Comander | Commander,L02,Flawless Special Effects List!B62,1.0-era reference; Test 5 unverified
+,,Flawless,Grudge of Gundabad,,"'+1, +3, -6, -36",Army,L02,Flawless Special Effects List!B63,1.0-era reference; Test 5 unverified
+,,Flawless,Hazard Training,,"2, -10.0%, -60.0%",Melee Units,L02,Flawless Special Effects List!B64,1.0-era reference; Test 5 unverified
+,,Flawless,Heroism,,"'+3.0%, 18.0%, -1.0%, -6.0%",Commander | Allied Units,L02,Flawless Special Effects List!B65,1.0-era reference; Test 5 unverified
+,,Flawless,Hobbits' Health,,"'+3.3%, +20.0%",Allied Hobbits Units,L02,Flawless Special Effects List!B66,1.0-era reference; Test 5 unverified
+,,Flawless,Hobbits' Tenacity,,"'+4, +24",Army,L02,Flawless Special Effects List!B67,1.0-era reference; Test 5 unverified
+,,Flawless,Hold the Line,,"'+3.0%, +15.0%",All Allied Units,L02,Flawless Special Effects List!B68,1.0-era reference; Test 5 unverified
+,,Flawless,Hunter's Strike,,"5.0%, 30.0%",First 2 Round(s) | Allied Mounted Units,L02,Flawless Special Effects List!B69,1.0-era reference; Test 5 unverified
+,,Flawless,Ignition,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Special Effects List!B70,1.0-era reference; Test 5 unverified
+,,Flawless,Improved Husbandry,,"'+3.0%, +18.0%",,L02,Flawless Special Effects List!B71,1.0-era reference; Test 5 unverified
+,,Flawless,Improved Manoeuver,,"'+3.0%, +18.0%",Army,L02,Flawless Special Effects List!B72,1.0-era reference; Test 5 unverified
+,,Flawless,Improved Shroud,,"5.0%, 30.0%",First 1 Round(s) | 3 Allied Unit(s),L02,Flawless Special Effects List!B73,1.0-era reference; Test 5 unverified
+,,Flawless,Intimidation,,"8.3%, 50.0%",First 3 Round(s) | Enemy Commander,L02,Flawless Special Effects List!B74,1.0-era reference; Test 5 unverified
+,,Flawless,Iron Guard,,"6.0%, 36.0%",Allied Melee Units,L02,Flawless Special Effects List!B75,1.0-era reference; Test 5 unverified
+,,Flawless,Irreparable Injury,,"'-5.0%, -30.0%",Against All Enemies,L02,Flawless Special Effects List!B76,1.0-era reference; Test 5 unverified
+,,Flawless,Isen Elixir,,"5.0%, 30.0%",Each Round | Uruk-hai,L02,Flawless Special Effects List!B77,1.0-era reference; Test 5 unverified
+,,Flawless,Last Resort,,"'+5.0%, +30.0%",Round 6 Onwards | Allied Commander,L02,Flawless Special Effects List!B78,1.0-era reference; Test 5 unverified
+,,Flawless,Lethal Weapon,,"25.0%, +10.0%, 60.0%",Allied Commander,L02,Flawless Special Effects List!B79,1.0-era reference; Test 5 unverified
+,,Flawless,Lindon's Inheritance,,"25.0%, -5.0%, -30.0%",Elves,L02,Flawless Special Effects List!B80,1.0-era reference; Test 5 unverified
+,,Flawless,Lore of the Arcana - Balance,,"10.0%, 60.0%, +1.5%, +9.0%, 1",Balance | Commander | Each Effect | Each Round,L02,Flawless Special Effects List!B81,1.0-era reference; Test 5 unverified
+,,Flawless,Lore of the Arcane - Leader,,"10.0%, 60.0%, -1.5%, -9.0%",Leader | Commander | Each Effect | Each Round,L02,Flawless Special Effects List!B82,1.0-era reference; Test 5 unverified
+,,Flawless,Lore of the Arcane - Strategist,,"10.0%, 60.0%, +1.5%, 9.0%, 13.3%, 80.0%",Strategist | Commander | Each Effect | Each Round | Against 1 Random Target,L02,Flawless Special Effects List!B83,1.0-era reference; Test 5 unverified
+,,Flawless,Lore of the Arcane - Support,,"10.0%, 60.0%, +1.5%, +9.0%, 4.0%, 24.0%",Support | Commander | Each Effect | Each Round,L02,Flawless Special Effects List!B84,1.0-era reference; Test 5 unverified
+,,Flawless,Lore of the Arcane - Warrior,,"10.0%, 60.0%, +1.5%, +9.0%, 5.0%, 30.0%",Warrior | Commander | Each Effect | Each Round,L02,Flawless Special Effects List!B85,1.0-era reference; Test 5 unverified
+,,Flawless,Manoeuver,,"'+5, +30",Commander,L02,Flawless Special Effects List!B86,1.0-era reference; Test 5 unverified
+,,Flawless,Melee Blitz,,"16.7%, 100.0%",First 1 Round(s) | Allied Melee Units,L02,Flawless Special Effects List!B87,1.0-era reference; Test 5 unverified
+,,Flawless,Melee Suppression,,"'-5.0%, -30.0%",First 3 Round(s) | Against Enemy Melee Units,L02,Flawless Special Effects List!B88,1.0-era reference; Test 5 unverified
+,,Flawless,Might Extraction,,"'-3.0, -18.0, +3.0, +18.0",First 4 Round(s) | Against Enemy Commander | Allied Commander,L02,Flawless Special Effects List!B89,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Archers,,"'+2.0%, +12.0%",Allied Ranged Units,L02,Flawless Special Effects List!B90,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Cavalry,,"'+2.0%, +12.0%",Allied Mounted Units,L02,Flawless Special Effects List!B91,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Dwarves,,"'+2.0%, +12.0%",Dwarves Allied Unit(s),L02,Flawless Special Effects List!B92,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Elves,,"'+2.0%, +12.0%",Elves Allied Unit(s),L02,Flawless Special Effects List!B93,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Evil Men,,"'+2.0%, +12.0%",Evil Men Allied Unit(s),L02,Flawless Special Effects List!B94,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Men,,"'+2.0%, +12.0%",Men Allied Unit(s),L02,Flawless Special Effects List!B95,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Orcs,,"'+2.0%, +12.0%",Orcs Allied Unit(s),L02,Flawless Special Effects List!B96,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Soldiers,,"'+2.0%, +12.0%",Allied Melee Units,L02,Flawless Special Effects List!B97,1.0-era reference; Test 5 unverified
+,,Flawless,Might of Uruk-hai,,"'+2.0%, +12.0%",Uruk-hai Allied Unit(s),L02,Flawless Special Effects List!B98,1.0-era reference; Test 5 unverified
+,,Flawless,Mind Split,,"50.0%, 26.6%, 160.0%",After the Commander Performs a Normal Attack,L02,Flawless Special Effects List!B99,1.0-era reference; Test 5 unverified
+,,Flawless,Mindfulness,,"'+2.0, +12.0",Commander,L02,Flawless Special Effects List!B100,1.0-era reference; Test 5 unverified
+,,Flawless,Motivate,,"'+2.0%, +12.0%, 1",After the Commander Attacks | 1 Allied Unit(s),L02,Flawless Special Effects List!B101,1.0-era reference; Test 5 unverified
+,,Flawless,Mounted Unit Supply,,"6.0%, 36.0%",Allied Mounted Units | Each Round,L02,Flawless Special Effects List!B102,1.0-era reference; Test 5 unverified
+,,Flawless,Opportune Strike,,"16.7%, 100.0%",Each Round | Allied Units,L02,Flawless Special Effects List!B103,1.0-era reference; Test 5 unverified
+,,Flawless,Orcish Armour,,"'-3, -20, -2.0%, -12.0%",Allied Orcs Unit(s),L02,Flawless Special Effects List!B104,1.0-era reference; Test 5 unverified
+,,Flawless,Orcish Overlord,,"'-8.3%, -50.0%",Allied Orcs Unit(s),L02,Flawless Special Effects List!B105,1.0-era reference; Test 5 unverified
+,,Flawless,Panic,,"8.3%, 50.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Special Effects List!B106,1.0-era reference; Test 5 unverified
+,,Flawless,Plated Armour,,"'+8.0, +48.0, 1, 8",Allied Unit with Highest Defense,L02,Flawless Special Effects List!B107,1.0-era reference; Test 5 unverified
+,,Flawless,Poison Coating,,"'+5.0%, +30.0%",First 5 Round(s) | Allied Commander,L02,Flawless Special Effects List!B108,1.0-era reference; Test 5 unverified
+,,Flawless,Power of Immortality,,"'+2.0%, +12.0%",Undead Allied Unit(s),L02,Flawless Special Effects List!B109,1.0-era reference; Test 5 unverified
+,,Flawless,Rear Reinforcement,,"6.0%, 36.0%",Allied Ranged Units,L02,Flawless Special Effects List!B110,1.0-era reference; Test 5 unverified
+,,Flawless,Reckoning,,"100.0%, 600.0%",Every 5 Round(s) | Against Target with the Lowest Defence,L02,Flawless Special Effects List!B111,1.0-era reference; Test 5 unverified
+,,Flawless,Rend,,"3.0%, 18.0%",Allied Army,L02,Flawless Special Effects List!B112,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Archers,,"'+4, +24",Army,L02,Flawless Special Effects List!B113,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Dwarves,,"'+4, +24",Army,L02,Flawless Special Effects List!B114,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Elves,,"'+4, +24",Army,L02,Flawless Special Effects List!B115,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Evil Men,,"'+4, +24",Army,L02,Flawless Special Effects List!B116,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Giants,,"'+4, +24",Army,L02,Flawless Special Effects List!B117,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Men,,"'+4, +24",Army,L02,Flawless Special Effects List!B118,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Soldiers,,"'+4, +24",Army,L02,Flawless Special Effects List!B119,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Trolls,,"'+4, +24",Army,L02,Flawless Special Effects List!B120,1.0-era reference; Test 5 unverified
+,,Flawless,Resilience of Uruk-hai,,"'+4, +24",Army,L02,Flawless Special Effects List!B121,1.0-era reference; Test 5 unverified
+,,Flawless,Resistance,,"'-5.0%, -30.0%",All Allies,L02,Flawless Special Effects List!B122,1.0-era reference; Test 5 unverified
+,,Flawless,Resolve of Dwarves,,"50.0%, 100.0%",Each Round | Dwarven Units,L02,Flawless Special Effects List!B123,1.0-era reference; Test 5 unverified
+,,Flawless,Resolve of Elves,,"50.0%, 100.0%",Each Round | Elven Units,L02,Flawless Special Effects List!B124,1.0-era reference; Test 5 unverified
+,,Flawless,Resolve of Men,,"50.0%, 100.0%",Each Round | Men Units,L02,Flawless Special Effects List!B125,1.0-era reference; Test 5 unverified
+,,Flawless,Resolve of Uruk-hai,,"50.0%, 100.0%",Each Round | Uruk-hai Units,L02,Flawless Special Effects List!B126,1.0-era reference; Test 5 unverified
+,,Flawless,Resurrection,,"10.0%, 60.0%",1 Allied Target | Each Round,L02,Flawless Special Effects List!B127,1.0-era reference; Test 5 unverified
+,,Flawless,Retaliate,,"35.0%, 60.0%, 70.0%",Allied Melee Units,L02,Flawless Special Effects List!B128,1.0-era reference; Test 5 unverified
+,,Flawless,Riders' Rush,,"'+3, +18",Army,L02,Flawless Special Effects List!B129,1.0-era reference; Test 5 unverified
+,,Flawless,Scorch,,"50.0%, 26.6%, 160.0%",Commander,L02,Flawless Special Effects List!B130,1.0-era reference; Test 5 unverified
+,,Flawless,Second Wind,,"11.6%, 70.0%",Round 4 | All Allies,L02,Flawless Special Effects List!B131,1.0-era reference; Test 5 unverified
+,,Flawless,Serenity,,"'-1.5%, -9.0%",While defending | Allied Units,L02,Flawless Special Effects List!B132,1.0-era reference; Test 5 unverified
+,,Flawless,Sharp Point,,"5.0%, 30.0%",Allied Commander,L02,Flawless Special Effects List!B133,1.0-era reference; Test 5 unverified
+,,Flawless,Shock,,"10.0%, 60.0%",First 1 round(s) of battle | All Enemies,L02,Flawless Special Effects List!B134,1.0-era reference; Test 5 unverified
+,,Flawless,Significant Protection,,"'+5.0, +30.0",Allied Units(s) with the Lowest Defense,L02,Flawless Special Effects List!B135,1.0-era reference; Test 5 unverified
+,,Flawless,Southern Leader,,"'+1.0%, +6.0%",Commaner,L02,Flawless Special Effects List!B136,1.0-era reference; Test 5 unverified
+,,Flawless,Specialist,,"'+2.5%, +15.0%, 2.5%, -15.0%",Commander,L02,Flawless Special Effects List!B137,1.0-era reference; Test 5 unverified
+,,Flawless,Spirit of Adventure,,"'+4.0, +24.0",Allied Unit(s),L02,Flawless Special Effects List!B138,1.0-era reference; Test 5 unverified
+,,Flawless,Spirits Awaken,,"'-8.3%, -50.0%, +8.3%, +50.0%",Allied Undead Units,L02,Flawless Special Effects List!B139,1.0-era reference; Test 5 unverified
+,,Flawless,Strength from Dexterity,,"'+2.0, 12.0",Commander,L02,Flawless Special Effects List!B140,1.0-era reference; Test 5 unverified
+,,Flawless,Strip Armour,,"50.0%, -8.3%, -50.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Flawless Special Effects List!B141,1.0-era reference; Test 5 unverified
+,,Flawless,Tactical Manoeuvers,,"'-3.0%, -18.0%",First 3 Round(s) | Allied Units,L02,Flawless Special Effects List!B142,1.0-era reference; Test 5 unverified
+,,Flawless,Tactical Mark,,"5.0%, 30.0%",First 3 Round(s) | All Allies,L02,Flawless Special Effects List!B143,1.0-era reference; Test 5 unverified
+,,Flawless,Tactical Retreat,,"'-5.0%, -30%",Round 6 Onwards | Allied Units,L02,Flawless Special Effects List!B144,1.0-era reference; Test 5 unverified
+,,Flawless,Terror,,"10.0%, 60.0%",First 1 Round(s) | Enemy Commander,L02,Flawless Special Effects List!B145,1.0-era reference; Test 5 unverified
+,,Flawless,The Pathbreaker,,"'+3.3, +20.0, +3.3, +20.0",Commander,L02,Flawless Special Effects List!B146,1.0-era reference; Test 5 unverified
+,,Flawless,Toxin,,"80.0%, 480%",Each 5 Round(s) | Against Target with the Highest Defense,L02,Flawless Special Effects List!B147,1.0-era reference; Test 5 unverified
+,,Flawless,Tranquility,,"5.0%, 30.0%",Every 3 Round(s) | All Allied Units | 3 Allied Unit(s),L02,Flawless Special Effects List!B148,1.0-era reference; Test 5 unverified
+,,Flawless,Trauma,,"5.0%, 30.0%, 1",After the Commander Attacks | Against Enemy Target,L02,Flawless Special Effects List!B149,1.0-era reference; Test 5 unverified
+,,Flawless,Trolls' Command,,"'+7.5%, +45.0%, 1",Each 2 Round(s) | 1 Troll(s),L02,Flawless Special Effects List!B150,1.0-era reference; Test 5 unverified
+,,Flawless,Undying Toughness,,"'-1.5%, -9.0%",Undead Allied Unit(s),L02,Flawless Special Effects List!B151,1.0-era reference; Test 5 unverified
+,,Flawless,Unity,,"'+5, +30",Commander,L02,Flawless Special Effects List!B152,1.0-era reference; Test 5 unverified
+,,Flawless,Unwavering,,"15.0%, 90.0%",Allied Commander,L02,Flawless Special Effects List!B153,1.0-era reference; Test 5 unverified
+,,Flawless,Uruk-hai Armor,,"'-20.0, -2.0%, -12.0%",Allied Uruk-hai Unit(s),L02,Flawless Special Effects List!B154,1.0-era reference; Test 5 unverified
+,,Flawless,Uruk-hai's Command,,"'+9.0%, +45.0%, 1",Each 2 Round(s) | 2 Uruk-hai Allied Unit(s),L02,Flawless Special Effects List!B155,1.0-era reference; Test 5 unverified
+,,Flawless,Venom,,"35.0%, 17.3%, 104.0%",After the Commander Performs a Normal Attack,L02,Flawless Special Effects List!B156,1.0-era reference; Test 5 unverified
+,,Flawless,Vulnerability,,"'-5.8%, -35.0%",First 2 Round(s) | Against All Enemies,L02,Flawless Special Effects List!B157,1.0-era reference; Test 5 unverified
+,,Flawless,War Cry,,"'+3.0%, +18.0%",First 2 Round(s) | All Allies,L02,Flawless Special Effects List!B158,1.0-era reference; Test 5 unverified
+,,Flawless,Winderland Threats,,"'+4.0%, +24.0%",Evil Men,L02,Flawless Special Effects List!B159,1.0-era reference; Test 5 unverified
+,,Flawless,Woodland Protection,,"50.0%, 100.0%",Preparation 5 | Each Round | Allied Beast,L02,Flawless Special Effects List!B160,1.0-era reference; Test 5 unverified
+,,Flawless,Wound Treatment,,"'+2.0%, +12.0%",All Allied Units,L02,Flawless Special Effects List!B161,1.0-era reference; Test 5 unverified
+,,Commander,Adventurer's Determination,,"'-0.5%, -3.0%, +0.5%, +3.0%",All Melee Units | All Ranged Units,L02,Commander Special Effects List!B2,1.0-era reference; Test 5 unverified
+,,Commander,Ancestral Strength,,"'+5.0%, +30.0%",Balin and Dwarves Units | Against Dragons and Orcs,L02,Commander Special Effects List!B3,1.0-era reference; Test 5 unverified
+,,Commander,Back to the Shadow,,"10.0%, 60.0%, 10.0%, 60.0%, -1.0%, -6.0%",After the Commander Attacks | Allied Army,L02,Commander Special Effects List!B4,1.0-era reference; Test 5 unverified
+,,Commander,Battle Dance,,"20%, +16.6%, +100.0%",Dwalin,L02,Commander Special Effects List!B5,1.0-era reference; Test 5 unverified
+,,Commander,Blessing of the High King,,"'+1.0%, +6.0%, 5, 5.0%, 30.0%",Allied Army,L02,Commander Special Effects List!B6,1.0-era reference; Test 5 unverified
+,,Commander,Bond,,"'+5.0%, +30, +5.0%, 30.0%",Arwen,L02,Commander Special Effects List!B7,1.0-era reference; Test 5 unverified
+,,Commander,Combustion,,"'+10.0%, +60.0%",Against Enemy Army,L02,Commander Special Effects List!B8,1.0-era reference; Test 5 unverified
+,,Commander,Comprehensive Tactics,,"'+4.0%, +24.0%, -4.0%, -24.0%, +10, +60.0%",Allied Orcs | Allied Evil Men | All Allies | When Allied Beasts are present,L02,Commander Special Effects List!B9,1.0-era reference; Test 5 unverified
+,,Commander,Contempt,,"'+10.0, +60.0, +4.0%, +24.0%",Berúthiel | Allied Army,L02,Commander Special Effects List!B10,1.0-era reference; Test 5 unverified
+,,Commander,Crow's Nest,,"10.0%, 60.0%, 5",Each Round | All Allies | When battling on Crossings,L02,Commander Special Effects List!B11,1.0-era reference; Test 5 unverified
+,,Commander,Curse Weaver,,"40.0%, +2.0%, +12.0%, 5",Self,L02,Commander Special Effects List!B12,1.0-era reference; Test 5 unverified
+,,Commander,Dark Ambush,,"250.0%, 1500.0%, +3.0%, 18.0%",Round 1 | Against 1 Enemy | Prioritizes Enemy Ranged Units | Against Enemy Ranged Units,L02,Commander Special Effects List!B13,1.0-era reference; Test 5 unverified
+,,Commander,Dark Ways,,"'+3.0, +18.0",Khamûl,L02,Commander Special Effects List!B14,1.0-era reference; Test 5 unverified
+,,Commander,Dual Heritage,,"10.0%, +30.0%",Allied Units,L02,Commander Special Effects List!B15,1.0-era reference; Test 5 unverified
+,,Commander,Dual Strike,,"10.0%, -30.0%, 60.0%, -180.0%",Against Enemy Target,L02,Commander Special Effects List!B16,1.0-era reference; Test 5 unverified
+,,Commander,Durin's Focus,,"150, +2.0%, +12.0%, 300, +2.0%, +12.0%, 100",,L02,Commander Special Effects List!B17,1.0-era reference; Test 5 unverified
+,,Commander,Enfeoffment,,"'+1, +6, +1, +6",Army,L02,Commander Special Effects List!B18,1.0-era reference; Test 5 unverified
+,,Commander,Exploit,,"'+2.0%, +12.0%",Reaper | Random Melee Unit,L02,Commander Special Effects List!B19,1.0-era reference; Test 5 unverified
+,,Commander,Fallen Pioneer,,"'-2.0%, -12.0%, 16.7%, 100.0%, 1.0%, 6.0%",Mounted Units | Fallen Knight | First 5 Round(s) | Each Round,L02,Commander Special Effects List!B20,1.0-era reference; Test 5 unverified
+,,Commander,Foe,,"'+8.0, +48.0, +4.0, +24.0",Commander | Against Orcs,L02,Commander Special Effects List!B21,1.0-era reference; Test 5 unverified
+,,Commander,Gondor's Inspiration,,"'+10.0%, +60.0%",Round 6 and Onwards | Allied Mannish Units,L02,Commander Special Effects List!B22,1.0-era reference; Test 5 unverified
+,,Commander,Great Deception,,"'+5.0, +30.0, -5.0, -30.0",First 2 Round(s) | Against Enemy Commander | 3 Round Onwards,L02,Commander Special Effects List!B23,1.0-era reference; Test 5 unverified
+,,Commander,Hidden Grasp,,"200, 5.0%, 30.0%, 300, +16.6%, +100.0%, 350, 3.0%, 18.0%",Every Round | Allied Army,L02,Commander Special Effects List!B24,1.0-era reference; Test 5 unverified
+,,Commander,Homeland Guardians,,"'+3.0%, +18.0%, -2.0%, -12.0%",Allied Units | Elves | Men | Dwarves,L02,Commander Special Effects List!B25,1.0-era reference; Test 5 unverified
+,,Commander,Ithilien Ambush,,"'+10.0%, +30.0%",First 2 Round(s) | Faramir and Allied Ranged Units,L02,Commander Special Effects List!B26,1.0-era reference; Test 5 unverified
+,,Commander,Kingly Inspiration,,"50.0%, +1.0%, +6.0%, 20",All Mannish Units,L02,Commander Special Effects List!B27,1.0-era reference; Test 5 unverified
+,,Commander,Lady of Light,,"20.0%, 120.0%",1 Allied Target(s),L02,Commander Special Effects List!B28,1.0-era reference; Test 5 unverified
+,,Commander,Last March,,"10.0%, 60.0%",Each Hobbits Units | Each Round,L02,Commander Special Effects List!B29,1.0-era reference; Test 5 unverified
+,,Commander,Leader of the Free Folk,,"'-2.5%, -15.0%, 3",,L02,Commander Special Effects List!B30,1.0-era reference; Test 5 unverified
+,,Commander,Like the Wind,,"10.0%, 60.0%, 200, 350",Each Round,L02,Commander Special Effects List!B31,1.0-era reference; Test 5 unverified
+,,Commander,Lord of the Mark,,"'-2.5%, -15.0%","Light Cavalry, Outriders, Cavaliers and Marshals",L02,Commander Special Effects List!B32,1.0-era reference; Test 5 unverified
+,,Commander,Master Tamer,,"10.0%, 60.0%, 1",Against Enemy Target,L02,Commander Special Effects List!B33,1.0-era reference; Test 5 unverified
+,,Commander,Mirkwood Dexterity,,"35.0%, 1, 6",,L02,Commander Special Effects List!B34,1.0-era reference; Test 5 unverified
+,,Commander,Mountain-bound,,"'+5.0%, +30.0%",Agzok,L02,Commander Special Effects List!B35,1.0-era reference; Test 5 unverified
+,,Commander,Mysterious Ritual,,"'+1.0%, +6.0%, 10",,L02,Commander Special Effects List!B36,1.0-era reference; Test 5 unverified
+,,Commander,Natural Force,,"6.0%, 30%, 10.0%, 60%, 1, 1",Commander | 1 Ally,L02,Commander Special Effects List!B37,1.0-era reference; Test 5 unverified
+,,Commander,Outburst,,"'-4.0%, -24.0%",First 4 Round(s) | Allied Units,L02,Commander Special Effects List!B38,1.0-era reference; Test 5 unverified
+,,Commander,Parley,,"10.0%, 60.0%, 3",First Round | Mouth of Sauron and Enemy Commander,L02,Commander Special Effects List!B39,1.0-era reference; Test 5 unverified
+,,Commander,Perfect Planning,,"50.0%, 100.0%",Round 4 and Onwards | Allied Dwarves Ranged Units,L02,Commander Special Effects List!B40,1.0-era reference; Test 5 unverified
+,,Commander,Pin Down,,"35.0%, 1, 6",Lurtz,L02,Commander Special Effects List!B41,1.0-era reference; Test 5 unverified
+,,Commander,Pouring Rain,,"'-3.0%, -18.0%, 1.0%, 6.0%",All Enemy Units,L02,Commander Special Effects List!B42,1.0-era reference; Test 5 unverified
+,,Commander,Primal Terror,,"4.0%, 24.0%",Each Round | Against Enemy Mounted Units,L02,Commander Special Effects List!B43,1.0-era reference; Test 5 unverified
+,,Commander,Pyromaniac,,"'+2.0%, +12.0%, 10",This Commander,L02,Commander Special Effects List!B44,1.0-era reference; Test 5 unverified
+,,Commander,Raging Command,,"'+3.0%, +18.0%, 9.0%, 54.0%",Orcs and Trolls | Round 8 and Onwards | Each Round | Allied Units,L02,Commander Special Effects List!B45,1.0-era reference; Test 5 unverified
+,,Commander,Relentless Vigor,,"'+1.0%, +6.0%, 10",This Commander,L02,Commander Special Effects List!B46,1.0-era reference; Test 5 unverified
+,,Commander,Revel in Fear,,"150, +1.0%, +6.0%, 300, +1.0%, +6.0%, 150, -1.0%, -6.0%, 300, -1.0%, -6.0%",Allied Army,L02,Commander Special Effects List!B47,1.0-era reference; Test 5 unverified
+,,Commander,Seeing Red,,"'-5.0, -30.0, 10.0%, 60.0%",Allied Army,L02,Commander Special Effects List!B48,1.0-era reference; Test 5 unverified
+,,Commander,Shieldmaiden's Cover,,"'-5.0%, -30.0%",First 4 Round(s) | Melee Units,L02,Commander Special Effects List!B49,1.0-era reference; Test 5 unverified
+,,Commander,Siege Tactics,,"3.0%, +18.0%",Allied Orcs and Trolls,L02,Commander Special Effects List!B50,1.0-era reference; Test 5 unverified
+,,Commander,Silver Tongue,,"16.7%, 100.0%, 1, 6",First Round,L02,Commander Special Effects List!B51,1.0-era reference; Test 5 unverified
+,,Commander,Sindar Nobility,,"'-3.0%, -18.0%",Elves Units,L02,Commander Special Effects List!B52,1.0-era reference; Test 5 unverified
+,,Commander,Slayer of Orcs,,"'+15.0%, +90.0%, -1.0%, -6.0%",Thorin | Allied Army,L02,Commander Special Effects List!B53,1.0-era reference; Test 5 unverified
+,,Commander,Steward's Hubris,,"'-3.0%, -18.0%","Militia, Spearmen and Guards of the Tower",L02,Commander Special Effects List!B54,1.0-era reference; Test 5 unverified
+,,Commander,Sting is my Name,,"11.7%, 70.0%",First 2 Round(s) | Allied Army,L02,Commander Special Effects List!B55,1.0-era reference; Test 5 unverified
+,,Commander,Sudden Strike,,"'-5.0, -30.0, 1, -1.0, -6.0, 20.0%",,L02,Commander Special Effects List!B56,1.0-era reference; Test 5 unverified
+,,Commander,Sun and Moon's Splendour,,"15.0%, 90.0%, 1, 15.0%, 90.0%",,L02,Commander Special Effects List!B57,1.0-era reference; Test 5 unverified
+,,Commander,Tender of Beasts,,"'+5.0%, +30.0%",Allied Beast Units,L02,Commander Special Effects List!B58,1.0-era reference; Test 5 unverified
+,,Commander,The Way is Shut,,"70.0%, 420.0%, 1",First Round | Against All Enemy,L02,Commander Special Effects List!B59,1.0-era reference; Test 5 unverified
+,,Commander,Throng-cleaver,,"11.6%, 70.0%",Against Enemy Army,L02,Commander Special Effects List!B60,1.0-era reference; Test 5 unverified
+,,Commander,Troll Wall,,"'-6.0%, -24.0%",When Each Round Begins | When Allied Trolls are present | All Allied Units Except Trolls,L02,Commander Special Effects List!B61,1.0-era reference; Test 5 unverified
+,,Commander,Undómiel,,"5.0%, 30.0%",Every Round | Allied Army | Allied Mannish Unit with Highest Defence,L02,Commander Special Effects List!B62,1.0-era reference; Test 5 unverified
+,,Commander,Unrestrained Power,,"60.0%, 1, 6",,L02,Commander Special Effects List!B63,1.0-era reference; Test 5 unverified
+,,Commander,Unspeakable Horror,,"5.0%, 30.0%",Each Round | Against 3 Enemy Target(s),L02,Commander Special Effects List!B64,1.0-era reference; Test 5 unverified
+,,Commander,Unstoppable Assault,,"1, 6",6 Round Onwards,L02,Commander Special Effects List!B65,1.0-era reference; Test 5 unverified
+,,Commander,Unyielding,,"16.7%, 100.0%",Each Round | Allied Men Units,L02,Commander Special Effects List!B66,1.0-era reference; Test 5 unverified
+,,Commander,War Dance,,"15.0%, 90.0%",First 3 Round(s) | Allied Army,L02,Commander Special Effects List!B67,1.0-era reference; Test 5 unverified
+,,Commander,War Veteran,,"'+4.3, +26.0",Orcs,L02,Commander Special Effects List!B68,1.0-era reference; Test 5 unverified
+,,Commander,Warden of the Forest,,"'+5.0, +30.0",Elves Units,L02,Commander Special Effects List!B69,1.0-era reference; Test 5 unverified
+,,Commander,Warg Leader,,"'+5.0, +30.0",Sharku,L02,Commander Special Effects List!B70,1.0-era reference; Test 5 unverified
+,,Commander,Wise Guidance,,"1, 5.0%, 30.0%, +5.0, +30.0, 1",Each 2 Round,L02,Commander Special Effects List!B71,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,0,'+3,Commander,L02,Golden Stars Exquisite Items!C2,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,1,'+6,Commander,L02,Golden Stars Exquisite Items!C3,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,2,'+9,Commander,L02,Golden Stars Exquisite Items!C4,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,3,'+12,Commander,L02,Golden Stars Exquisite Items!C5,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,4,'+15,Commander,L02,Golden Stars Exquisite Items!C6,1.0-era reference; Test 5 unverified
+,,Exquisite,Attunement,5,'+18,Commander,L02,Golden Stars Exquisite Items!C7,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,0,'+3.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C8,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,1,'+6.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C9,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,2,'+9.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C10,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,3,'+12.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C11,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,4,'+15.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C12,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane fo Dwarves,5,'+18.0%,Enemy Dwarves Units,L02,Golden Stars Exquisite Items!C13,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,0,'+3.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C14,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,1,'+6.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C15,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,2,'+9.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C16,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,3,'+12.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C17,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,4,'+15.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C18,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Archers,5,'+18.0%,Enemy Ranged Units,L02,Golden Stars Exquisite Items!C19,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,0,'+3.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C20,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,1,'+6.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C21,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,2,'+9.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C22,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,3,'+12.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C23,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,4,'+15.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C24,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Mounted Units,5,'+18.0%,Enemy Mounted Units,L02,Golden Stars Exquisite Items!C25,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,0,'+3.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C26,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,1,'+6.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C27,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,2,'+9.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C28,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,3,'+12.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C29,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,4,'+15.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C30,1.0-era reference; Test 5 unverified
+,,Exquisite,Bane of Orcs,5,'+18.0%,Enemy Orcs Units,L02,Golden Stars Exquisite Items!C31,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,0,"35.0%, 17.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C32,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,1,"35.0%, 34.7%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C33,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,2,"35.0%, 52.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C34,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,3,"35.0%, 69.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C35,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,4,"35.0%, 86.7%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C36,1.0-era reference; Test 5 unverified
+,,Exquisite,Blaze,5,"35.0%, 104.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C37,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,0,'-10.0%,Knight,L02,Golden Stars Exquisite Items!C38,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,1,'-20.0%,Knight,L02,Golden Stars Exquisite Items!C39,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,2,'-30.0%,Knight,L02,Golden Stars Exquisite Items!C40,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,3,'-40.0%,Knight,L02,Golden Stars Exquisite Items!C41,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,4,'-50.0%,Knight,L02,Golden Stars Exquisite Items!C42,1.0-era reference; Test 5 unverified
+,,Exquisite,Blinding Barrier,5,'-60.0%,Knight,L02,Golden Stars Exquisite Items!C43,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,0,15.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C44,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,1,30.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C45,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,2,45.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C46,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,3,60.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C47,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,4,75.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C48,1.0-era reference; Test 5 unverified
+,,Exquisite,Blood Rush,5,90.0%,Each Round | Brawler,L02,Golden Stars Exquisite Items!C49,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,0,"50.0%, -6.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C50,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,1,"50.0%, -12.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C51,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,2,"50.0%, -18.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C52,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,3,"50.0%, -24.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C53,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,4,"50.0%, -30.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C54,1.0-era reference; Test 5 unverified
+,,Exquisite,Concussion,5,"50.0%, -36.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C55,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,0,'+3,Commander,L02,Golden Stars Exquisite Items!C56,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,1,'+6,Commander,L02,Golden Stars Exquisite Items!C57,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,2,'+9,Commander,L02,Golden Stars Exquisite Items!C58,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,3,'+12,Commander,L02,Golden Stars Exquisite Items!C59,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,4,'+15,Commander,L02,Golden Stars Exquisite Items!C60,1.0-era reference; Test 5 unverified
+,,Exquisite,Deftness,5,'+18,Commander,L02,Golden Stars Exquisite Items!C61,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,0,'+5.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C62,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,1,'+10.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C63,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,2,'+15.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C64,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,3,'+20.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C65,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,4,'+25.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C66,1.0-era reference; Test 5 unverified
+,,Exquisite,Devastate,5,'+30.0%,Sapper and Breaker,L02,Golden Stars Exquisite Items!C67,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,0,'+5.0%,Brute,L02,Golden Stars Exquisite Items!C68,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,1,'+10.0%,Brute,L02,Golden Stars Exquisite Items!C69,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,2,'+15.0%,Brute,L02,Golden Stars Exquisite Items!C70,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,3,'+20.0%,Brute,L02,Golden Stars Exquisite Items!C71,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,4,'+25.0%,Brute,L02,Golden Stars Exquisite Items!C72,1.0-era reference; Test 5 unverified
+,,Exquisite,Disgust,5,'+30.0%,Brute,L02,Golden Stars Exquisite Items!C73,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,0,2.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C74,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,1,4.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C75,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,2,6.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C76,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,3,8.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C77,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,4,10.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C78,1.0-era reference; Test 5 unverified
+,,Exquisite,Double Throw,5,12.0%,Axe Thrower,L02,Golden Stars Exquisite Items!C79,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,0,'+5.0%,Goat Rider,L02,Golden Stars Exquisite Items!C80,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,1,'+10.0%,Goat Rider,L02,Golden Stars Exquisite Items!C81,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,2,'+15.0%,Goat Rider,L02,Golden Stars Exquisite Items!C82,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,3,'+20.0%,Goat Rider,L02,Golden Stars Exquisite Items!C83,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,4,'+25.0%,Goat Rider,L02,Golden Stars Exquisite Items!C84,1.0-era reference; Test 5 unverified
+,,Exquisite,Dragon Slaying,5,'+30.0%,Goat Rider,L02,Golden Stars Exquisite Items!C85,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,0,"8.3%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C86,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,1,"16.7%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C87,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,2,"25.0%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C88,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,3,"33.3%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C89,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,4,"41.7%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C90,1.0-era reference; Test 5 unverified
+,,Exquisite,Dread,5,"50.0%, 1",Each 3 Round(s) | Against 1 Enemy Unit(s),L02,Golden Stars Exquisite Items!C91,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,0,'+2,Army,L02,Golden Stars Exquisite Items!C92,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,1,'+4,Army,L02,Golden Stars Exquisite Items!C93,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,2,'+6,Army,L02,Golden Stars Exquisite Items!C94,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,3,'+8,Army,L02,Golden Stars Exquisite Items!C95,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,4,'+10,Army,L02,Golden Stars Exquisite Items!C96,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarven Training,5,'+12,Army,L02,Golden Stars Exquisite Items!C97,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,0,'+1.5%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C98,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,1,'+3.0%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C99,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,2,'+4.5%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C100,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,3,'+6.0%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C101,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,4,'+7.5%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C102,1.0-era reference; Test 5 unverified
+,,Exquisite,Dwarves Strength,5,'+9.0%,Dwarves Allied Unit(s),L02,Golden Stars Exquisite Items!C103,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,0,'+2.0%,Skirmisher,L02,Golden Stars Exquisite Items!C104,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,1,'+4.0%,Skirmisher,L02,Golden Stars Exquisite Items!C105,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,2,'+6.0%,Skirmisher,L02,Golden Stars Exquisite Items!C106,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,3,'+8.0%,Skirmisher,L02,Golden Stars Exquisite Items!C107,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,4,'+10.0%,Skirmisher,L02,Golden Stars Exquisite Items!C108,1.0-era reference; Test 5 unverified
+,,Exquisite,Eastern Spear,5,'+12.0%,Skirmisher,L02,Golden Stars Exquisite Items!C109,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,0,'+2,Army,L02,Golden Stars Exquisite Items!C110,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,1,'+4,Army,L02,Golden Stars Exquisite Items!C111,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,2,'+6,Army,L02,Golden Stars Exquisite Items!C112,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,3,'+8,Army,L02,Golden Stars Exquisite Items!C113,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,4,'+10,Army,L02,Golden Stars Exquisite Items!C114,1.0-era reference; Test 5 unverified
+,,Exquisite,Elven Craftsmanship,5,'+12,Army,L02,Golden Stars Exquisite Items!C115,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,0,'+1.5%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C116,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,1,'+3.0%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C117,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,2,'+4.5%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C118,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,3,'+6.0%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C119,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,4,'+7.5%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C120,1.0-era reference; Test 5 unverified
+,,Exquisite,Elves Strength,5,'+9.0%,Elves Allied Unit(s),L02,Golden Stars Exquisite Items!C121,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,0,'+4,Army,L02,Golden Stars Exquisite Items!C122,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,1,'+8,Army,L02,Golden Stars Exquisite Items!C123,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,2,'+12,Army,L02,Golden Stars Exquisite Items!C124,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,3,'+16,Army,L02,Golden Stars Exquisite Items!C125,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,4,'+20,Army,L02,Golden Stars Exquisite Items!C126,1.0-era reference; Test 5 unverified
+,,Exquisite,Ents' March,5,'+24,Army,L02,Golden Stars Exquisite Items!C127,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,0,'+1.5%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C128,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,1,'+3.0%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C129,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,2,'+4.5%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C130,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,3,'+6.0%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C131,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,4,'+7.5%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C132,1.0-era reference; Test 5 unverified
+,,Exquisite,Evil Men Strength,5,'+9.0%,Evil Men Allied Unit(s),L02,Golden Stars Exquisite Items!C133,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,0,'-10.0%,All Allies,L02,Golden Stars Exquisite Items!C134,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,1,'-20.0%,All Allies,L02,Golden Stars Exquisite Items!C135,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,2,'-30.0%,All Allies,L02,Golden Stars Exquisite Items!C136,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,3,'-40.0%,All Allies,L02,Golden Stars Exquisite Items!C137,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,4,'-50.0%,All Allies,L02,Golden Stars Exquisite Items!C138,1.0-era reference; Test 5 unverified
+,,Exquisite,Fire Protection,5,'-60.0%,All Allies,L02,Golden Stars Exquisite Items!C139,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,0,5.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C140,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,1,10.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C141,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,2,15.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C142,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,3,20.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C143,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,4,25.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C144,1.0-era reference; Test 5 unverified
+,,Exquisite,Flay,5,30.0%,First 4 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C145,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,0,'-10.0%,All Allies,L02,Golden Stars Exquisite Items!C146,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,1,'-20.0%,All Allies,L02,Golden Stars Exquisite Items!C147,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,2,'-30.0%,All Allies,L02,Golden Stars Exquisite Items!C148,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,3,'-40.0%,All Allies,L02,Golden Stars Exquisite Items!C149,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,4,'-50.0%,All Allies,L02,Golden Stars Exquisite Items!C150,1.0-era reference; Test 5 unverified
+,,Exquisite,Focus Protection,5,'-60.0%,All Allies,L02,Golden Stars Exquisite Items!C151,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,0,'+3,Commander,L02,Golden Stars Exquisite Items!C152,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,1,'+6,Commander,L02,Golden Stars Exquisite Items!C153,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,2,'+9,Commander,L02,Golden Stars Exquisite Items!C154,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,3,'+12,Commander,L02,Golden Stars Exquisite Items!C155,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,4,'+15,Commander,L02,Golden Stars Exquisite Items!C156,1.0-era reference; Test 5 unverified
+,,Exquisite,Gallant,5,'+18,Commander,L02,Golden Stars Exquisite Items!C157,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,0,'+10.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C158,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,1,'+20.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C159,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,2,'+30.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C160,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,3,'+40.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C161,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,4,'+50.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C162,1.0-era reference; Test 5 unverified
+,,Exquisite,Grinding Assault,5,'+60.0%,Light Cavalry,L02,Golden Stars Exquisite Items!C163,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,0,"'+5.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C164,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,1,"'+10.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C165,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,2,"'+15.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C166,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,3,"'+20.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C167,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,4,"'+25.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C168,1.0-era reference; Test 5 unverified
+,,Exquisite,Guard,5,"'+30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C169,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,0,'+2,Army,L02,Golden Stars Exquisite Items!C170,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,1,'+4,Army,L02,Golden Stars Exquisite Items!C171,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,2,'+6,Army,L02,Golden Stars Exquisite Items!C172,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,3,'+8,Army,L02,Golden Stars Exquisite Items!C173,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,4,'+10,Army,L02,Golden Stars Exquisite Items!C174,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Dwarves,5,'+12,Army,L02,Golden Stars Exquisite Items!C175,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,0,'+2,Army,L02,Golden Stars Exquisite Items!C176,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,1,'+4,Army,L02,Golden Stars Exquisite Items!C177,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,2,'+6,Army,L02,Golden Stars Exquisite Items!C178,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,3,'+8,Army,L02,Golden Stars Exquisite Items!C179,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,4,'+10,Army,L02,Golden Stars Exquisite Items!C180,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Soldiers,5,'+12,Army,L02,Golden Stars Exquisite Items!C181,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,0,'+2,Army,L02,Golden Stars Exquisite Items!C182,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,1,'+4,Army,L02,Golden Stars Exquisite Items!C183,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,2,'+6,Army,L02,Golden Stars Exquisite Items!C184,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,3,'+8,Army,L02,Golden Stars Exquisite Items!C185,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,4,'+10,Army,L02,Golden Stars Exquisite Items!C186,1.0-era reference; Test 5 unverified
+,,Exquisite,Haste of Uruk-hai,5,'+12,Army,L02,Golden Stars Exquisite Items!C187,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,0,15.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C188,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,1,30.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C189,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,2,45.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C190,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,3,60.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C191,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,4,75.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C192,1.0-era reference; Test 5 unverified
+,,Exquisite,Hunter's Mark,5,90.0%,First 3 Round(s) | All Allied Units and Commander | Each Round,L02,Golden Stars Exquisite Items!C193,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,0,"16.7%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C194,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,1,"33.3%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C195,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,2,"50.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C196,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,3,"66.7%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C197,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,4,"83.3%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C198,1.0-era reference; Test 5 unverified
+,,Exquisite,Hysteria,5,"100.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C199,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,0,'+5.0%,Ranger,L02,Golden Stars Exquisite Items!C200,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,1,'+10.0%,Ranger,L02,Golden Stars Exquisite Items!C201,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,2,'+15.0%,Ranger,L02,Golden Stars Exquisite Items!C202,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,3,'+20.0%,Ranger,L02,Golden Stars Exquisite Items!C203,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,4,'+25.0%,Ranger,L02,Golden Stars Exquisite Items!C204,1.0-era reference; Test 5 unverified
+,,Exquisite,Last Will,5,'+30.0%,Ranger,L02,Golden Stars Exquisite Items!C205,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,0,"'-7.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C206,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,1,"'-14.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C207,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,2,"'-21.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C208,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,3,"'-28.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C209,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,4,"'-35.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C210,1.0-era reference; Test 5 unverified
+,,Exquisite,Manipulate,5,"'-42.0%, 1",Every 2 Round(s) | Against 1 Enemy Target(s),L02,Golden Stars Exquisite Items!C211,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,0,'+2.0%,Army,L02,Golden Stars Exquisite Items!C212,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,1,'+4.0%,Army,L02,Golden Stars Exquisite Items!C213,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,2,'+6.0%,Army,L02,Golden Stars Exquisite Items!C214,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,3,'+8.0%,Army,L02,Golden Stars Exquisite Items!C215,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,4,'+10.0%,Army,L02,Golden Stars Exquisite Items!C216,1.0-era reference; Test 5 unverified
+,,Exquisite,Manoeuver,5,'+12.0%,Army,L02,Golden Stars Exquisite Items!C217,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,0,'+2.0%,Army,L02,Golden Stars Exquisite Items!C218,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,1,'+4.0%,Army,L02,Golden Stars Exquisite Items!C219,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,2,'+6.0%,Army,L02,Golden Stars Exquisite Items!C220,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,3,'+8.0%,Army,L02,Golden Stars Exquisite Items!C221,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,4,'+10.0%,Army,L02,Golden Stars Exquisite Items!C222,1.0-era reference; Test 5 unverified
+,,Exquisite,March Haste,5,'+12.0%,Army,L02,Golden Stars Exquisite Items!C223,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,0,'+1.5%,Allied Melee Units,L02,Golden Stars Exquisite Items!C224,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,1,'+3.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C225,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,2,'+4.5%,Allied Melee Units,L02,Golden Stars Exquisite Items!C226,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,3,'+6.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C227,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,4,'+7.5%,Allied Melee Units,L02,Golden Stars Exquisite Items!C228,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Might,5,'+9.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C229,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,0,'-1.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C230,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,1,'-2.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C231,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,2,'-3.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C232,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,3,'-4.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C233,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,4,'-5.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C234,1.0-era reference; Test 5 unverified
+,,Exquisite,Melee Vigour,5,'-6.0%,Allied Melee Units,L02,Golden Stars Exquisite Items!C235,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,0,'+1.5%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C236,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,1,'+3.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C237,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,2,'+4.5%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C238,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,3,'+6.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C239,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,4,'+7.5%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C240,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Strength,5,'+9.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C241,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,0,'-1.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C242,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,1,'-2.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C243,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,2,'-3.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C244,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,3,'-4.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C245,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,4,'-5.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C246,1.0-era reference; Test 5 unverified
+,,Exquisite,Men Vigour,5,'-6.0%,Men Allied Unit(s),L02,Golden Stars Exquisite Items!C247,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,0,20.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C248,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,1,40.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C249,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,2,60.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C250,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,3,80.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C251,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,4,100.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C252,1.0-era reference; Test 5 unverified
+,,Exquisite,Mend,5,120.0%,Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C253,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,0,'+1.5%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C254,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,1,'+3.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C255,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,2,'+4.5%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C256,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,3,'+6.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C257,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,4,'+7.5%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C258,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Might,5,'+9.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C259,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,0,'+2,Army,L02,Golden Stars Exquisite Items!C260,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,1,'+4,Army,L02,Golden Stars Exquisite Items!C261,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,2,'+6,Army,L02,Golden Stars Exquisite Items!C262,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,3,'+8,Army,L02,Golden Stars Exquisite Items!C263,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,4,'+10,Army,L02,Golden Stars Exquisite Items!C264,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Superiority,5,'+12,Army,L02,Golden Stars Exquisite Items!C265,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,0,'-1.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C266,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,1,'-2.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C267,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,2,'-3.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C268,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,3,'-4.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C269,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,4,'-5.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C270,1.0-era reference; Test 5 unverified
+,,Exquisite,Mounted Vigour,5,'-6.0%,Allied Mounted Units,L02,Golden Stars Exquisite Items!C271,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,0,'+1.5%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C272,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,1,'+3.0%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C273,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,2,'+4.5%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C274,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,3,'+6.0%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C275,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,4,'+7.5%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C276,1.0-era reference; Test 5 unverified
+,,Exquisite,Orcs Strength,5,'+9.0%,Orcs Allied Unit(s),L02,Golden Stars Exquisite Items!C277,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,0,"'+1, +1, +1, -1",Army,L02,Golden Stars Exquisite Items!C278,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,1,"'+2, +2, +2, -2",Army,L02,Golden Stars Exquisite Items!C279,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,2,"'+3, +3, +3, -3",Army,L02,Golden Stars Exquisite Items!C280,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,3,"'+4, +4, +4, -4",Army,L02,Golden Stars Exquisite Items!C281,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,4,"'+5, +5, +5, -5",Army,L02,Golden Stars Exquisite Items!C282,1.0-era reference; Test 5 unverified
+,,Exquisite,Overconfidence,5,"'+6, +6, +6, -6",Army,L02,Golden Stars Exquisite Items!C283,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,0,"50.0%, 26.6%",Commander,L02,Golden Stars Exquisite Items!C284,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,1,"50.0%, 53.3%",Commander,L02,Golden Stars Exquisite Items!C285,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,2,"50.0%, 80.0%",Commander,L02,Golden Stars Exquisite Items!C286,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,3,"50.0%, 106.7%",Commander,L02,Golden Stars Exquisite Items!C287,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,4,"50.0%, 133.3%",Commander,L02,Golden Stars Exquisite Items!C288,1.0-era reference; Test 5 unverified
+,,Exquisite,Pierce,5,"50.0%, 160.0%",Commander,L02,Golden Stars Exquisite Items!C289,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,0,'+2.0%,Allied Commander,L02,Golden Stars Exquisite Items!C290,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,1,'+4.0%,Allied Commander,L02,Golden Stars Exquisite Items!C291,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,2,'+6.0%,Allied Commander,L02,Golden Stars Exquisite Items!C292,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,3,'+8.0%,Allied Commander,L02,Golden Stars Exquisite Items!C293,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,4,'+10.0%,Allied Commander,L02,Golden Stars Exquisite Items!C294,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison,5,'+12.0%,Allied Commander,L02,Golden Stars Exquisite Items!C295,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,0,'-10.0%,All Allies,L02,Golden Stars Exquisite Items!C296,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,1,'-20.0%,All Allies,L02,Golden Stars Exquisite Items!C297,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,2,'-30.0%,All Allies,L02,Golden Stars Exquisite Items!C298,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,3,'-40.0%,All Allies,L02,Golden Stars Exquisite Items!C299,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,4,'-50.0%,All Allies,L02,Golden Stars Exquisite Items!C300,1.0-era reference; Test 5 unverified
+,,Exquisite,Poison Protection,5,'-60.0%,All Allies,L02,Golden Stars Exquisite Items!C301,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,0,'+1.5%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C302,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,1,'+3.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C303,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,2,'+4.5%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C304,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,3,'+6.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C305,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,4,'+7.5%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C306,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Might,5,'+9.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C307,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,0,'-1.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C308,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,1,'-2.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C309,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,2,'-3.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C310,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,3,'-4.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C311,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,4,'-5.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C312,1.0-era reference; Test 5 unverified
+,,Exquisite,Ranged Vigour,5,'-6.0%,Allied Ranged Units,L02,Golden Stars Exquisite Items!C313,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,0,'+2.0%,Allied Commander,L02,Golden Stars Exquisite Items!C314,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,1,'+4.0%,Allied Commander,L02,Golden Stars Exquisite Items!C315,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,2,'+6.0%,Allied Commander,L02,Golden Stars Exquisite Items!C316,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,3,'+8.0%,Allied Commander,L02,Golden Stars Exquisite Items!C317,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,4,'+10.0%,Allied Commander,L02,Golden Stars Exquisite Items!C318,1.0-era reference; Test 5 unverified
+,,Exquisite,Relief,5,'+12.0%,Allied Commander,L02,Golden Stars Exquisite Items!C319,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,0,"'+5.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C320,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,1,"'+10.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C321,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,2,"'+15.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C322,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,3,"'+20.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C323,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,4,"'+25.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C324,1.0-era reference; Test 5 unverified
+,,Exquisite,Remotivate,5,"'+30.0%, 1",Every 2 Round(s) | 1 Allied Unit(s),L02,Golden Stars Exquisite Items!C325,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,0,16.7%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C326,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,1,33.3%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C327,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,2,50.0%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C328,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,3,66.7%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C329,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,4,83.3%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C330,1.0-era reference; Test 5 unverified
+,,Exquisite,Resolve,5,100.0%,First 3 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C331,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,0,'+2.0%,Allied Commander,L02,Golden Stars Exquisite Items!C332,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,1,'+4.0%,Allied Commander,L02,Golden Stars Exquisite Items!C333,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,2,'+6.0%,Allied Commander,L02,Golden Stars Exquisite Items!C334,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,3,'+8.0%,Allied Commander,L02,Golden Stars Exquisite Items!C335,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,4,'+10.0%,Allied Commander,L02,Golden Stars Exquisite Items!C336,1.0-era reference; Test 5 unverified
+,,Exquisite,Scorch,5,'+12.0%,Allied Commander,L02,Golden Stars Exquisite Items!C337,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,0,2.0%,Stalker,L02,Golden Stars Exquisite Items!C338,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,1,4.0%,Stalker,L02,Golden Stars Exquisite Items!C339,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,2,6.0%,Stalker,L02,Golden Stars Exquisite Items!C340,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,3,8.0%,Stalker,L02,Golden Stars Exquisite Items!C341,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,4,10.0%,Stalker,L02,Golden Stars Exquisite Items!C342,1.0-era reference; Test 5 unverified
+,,Exquisite,Shadow Minion,5,12.0%,Stalker,L02,Golden Stars Exquisite Items!C343,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,0,"50.0%, +5.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C344,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,1,"50.0%, +10.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C345,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,2,"50.0%, +15.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C346,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,3,"50.0%, +20.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C347,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,4,"50.0%, +25.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C348,1.0-era reference; Test 5 unverified
+,,Exquisite,Sharpshooter,5,"50.0%, +30.0%",Each Round | Marksman,L02,Golden Stars Exquisite Items!C349,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,0,"50.0%, -5.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C350,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,1,"50.0%, -10.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C351,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,2,"50.0%, -15.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C352,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,3,"50.0%, -20.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C353,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,4,"50.0%, -25.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C354,1.0-era reference; Test 5 unverified
+,,Exquisite,Shatter,5,"50.0%, -30.0%, 1",After the Commander’s Normal Attack | Against Target,L02,Golden Stars Exquisite Items!C355,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,0,10.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C356,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,1,20.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C357,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,2,30.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C358,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,3,40.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C359,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,4,50.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C360,1.0-era reference; Test 5 unverified
+,,Exquisite,Shroud,5,60.0%,3 Allied Unit(s),L02,Golden Stars Exquisite Items!C361,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,0,'+2,Army,L02,Golden Stars Exquisite Items!C362,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,1,'+4,Army,L02,Golden Stars Exquisite Items!C363,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,2,'+6,Army,L02,Golden Stars Exquisite Items!C364,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,3,'+8,Army,L02,Golden Stars Exquisite Items!C365,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,4,'+10,Army,L02,Golden Stars Exquisite Items!C366,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Dwarves,5,'+12,Army,L02,Golden Stars Exquisite Items!C367,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,0,'+2,Army,L02,Golden Stars Exquisite Items!C368,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,1,'+4,Army,L02,Golden Stars Exquisite Items!C369,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,2,'+6,Army,L02,Golden Stars Exquisite Items!C370,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,3,'+8,Army,L02,Golden Stars Exquisite Items!C371,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,4,'+10,Army,L02,Golden Stars Exquisite Items!C372,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Elves,5,'+12,Army,L02,Golden Stars Exquisite Items!C373,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,0,'+2,Army,L02,Golden Stars Exquisite Items!C374,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,1,'+4,Army,L02,Golden Stars Exquisite Items!C375,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,2,'+6,Army,L02,Golden Stars Exquisite Items!C376,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,3,'+8,Army,L02,Golden Stars Exquisite Items!C377,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,4,'+10,Army,L02,Golden Stars Exquisite Items!C378,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Evil Men,5,'+12,Army,L02,Golden Stars Exquisite Items!C379,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,0,'+3,Army,L02,Golden Stars Exquisite Items!C380,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,1,'+6,Army,L02,Golden Stars Exquisite Items!C381,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,2,'+9,Army,L02,Golden Stars Exquisite Items!C382,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,3,'+12,Army,L02,Golden Stars Exquisite Items!C383,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,4,'+15,Army,L02,Golden Stars Exquisite Items!C384,1.0-era reference; Test 5 unverified
+,,Exquisite,Siege of Uruk-hai,5,'+18,Army,L02,Golden Stars Exquisite Items!C385,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,0,"35.0%, 17.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C386,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,1,"35.0%, 34.6%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C387,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,2,"35.0%, 52.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C388,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,3,"35.0%, 69.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C389,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,4,"35.0%, 86.7%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C390,1.0-era reference; Test 5 unverified
+,,Exquisite,Smite,5,"35.0%, 104.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C391,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,0,'+3,Army,L02,Golden Stars Exquisite Items!C392,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,1,'+6,Army,L02,Golden Stars Exquisite Items!C393,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,2,'+9,Army,L02,Golden Stars Exquisite Items!C394,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,3,'+12,Army,L02,Golden Stars Exquisite Items!C395,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,4,'+15,Army,L02,Golden Stars Exquisite Items!C396,1.0-era reference; Test 5 unverified
+,,Exquisite,Spiked Armor,5,'+18,Army,L02,Golden Stars Exquisite Items!C397,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,0,'+1,Army,L02,Golden Stars Exquisite Items!C398,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,1,'+2,Army,L02,Golden Stars Exquisite Items!C399,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,2,'+3,Army,L02,Golden Stars Exquisite Items!C400,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,3,'+4,Army,L02,Golden Stars Exquisite Items!C401,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,4,'+5,Army,L02,Golden Stars Exquisite Items!C402,1.0-era reference; Test 5 unverified
+,,Exquisite,Sure-footed ,5,'+6,Army,L02,Golden Stars Exquisite Items!C403,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,0,6.3%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C404,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,1,12.7%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C405,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,2,19.0%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C406,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,3,25.3%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C407,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,4,31.7%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C408,1.0-era reference; Test 5 unverified
+,,Exquisite,Sustain,5,38.0%,Every 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C409,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,0,15.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C410,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,1,30.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C411,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,2,45.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C412,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,3,60.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C413,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,4,75.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C414,1.0-era reference; Test 5 unverified
+,,Exquisite,Tame,5,90.0%,Each Round | Tracker,L02,Golden Stars Exquisite Items!C415,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,0,16.7%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C416,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,1,33.3%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C417,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,2,50.0%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C418,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,3,66.7%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C419,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,4,83.3%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C420,1.0-era reference; Test 5 unverified
+,,Exquisite,Tenacity,5,100.0%,First 2 Round(s) | Allied Commander,L02,Golden Stars Exquisite Items!C421,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,0,'+2.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C422,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,1,'+4.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C423,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,2,'+6.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C424,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,3,'+8.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C425,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,4,'+10.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C426,1.0-era reference; Test 5 unverified
+,,Exquisite,Thrill of the Hunt,5,'+12.0%,Cavalry Archer,L02,Golden Stars Exquisite Items!C427,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,0,'-10.0%,Spearman,L02,Golden Stars Exquisite Items!C428,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,1,'-20.0%,Spearman,L02,Golden Stars Exquisite Items!C429,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,2,'-30.0%,Spearman,L02,Golden Stars Exquisite Items!C430,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,3,'-40.0%,Spearman,L02,Golden Stars Exquisite Items!C431,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,4,'-50.0%,Spearman,L02,Golden Stars Exquisite Items!C432,1.0-era reference; Test 5 unverified
+,,Exquisite,Upright,5,'-60.0%,Spearman,L02,Golden Stars Exquisite Items!C433,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,0,'+3,Army,L02,Golden Stars Exquisite Items!C434,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,1,'+6,Army,L02,Golden Stars Exquisite Items!C435,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,2,'+9,Army,L02,Golden Stars Exquisite Items!C436,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,3,'+12,Army,L02,Golden Stars Exquisite Items!C437,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,4,'+15,Army,L02,Golden Stars Exquisite Items!C438,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk Pride,5,'+18,Army,L02,Golden Stars Exquisite Items!C439,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,0,'+1.5%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C440,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,1,'+3.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C441,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,2,'+4.5%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C442,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,3,'+6.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C443,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,4,'+7.5%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C444,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Strength,5,'+9.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C445,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,0,'-1.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C446,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,1,'-2.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C447,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,2,'-3.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C448,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,3,'-4.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C449,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,4,'-5.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C450,1.0-era reference; Test 5 unverified
+,,Exquisite,Uruk-Hai Vigour,5,'-6.0%,Uruk-hai Allied Unit(s),L02,Golden Stars Exquisite Items!C451,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,0,"35.0%, 17.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C452,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,1,"35.0%, 34.7%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C453,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,2,"35.0%, 52.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C454,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,3,"35.0%, 69.3%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C455,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,4,"35.0%, 86.7%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C456,1.0-era reference; Test 5 unverified
+,,Exquisite,Venom,5,"35.0%, 104.0%",After the Commander Performs a Normal Attack,L02,Golden Stars Exquisite Items!C457,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,0,16.7%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C458,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,1,33.3%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C459,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,2,50.0%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C460,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,3,66.7%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C461,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,4,83.3%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C462,1.0-era reference; Test 5 unverified
+,,Exquisite,Warding,5,100.0%,First 2 Round(s) | All Allies,L02,Golden Stars Exquisite Items!C463,1.0-era reference; Test 5 unverified

@@ -1,0 +1,113 @@
+Source troop label,Units per command,Command per unit,Tier,Availability,Method,Source,Location,HP per unit,HP per command,Verification
+Alchemist,100,1/100,,,Explicit units per command,L04,"Elemental (Units)!C rows 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96",,,1.0-era reference; Test 5 unverified
+Alchemists,,,3,,Named entry in period guide,L13,Uruk-Hai Siege Infantry,,,1.0-era reference; Test 5 unverified
+Arbs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A3:C3,32.0,3200,1.0-era reference; Test 5 unverified
+Arbs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A3:C3,32.0,3200,1.0-era reference; Test 5 unverified
+Axe Thrower,,,1,,Named entry in period guide,L13,Dwarven Axe Throwers,,,1.0-era reference; Test 5 unverified
+Barrow-Wights,,,,,Named entry in period guide,L13,Neutral Combat,,,1.0-era reference; Test 5 unverified
+Bats,200,1/200,,,Named entry in period guide,L13,Neutral Heavies,,,1.0-era reference; Test 5 unverified
+Beornings,,,3,Beorning Camp,Named entry in period guide,L13,Neutral Heavies,,,1.0-era reference; Test 5 unverified
+Berserkers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A4:C4,40.0,4000,1.0-era reference; Test 5 unverified
+Berserkers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A4:C4,40.0,4000,1.0-era reference; Test 5 unverified
+Berserkers,,,3,,Named entry in period guide,L13,Uruk-Hai Infantry,,,1.0-era reference; Test 5 unverified
+Bow Knight,,,3,,Named entry in period guide,L13,Elven Bow Cavalry,,,1.0-era reference; Test 5 unverified
+Bowmen,,,1,,Named entry in period guide,L13,Rohirrim Bow Infantry,,,1.0-era reference; Test 5 unverified
+Brawlers,,,2,,Named entry in period guide,L13,Uruk-Hai Infantry,,,1.0-era reference; Test 5 unverified
+Breakers,,,1,,Named entry in period guide,L13,Uruk-Hai Siege Infantry,,,1.0-era reference; Test 5 unverified
+Bruisers,,,1,,Named entry in period guide,L13,Uruk-Hai Infantry,,,1.0-era reference; Test 5 unverified
+Brutes,,,2,,Named entry in period guide,L13,Orc Infantry,,,1.0-era reference; Test 5 unverified
+Cataphract,50,1/50,,,Explicit units per command,L04,"Physical & Defence (Units)!C rows 11, 48, 49",,,1.0-era reference; Test 5 unverified
+Cataphracts,,,3,,Named entry in period guide,L13,Numenorian Heavy Cavalry,,,1.0-era reference; Test 5 unverified
+Cavalier,50,1/50,,,Explicit units per command,L04,"Physical & Defence (Units)!C rows 32, 60",,,1.0-era reference; Test 5 unverified
+Cavalier,,,3,,Named entry in period guide,L13,Rohirrim Light Cavalry,,,1.0-era reference; Test 5 unverified
+Cavalry Archer,,,2,,Named entry in period guide,L13,Elven Bow Cavalry,,,1.0-era reference; Test 5 unverified
+Cave Troll,4,1/4,2,,Named entry in period guide,L13,Trolls,,,1.0-era reference; Test 5 unverified
+Corsairs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A5:C5,36.0,3600,1.0-era reference; Test 5 unverified
+Corsairs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A5:C5,36.0,3600,1.0-era reference; Test 5 unverified
+Corsairs,,,3,,Named entry in period guide,L13,Rhun Siege Units,,,1.0-era reference; Test 5 unverified
+Crusher,100,1/100,,,Explicit units per command,L04,"Physical & Defence (Units)!C rows 6, 10, 12, 18, 24, 33, 34, 37, 56, 57, 66, 68, 69, 70, 72, 73, 74, 75, 80, 81, 82, 83, 85, 87",,,1.0-era reference; Test 5 unverified
+Crushers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A6:C6,36.0,3600,1.0-era reference; Test 5 unverified
+Crushers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A6:C6,36.0,3600,1.0-era reference; Test 5 unverified
+Crushers,,,3,,Named entry in period guide,L13,Orc Infantry,,,1.0-era reference; Test 5 unverified
+Dragoons,50,1/50,,,Model HP per command ÷ HP per unit,L07,Customizable!A7:C7,88.0,4400,1.0-era reference; Test 5 unverified
+Dragoons,50,1/50,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A7:C7,88.0,4400,1.0-era reference; Test 5 unverified
+Dragoons,,,3,,Named entry in period guide,L13,Evil Mannish Cavalry,,,1.0-era reference; Test 5 unverified
+Dunedain,,,3,Númenóreans and Rohirrim,Named entry in period guide,L13,Rangers,,,1.0-era reference; Test 5 unverified
+Fallen,50,1/50,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A8:C8,92.0,4600,1.0-era reference; Test 5 unverified
+Fallen,,,4,Angmar,Named entry in period guide,L13,Evil Mannish Cavalry,,,1.0-era reference; Test 5 unverified
+Felbeasts,,,,,Named entry in period guide,L13,Neutral Flyers,,,1.0-era reference; Test 5 unverified
+Fire bois,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A8:C8,30.0,3000,1.0-era reference; Test 5 unverified
+Fire bois,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A9:C9,30.0,3000,1.0-era reference; Test 5 unverified
+Footman,,,1,,Named entry in period guide,L13,Dwarven Infantry,,,1.0-era reference; Test 5 unverified
+Goat Riders,,,2,,Named entry in period guide,L13,Dwarven Cavalry,,,1.0-era reference; Test 5 unverified
+Great Eagles,5,1/5,4,Eyrie,Named entry in period guide,L13,Neutral Flyers,,,1.0-era reference; Test 5 unverified
+Great Eagles,5,1/5,,,Named command example,L14,Barracks,,,1.0-era reference; Test 5 unverified
+Grunts,,,1,,Named entry in period guide,L13,Orc Infantry,,,1.0-era reference; Test 5 unverified
+Guardian,,,3,,Named entry in period guide,L13,Dwarven Infantry,,,1.0-era reference; Test 5 unverified
+Guardian,100,1/100,,,Named command example,L14,Barracks,,,1.0-era reference; Test 5 unverified
+Guards of the Tower,,,3,,Named entry in period guide,L13,Numenorian Infantry,,,1.0-era reference; Test 5 unverified
+Halberdiers,,,3,,Named entry in period guide,L13,Rhun Infantry,,,1.0-era reference; Test 5 unverified
+Halbs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A9:C9,35.0,3500,1.0-era reference; Test 5 unverified
+Halbs,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A10:C10,35.0,3500,1.0-era reference; Test 5 unverified
+Heavy Axe Thrower,,,2,,Named entry in period guide,L13,Dwarven Axe Throwers,,,1.0-era reference; Test 5 unverified
+Herald,,,3,,Named entry in period guide,L13,Elven Infantry,,,1.0-era reference; Test 5 unverified
+Hobbit Slinger,,,,Special tile,Named entry in period guide,L13,Neutral Heavies,,,1.0-era reference; Test 5 unverified
+Horseback Archer,,,1,,Named entry in period guide,L13,Elven Bow Cavalry,,,1.0-era reference; Test 5 unverified
+Horsemen,,,1,,Named entry in period guide,L13,Numenorian Heavy Cavalry,,,1.0-era reference; Test 5 unverified
+Hunters,,,1,,Named entry in period guide,L13,Elven Archers,,,1.0-era reference; Test 5 unverified
+Iron Warriors,,,4,Erebor,Named entry in period guide,L13,Dwarven Infantry,,,1.0-era reference; Test 5 unverified
+Knights,,,2,,Named entry in period guide,L13,Numenorian Heavy Cavalry,,,1.0-era reference; Test 5 unverified
+Light Cavalry,,,1,,Named entry in period guide,L13,Rohirrim Light Cavalry,,,1.0-era reference; Test 5 unverified
+Longbowmen,,,2,,Named entry in period guide,L13,Rohirrim Bow Infantry,,,1.0-era reference; Test 5 unverified
+Marauder,,,2,,Named entry in period guide,L13,Evil Mannish Cavalry,,,1.0-era reference; Test 5 unverified
+Marchwardens,,,4,Lothlórien,Named entry in period guide,L13,Elven Archers,,,1.0-era reference; Test 5 unverified
+Marksmen,,,2,,Named entry in period guide,L13,Elven Archers,,,1.0-era reference; Test 5 unverified
+Master Axe Thrower,,,3,,Named entry in period guide,L13,Dwarven Axe Throwers,,,1.0-era reference; Test 5 unverified
+Mercenary,,,1,,Named entry in period guide,L13,Evil Mannish Cavalry,,,1.0-era reference; Test 5 unverified
+Militia,,,1,,Named entry in period guide,L13,Numenorian Infantry,,,1.0-era reference; Test 5 unverified
+Morgul Arbalest,,,3,,Named entry in period guide,L13,Orc Archers,,,1.0-era reference; Test 5 unverified
+Mountain Troll,4,1/4,,,Explicit units per command,L04,"Physical & Defence (Units)!C rows 3, 4, 5, 7, 8, 13, 14, 15, 19, 23, 29, 30, 31, 35, 40, 42, 43, 44, 46, 51, 52, 58, 59, 61, 63, 64, 65, 67",,,1.0-era reference; Test 5 unverified
+Mountain Troll,,,3,,Named entry in period guide,L13,Trolls,,,1.0-era reference; Test 5 unverified
+Mumakil,1,1/1,4,,Named entry in period guide,L13,Neutral Heavies,,,1.0-era reference; Test 5 unverified
+Noldor Longshot,,,4,Lindon,Named entry in period guide,L13,Elven Archers,,,1.0-era reference; Test 5 unverified
+Oathbreakers,,,,,Named entry in period guide,L13,Neutral Combat,,,1.0-era reference; Test 5 unverified
+Orc Archer,,,1,,Named entry in period guide,L13,Orc Archers,,,1.0-era reference; Test 5 unverified
+Orc Crossbow,,,2,,Named entry in period guide,L13,Orc Archers,,,1.0-era reference; Test 5 unverified
+Outriders,,,2,,Named entry in period guide,L13,Rohirrim Light Cavalry,,,1.0-era reference; Test 5 unverified
+Pikemen,,,2,,Named entry in period guide,L13,Rhun Infantry,,,1.0-era reference; Test 5 unverified
+Pirates,,,,,Named entry in period guide,L13,Rhun Siege Units,,,1.0-era reference; Test 5 unverified
+Raiders,,,3,,Named entry in period guide,L13,Orc Warg Cavalry,,,1.0-era reference; Test 5 unverified
+Ram Rider,50,1/50,,,Explicit units per command,L04,"Physical & Defence (Units)!C rows 2, 9, 16, 17, 20, 21, 22, 25, 26, 27, 28, 36, 38, 39, 41, 45, 47, 50, 53, 54, 55, 62, 71, 76, 77, 78, 79, 84, 86, 88, 89",,,1.0-era reference; Test 5 unverified
+Ram Riders,,,3,,Named entry in period guide,L13,Dwarven Cavalry,,,1.0-era reference; Test 5 unverified
+Ranger,,,2,Númenóreans and Rohirrim,Named entry in period guide,L13,Rangers,,,1.0-era reference; Test 5 unverified
+Rangers of the North,50,1/50,4,Arnor,Named entry in period guide,L13,Rangers,,,1.0-era reference; Test 5 unverified
+Ravager,,,4,Mordor,Named entry in period guide,L13,Trolls,,,1.0-era reference; Test 5 unverified
+Reapers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A10:C10,34.0,3400,1.0-era reference; Test 5 unverified
+Reapers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A11:C11,34.0,3400,1.0-era reference; Test 5 unverified
+Reapers,,,3,,Named entry in period guide,L13,Orc Stalkers,,,1.0-era reference; Test 5 unverified
+Sappers,,,2,,Named entry in period guide,L13,Uruk-Hai Siege Infantry,,,1.0-era reference; Test 5 unverified
+Scouts,,,1,,Named entry in period guide,L13,Orc Warg Cavalry,,,1.0-era reference; Test 5 unverified
+Sentinels,,,3,,Named entry in period guide,L13,Elven Archers,,,1.0-era reference; Test 5 unverified
+Sharpshooter,,,3,,Named entry in period guide,L13,Rohirrim Bow Infantry,,,1.0-era reference; Test 5 unverified
+Shieldbearer,,,2,,Named entry in period guide,L13,Dwarven Infantry,,,1.0-era reference; Test 5 unverified
+Skirmishers,,,1,,Named entry in period guide,L13,Rhun Infantry,,,1.0-era reference; Test 5 unverified
+Snaga Thrak,50,1/50,4,Isengard,Named entry in period guide,L13,Uruk-Hai Infantry,,,1.0-era reference; Test 5 unverified
+Sniper,,,3,,Named entry in period guide,L13,Uruk-Hai Ranged Infantry,,,1.0-era reference; Test 5 unverified
+Snipers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Customizable!A11:C11,32.0,3200,1.0-era reference; Test 5 unverified
+Snipers,100,1/100,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A12:C12,32.0,3200,1.0-era reference; Test 5 unverified
+Spearmen,,,2,,Named entry in period guide,L13,Numenorian Infantry,,,1.0-era reference; Test 5 unverified
+Spiderlings,,,,,Named entry in period guide,L13,Neutral Combat,,,1.0-era reference; Test 5 unverified
+Stalkers,,,2,,Named entry in period guide,L13,Orc Stalkers,,,1.0-era reference; Test 5 unverified
+Swan Knight,,,4,Gondor,Named entry in period guide,L13,Numenorian Heavy Cavalry,,,1.0-era reference; Test 5 unverified
+Trackers,,,2,,Named entry in period guide,L13,Orc Warg Cavalry,,,1.0-era reference; Test 5 unverified
+Trolls,4,1/4,,,Model HP per command ÷ HP per unit,L07,Customizable!A12:C12,1200.0,4800,1.0-era reference; Test 5 unverified
+Trolls,4,1/4,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A13:C13,1200.0,4800,1.0-era reference; Test 5 unverified
+Uruk Archer,,,2,,Named entry in period guide,L13,Uruk-Hai Ranged Infantry,,,1.0-era reference; Test 5 unverified
+War Chariot,20,1/20,4,Rhûn,Named entry in period guide,L13,Evil Mannish Cavalry,,,1.0-era reference; Test 5 unverified
+Warden,,,2,,Named entry in period guide,L13,Elven Infantry,,,1.0-era reference; Test 5 unverified
+Wargs,50,1/50,,,Model HP per command ÷ HP per unit,L07,Customizable!A13:C13,86.0,4300,1.0-era reference; Test 5 unverified
+Wargs,50,1/50,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A14:C14,86.0,4300,1.0-era reference; Test 5 unverified
+Wargs,,,,Non-recruitable in this guide,Named entry in period guide,L13,Neutral Combat,,,1.0-era reference; Test 5 unverified
+Warlords,50,1/50,,,Model HP per command ÷ HP per unit,L07,Customizable!A14:C14,90.0,4500,1.0-era reference; Test 5 unverified
+Warlords,50,1/50,,,Model HP per command ÷ HP per unit,L07,Evil Units Stats!A15:C15,90.0,4500,1.0-era reference; Test 5 unverified
+Young Ent,2,1/2,,,Named entry in period guide,L13,Neutral Heavies,,,1.0-era reference; Test 5 unverified

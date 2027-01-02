@@ -1,0 +1,115 @@
+Category,Skill,Effect category,Max level,Stated coefficient,Scaling stat,Data health,Base coefficient,Scaling coefficient,Scaling zero-point,Activations,Targets,Procs,Base × procs,Scaling × procs,Source,Location,Verification
+BuffsDebuffs,Defensive Stance,'-% Damage Received,7.0,0.14,Might,Good,0.1,0.0005,80,3.0,1.0,3,0.3,0.0015,L05,BuffsDebuffs!row 2,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Deepen Wounds,'+% Damage Received,7.0,0.15,Might,Good,0.15,0.00075,0,3.0,1.0,3,0.45,0.00225,L05,BuffsDebuffs!row 3,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Catastrophe of Elves / Dwarves / Men,'+% Damage Received,15.0,0.24,Might,Good,0.2,0.0005,80,13.33333333,3.0,40,8,0.02,L05,BuffsDebuffs!row 4,1.0-era reference; Test 5 unverified
+BuffsDebuffs,[Commander] Might Bonus,'+% Damage Dealt,,,Might,,0.0,0.0005,,10.0,3.0,30,0,0.015,L05,BuffsDebuffs!row 5,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Hunt Down,'+% Damage Dealt (2 stacks),7.0,0.224,Might,Good,0.16,0.0008,80,30,1.0,30,4.8,0.024,L05,BuffsDebuffs!row 6,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Thrain's Guards,'+% Damage Dealt,15.0,0.24,Might,Minimal,0.2,0.0005,80,10.0,3.0,30,6,0.015,L05,BuffsDebuffs!row 7,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Master of the Fallen,'+% Damage Dealt,15.0,0.6,Might,Insufficient,0.5,0.00125,80,1.0,1.0,1,0.5,0.00125,L05,BuffsDebuffs!row 8,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Great King,'+% Damage Dealt,15.0,0.21,Might,Minimal,0.15,0.00075,80,3.0,3.0,9,1.35,0.00675,L05,BuffsDebuffs!row 9,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Ered Luin Formation (Erebor's Pride),'+% Damage Dealt,6.0,0.12,Might,Minimal,0.08,0.0005,80,10.0,3.0,30,2.4,0.015,L05,BuffsDebuffs!row 10,1.0-era reference; Test 5 unverified
+BuffsDebuffs,[Commander] Speed Bonus,'+% Speed,,,Speed,,0.0,0.0005,,10.0,3.0,30,0,0.015,L05,BuffsDebuffs!row 11,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Rohirrim,'+% Damage Dealt (3 stacks),15.0,0.288,Speed,Good,0.24,0.0006,80,9.0,3.0,27,6.48,0.0162,L05,BuffsDebuffs!row 12,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Galadhrim,'+% Damage Dealt,15.0,0.18,Speed,Good,0.1,0.001,80,10.0,3.0,30,3,0.03,L05,BuffsDebuffs!row 13,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Teleri,'+% Damage Dealt,15.0,0.58,Speed,Good,0.4,0.00225,80,3,3.0,9,3.6,0.02025,L05,BuffsDebuffs!row 14,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Red Arrow,'+% Damage Dealt,15.0,0.14,Speed,Good,0.1,0.0005,80,3.0,2.0,6,0.6,0.003,L05,BuffsDebuffs!row 15,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Pursuer,'+% Damage Dealt,15.0,0.2,Speed,Good,0.23,0.00025,-120,,1.0,,,,L05,BuffsDebuffs!row 16,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Interrogater,'+% Damage Received,15.0,1.0,Speed,Good,1.0,0.0025,0,,3.0,,,,L05,BuffsDebuffs!row 17,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Raven's Feast,'+% Damage Received,15.0,0.16,Speed,Good,0.1,0.00075,80,4,3.0,12,1.2,0.009,L05,BuffsDebuffs!row 18,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Onslaught (Marshal),'+% Damage Dealt (first attack),10.0,0.56,Speed,Good,0.4,0.002,80,2.0,1.0,2,0.8,0.004,L05,BuffsDebuffs!row 19,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Swoop (Eagle),'+% Damage Dealt,10.0,0.18,Speed,Good,0.1,0.001,80,10.0,1.0,10,1,0.01,L05,BuffsDebuffs!row 20,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Crebain of Mount Fang,'-% Damage Dealt,15.0,0.28,Speed,Good,0.2,0.001,80,3.0,3.0,9,1.8,0.009,L05,BuffsDebuffs!row 21,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Strength from Dexterity,'+ Might,6.0,12.0,Speed,Minimal,0.0,0.15,80,,1.0,,,,L05,BuffsDebuffs!row 22,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Mindfulness,'+ Focus,6.0,12.0,Speed,Good,0.0,0.15,80,,1.0,,,,L05,BuffsDebuffs!row 23,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Wizard's Bane,'+% Damage Dealt,15.0,0.32,Focus,Good,0.2,0.0015,80,2.0,3.0,6,1.2,0.009,L05,BuffsDebuffs!row 24,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Lord of Lorien,'+% Damage Dealt,15.0,0.22,Focus,Minimal,0.18,0.0005,80,2.0,1.0,2,0.36,0.001,L05,BuffsDebuffs!row 25,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Inspiration,'+% Damage Dealt,7.0,0.23,Focus,Good,0.15,0.001,80,3.0,3.0,9,1.35,0.009,L05,BuffsDebuffs!row 26,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Overlord,'+% Damage Dealt,15.0,0.4,Focus,Minimal,0.2,0.0025,80,5.0,1.0,5,1,0.0125,L05,BuffsDebuffs!row 27,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Mithrandir,'-% Damage Dealt,15.0,0.11,Focus,Good,0.05,0.00075,80,4.0,3.0,12,0.6,0.009,L05,BuffsDebuffs!row 28,1.0-era reference; Test 5 unverified
+BuffsDebuffs,[Commander] Focus Bonus,'-% Damage Received,,,Focus,,0.0,0.0005,,40.0,1.0,40,0,0.02,L05,BuffsDebuffs!row 29,1.0-era reference; Test 5 unverified
+BuffsDebuffs,White Council,'-% Damage Received,15.0,0.19,Focus,Good,0.15,0.0005,80,4.0,3.0,12,1.8,0.006,L05,BuffsDebuffs!row 30,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Palantir Scryer,'-% Damage Received,15.0,0.28,Focus,Good,0.2,0.001,80,10.0,2.0,20,4,0.02,L05,BuffsDebuffs!row 31,1.0-era reference; Test 5 unverified
+BuffsDebuffs,The Brown,'-% Damage Received,15.0,0.16,Focus,Good,0.1,0.00075,80,2.666666667,3.0,8,0.8,0.006,L05,BuffsDebuffs!row 32,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Boggle,'+% Damage Received,7.0,0.168,Focus,Good,0.12,0.0006,80,3.0,2.0,6,0.72,0.0036,L05,BuffsDebuffs!row 33,1.0-era reference; Test 5 unverified
+BuffsDebuffs,The Deceiver,'+% Damage Received,15.0,0.12,Focus,Good,0.1,0.00025,80,13.33333333,3.0,40,4,0.01,L05,BuffsDebuffs!row 34,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Queen of Hatred,'+% Damage Received,15.0,0.14,Focus,Good,0.05,0.0005,180,13.33333333,3.0,40,2,0.02,L05,BuffsDebuffs!row 35,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Watcher,'-% Defence,15.0,0.2,Focus,Good,0.15,0.001,50,,3.0,,,,L05,BuffsDebuffs!row 36,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Magical Barrier,'+ Defence,7.0,23.0,Focus,Good,15.0,0.1,80,,3.0,,,,L05,BuffsDebuffs!row 37,1.0-era reference; Test 5 unverified
+BuffsDebuffs,War Veteran (Glaive of Minas Morgul),'+ Defence,6.0,26.0,Focus,Good,20.0,0.075,80,,3.0,,,,L05,BuffsDebuffs!row 38,1.0-era reference; Test 5 unverified
+BuffsDebuffs,Grond's Assault,'+% Damage Dealt,7.0,0.14,Defence,Minimal,0.12,0.00025,80,10.0,3.0,30,3.6,0.0075,L05,BuffsDebuffs!row 39,1.0-era reference; Test 5 unverified
+Physical Damage Skills,Cleave (skill),Physical Skill Attack%,7.0,3.36,Speed,Good,2.4,0.012,80,3.0,1.0,3,7.2,0.036,L05,Physical Damage Skills!row 2,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Of Many Colours,Focus / Poison / Burn Attack%,15.0,0.98,Focus,Minimal,0.5,0.006,80,9.0,1.0,9,4.5,0.054,L05,Elemental Damage Skills!row 2,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Executioner,Poison / Focus Attack%,15.0,0.16,Focus,Good,0.1,0.00075,80,15.0,3.0,45,4.5,0.03375,L05,Elemental Damage Skills!row 3,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Blaze,Burn Attack%,6.0,1.04,Focus,None,1.0,0.0005,80,3.5,1.0,3.5,3.5,0.00175,L05,Elemental Damage Skills!row 4,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Venom,Poison Attack%,6.0,1.04,Focus,None,1.0,0.0005,80,3.5,1.0,3.5,3.5,0.00175,L05,Elemental Damage Skills!row 5,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Blight,Poison Attack%,6.0,1.6,Focus,Minimal,1.2,0.005,80,5.0,1.0,5,6,0.025,L05,Elemental Damage Skills!row 6,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Toxin,Poison Attack%,6.0,4.8,Focus,Good,4.0,0.01,80,2.0,1.0,2,8,0.02,L05,Elemental Damage Skills!row 7,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Delayed Plague,Poison Attack%,7.0,8.0,Focus,Good,6.8,0.015,80,1.0,2.0,2,13.6,0.03,L05,Elemental Damage Skills!row 8,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Smite,Focus Attack%,6.0,1.04,Focus,Good,1.0,0.0005,80,3.5,1.0,3.5,3.5,0.00175,L05,Elemental Damage Skills!row 9,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Mind Split,Focus Attack%,6.0,1.6,Focus,Minimal,1.2,0.005,80,5.0,1.0,5,6,0.025,L05,Elemental Damage Skills!row 10,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Lore of the Arcane - Strategist,Focus Attack%,6.0,0.8,Focus,None,,,,6.0,1.0,6,,,L05,Elemental Damage Skills!row 11,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,The Way is Shut,Focus Attack%,6.0,4.2,Focus,None,,,,1.0,3.0,3,,,L05,Elemental Damage Skills!row 12,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Lord of the West,Focus Attack%,15.0,1.9,Focus,Good,1.5,0.005,80,10.0,1.0,10,15,0.05,L05,Elemental Damage Skills!row 13,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Blindside,Focus Attack%,7.0,1.14,Focus,Minimal,0.5,0.008,80,3.0,1.0,3,1.5,0.024,L05,Elemental Damage Skills!row 14,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Surge,Focus Attack%,7.0,1.5,Focus,Minimal,0.5,0.0125,80,3.0,2.0,6,3,0.075,L05,Elemental Damage Skills!row 15,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Black Arts,Focus Attack%,7.0,1.6,Focus,Good,1.0,0.007,85.71428571,3.0,2.0,6,6,0.042,L05,Elemental Damage Skills!row 16,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Nazgul Screech,Focus Attack%,7.0,1.64,Focus,Good,1.0,0.008,80,1.0,2.0,2,2,0.016,L05,Elemental Damage Skills!row 17,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Soul Siphon,Focus Attack%,7.0,0.6,Focus,Good,0.2,0.005,80,3.0,2.0,6,1.2,0.03,L05,Elemental Damage Skills!row 18,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Boggle,Focus Attack%,7.0,1.28,Focus,Good,0.4,0.011,80,3.0,2.0,6,2.4,0.066,L05,Elemental Damage Skills!row 19,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Dreadful Presence,Focus Attack%,7.0,0.96,Focus,Good,0.4,0.007,80,3.0,3.0,9,3.6,0.063,L05,Elemental Damage Skills!row 20,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Focus Wrath,Focus Attack%,7.0,1.98,Focus,Good,0.7,0.016,80,3.0,1.0,3,2.1,0.048,L05,Elemental Damage Skills!row 21,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,River's Wrath,Focus Attack%,7.0,1.06,Focus,Good,0.5,0.007,80,1.0,3.0,3,1.5,0.021,L05,Elemental Damage Skills!row 22,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Wild Magic (enemy),Focus Attack%,7.0,3.84,Focus,Good,2.0,0.023,80,3.0,1.0,3,6,0.069,L05,Elemental Damage Skills!row 23,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Wild Magic (ally),Focus Attack%,7.0,1.6,Focus,Good,1.0,0.0075,80,3.0,1.0,3,3,0.0225,L05,Elemental Damage Skills!row 24,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Focus Discharge,Focus Attack%,7.0,2.52,Focus,Minimal,0.98,0.0192,80.20833333,1.0,3.0,3,2.94,0.0576,L05,Elemental Damage Skills!row 25,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Overload,Focus Attack%,7.0,0.34,Focus,Insufficient,0.2,0.00175,80,10.0,3.0,30,6,0.0525,L05,Elemental Damage Skills!row 26,1.0-era reference; Test 5 unverified
+Elemental Damage Skills,Trembling Strike,Focus Attack%,7.0,0.94,Focus,Good,0.5,0.0055,80,5.0,2.0,10,5,0.055,L05,Elemental Damage Skills!row 27,1.0-era reference; Test 5 unverified
+Heals,Resupply,Heal%,7.0,0.28,Focus,Minimal,0.2,0.001,80,10.0,2.0,20,4,0.02,L05,Heals!row 2,1.0-era reference; Test 5 unverified
+Heals,Armed Escort,Heal%,7.0,0.9,Focus,Good,0.5,0.005,80,5.0,1.0,5,2.5,0.025,L05,Heals!row 3,1.0-era reference; Test 5 unverified
+Heals,Relief,Heal%,7.0,2.28,Focus,Good,1.0,0.016,80,3.0,1.0,3,3,0.048,L05,Heals!row 4,1.0-era reference; Test 5 unverified
+Heals,Parting Gift,Heal%,7.0,3.8,Focus,Good,3.0,0.01,80,1.0,3.0,3,9,0.03,L05,Heals!row 5,1.0-era reference; Test 5 unverified
+Heals,The Evocator,Heal%,15.0,3.8,Focus,Minimal,3.0,0.01,80,1.0,3.0,3,9,0.03,L05,Heals!row 6,1.0-era reference; Test 5 unverified
+Heals,Warg Healing,Heal%,7.0,1.6,Focus,Minimal,1.0,0.0075,80,1.0,1.0,1,1,0.0075,L05,Heals!row 7,1.0-era reference; Test 5 unverified
+Heals,Army of the Dead,Heal%,15.0,0.38,Focus,Good,0.3,0.001,80,1.0,20.0,20,6,0.02,L05,Heals!row 8,1.0-era reference; Test 5 unverified
+Heals,Nature's Bounty,Heal%,7.0,0.2,Focus,Good,0.2,0.001,0,10,2.0,20,4,0.02,L05,Heals!row 9,1.0-era reference; Test 5 unverified
+Heals,Cleansing Touch,Heal%,7.0,0.82,Focus,Good,0.5,0.004,80,3.0,2.0,6,3,0.024,L05,Heals!row 10,1.0-era reference; Test 5 unverified
+Heals,Elven Blessing,Heal%,7.0,0.6,Focus,Good,0.4,0.0025,80,4.5,2.0,9,3.6,0.0225,L05,Heals!row 11,1.0-era reference; Test 5 unverified
+Heals,Lockbearer (15/15),Heal%,15.0,0.5,Focus,Good,0.45,0.0005,100,6,2.0,12,5.4,0.006,L05,Heals!row 12,1.0-era reference; Test 5 unverified
+Heals,Soul Siphon,Heal%,7.0,0.6,Focus,Good,0.2,0.005,80,3.0,2.0,6,1.2,0.03,L05,Heals!row 13,1.0-era reference; Test 5 unverified
+Heals,The Brown,Heal%,15.0,0.26,Focus,Minimal,0.1,0.002,80,2.666666667,3.0,8,0.8,0.016,L05,Heals!row 14,1.0-era reference; Test 5 unverified
+Heals,Undomiel (Arwen),Heal%,15.0,0.48,Focus,Minimal,0.3,0.001,180,7,2.0,14,4.2,0.014,L05,Heals!row 15,1.0-era reference; Test 5 unverified
+Heals,Sustain,Heal%,6.0,0.38,Focus,Good,0.3,0.001,80,5.0,3.0,15,4.5,0.015,L05,Heals!row 16,1.0-era reference; Test 5 unverified
+Heals,Second Wind (item),Heal%,6.0,0.7,Focus,Good,0.5,0.0025,80,1.0,3.0,3,1.5,0.0075,L05,Heals!row 17,1.0-era reference; Test 5 unverified
+Heals,Red Arrow,Heal%,15.0,0.36,Speed,Minimal,0.2,0.002,80,3.0,2.0,6,1.2,0.012,L05,Heals!row 18,1.0-era reference; Test 5 unverified
+Heals,Dress Wounds,Heal%,7.0,4.0,,,4.0,0.0,0,3.0,1.0,3,12,0,L05,Heals!row 19,1.0-era reference; Test 5 unverified
+Heals,Level-headed,Heal%,7.0,1.2,,,1.2,0.0,0,3.0,3.0,9,10.8,0,L05,Heals!row 20,1.0-era reference; Test 5 unverified
+Heals,Last March (Barrow Blade),Heal%,6.0,0.6,,,0.6,0.0,0,20.0,1.0,20,12,0,L05,Heals!row 21,1.0-era reference; Test 5 unverified
+Heals,Beast Training,Heal%,7.0,1.0,,,1.0,0.0,0,10.0,3.0,30,30,0,L05,Heals!row 22,1.0-era reference; Test 5 unverified
+Heals,Frontline Rescue,Heal%,7.0,3,,,3.0,0.0,0,1.0,3.0,3,9,0,L05,Heals!row 23,1.0-era reference; Test 5 unverified
+Heals,White Lady of Rohan,Heal%,15.0,0.3,,,0.3,0.0,0,10.0,3.0,30,9,0,L05,Heals!row 24,1.0-era reference; Test 5 unverified
+Heals,Reinforcement,Heal%,7.0,1.2,,,1.2,0.0,0,4.0,2.0,8,9.6,0,L05,Heals!row 25,1.0-era reference; Test 5 unverified
+Heals,Undomiel (Evenstar),Heal%,6.0,0.3,,,0.3,0.0,0,10.0,3.0,30,9,0,L05,Heals!row 26,1.0-era reference; Test 5 unverified
+Heals,The Grey,Heal%,15.0,1.0,,,1.0,0.0,0,12,1.0,12,12,0,L05,Heals!row 27,1.0-era reference; Test 5 unverified
+Heals,Revivalist,Heal%,15.0,1.0,,,1.0,0.0,0,3.0,2.0,6,6,0,L05,Heals!row 28,1.0-era reference; Test 5 unverified
+Heals,Lord of Moria,Heal%,15.0,1.5,,,1.5,0.0,0,7,1.0,7,10.5,0,L05,Heals!row 29,1.0-era reference; Test 5 unverified
+Heals,Wise Guidance (SIndar Scepter),Heal%,6.0,0.3,,,0.3,0.0,0,5.0,1.0,5,1.5,0,L05,Heals!row 30,1.0-era reference; Test 5 unverified
+Heals,Eored Leader,Heal%,15.0,0.45,,,0.45,0.0,0,10.0,3.0,30,13.5,0,L05,Heals!row 31,1.0-era reference; Test 5 unverified
+Heals,Ally,Heal%,15.0,0.45,,,0.45,0.0,0,4,3.0,12,5.4,0,L05,Heals!row 32,1.0-era reference; Test 5 unverified
+Heals,Blessing of the High King (Aeglos),Heal%,6.0,0.3,,,0.3,0.0,0,10.0,3.0,30,9,0,L05,Heals!row 33,1.0-era reference; Test 5 unverified
+Heals,Crow's Nest (Sailor Fieldglass),Heal%,6.0,0.6,,,0.6,0.0,0,10.0,3.0,30,18,0,L05,Heals!row 34,1.0-era reference; Test 5 unverified
+Heals,Heir of Greenwood the Great,Heal%,15.0,0.6,,,0.6,0.0,0,16.25,1.0,16.25,9.75,0,L05,Heals!row 35,1.0-era reference; Test 5 unverified
+Heals,Tender of Beasts (Brown Wizard Hat),Heal%,6.0,0.3,,,0.3,0.0,0,30.0,3.0,90,27,0,L05,Heals!row 36,1.0-era reference; Test 5 unverified
+Heals,Rapid Healing,Heal%,7.0,0.4,,,0.4,0.0,0,10.0,3.0,30,12,0,L05,Heals!row 37,1.0-era reference; Test 5 unverified
+Heals,Lady of Light (Phial of Galadriel),Heal%,6.0,1.2,,,1.2,0.0,0,24,1.0,24,28.8,0,L05,Heals!row 38,1.0-era reference; Test 5 unverified
+Heals,Ring of Water,Heal%,7.0,3.6,,,3.6,0.0,0,4.5,1.0,4.5,16.2,0,L05,Heals!row 39,1.0-era reference; Test 5 unverified
+Heals,Natural Force (Gift of the Forest),Heal%,6.0,0.36,,,0.36,0.0,0,20.0,1.0,20,7.2,0,L05,Heals!row 40,1.0-era reference; Test 5 unverified
+Heals,Elessar,Heal%,15.0,1.6,,,1.6,0.0,0,4.5,2.0,9,14.4,0,L05,Heals!row 41,1.0-era reference; Test 5 unverified
+Heals,Mend,Heal%,6.0,1.2,,,1.2,0.0,0,5.0,1.0,5,6,0,L05,Heals!row 42,1.0-era reference; Test 5 unverified
+Heals,Critical Care,Heal%,6.0,0.6,,,0.6,0.0,0,4.0,3.0,12,7.2,0,L05,Heals!row 43,1.0-era reference; Test 5 unverified
+Heals,Iron Guard,Heal%,6.0,0.36,,,0.36,0.0,0,10.0,3.0,30,10.8,0,L05,Heals!row 44,1.0-era reference; Test 5 unverified
+Heals,Isen Elixer,Heal%,6.0,0.3,,,0.3,0.0,0,10.0,3.0,30,9,0,L05,Heals!row 45,1.0-era reference; Test 5 unverified
+Heals,Lore of the Arcane - Support,Heal%,6.0,0.24,,,0.24,0.0,0,6,3.0,18,4.32,0,L05,Heals!row 46,1.0-era reference; Test 5 unverified
+Heals,Mounted Unit Supply,Heal%,6.0,0.36,,,0.36,0.0,0,10.0,3.0,30,10.8,0,L05,Heals!row 47,1.0-era reference; Test 5 unverified
+Heals,Rear Reinforcement,Heal%,6.0,0.36,,,0.36,0.0,0,10.0,3.0,30,10.8,0,L05,Heals!row 48,1.0-era reference; Test 5 unverified
+Heals,Ressurection,Heal%,6.0,0.6,,,0.6,0.0,0,10.0,1.0,10,6,0,L05,Heals!row 49,1.0-era reference; Test 5 unverified
+Heals,Tranquility,Heal%,6.0,0.3,,,0.3,0.0,0,4.0,3.0,12,3.6,0,L05,Heals!row 50,1.0-era reference; Test 5 unverified

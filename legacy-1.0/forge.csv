@@ -1,0 +1,21 @@
+Action,Star rank,Material count,Material,Source,Location,Verification
+Strengthening,1,1,items,L02,Item Forge!B2,1.0-era reference; Test 5 unverified
+Refining,1,1,items,L02,Item Forge!D2,1.0-era reference; Test 5 unverified
+Exclusive strengthening,1,2,items,L02,Item Forge!F2,1.0-era reference; Test 5 unverified
+Exclusive refining,1,60,mithril,L02,Item Forge!H2,1.0-era reference; Test 5 unverified
+Strengthening,2,2,items,L02,Item Forge!B3,1.0-era reference; Test 5 unverified
+Refining,2,1,items,L02,Item Forge!D3,1.0-era reference; Test 5 unverified
+Exclusive strengthening,2,3,items,L02,Item Forge!F3,1.0-era reference; Test 5 unverified
+Exclusive refining,2,60,mithril,L02,Item Forge!H3,1.0-era reference; Test 5 unverified
+Strengthening,3,3,items,L02,Item Forge!B4,1.0-era reference; Test 5 unverified
+Refining,3,2,items,L02,Item Forge!D4,1.0-era reference; Test 5 unverified
+Exclusive strengthening,3,4,items,L02,Item Forge!F4,1.0-era reference; Test 5 unverified
+Exclusive refining,3,120,mithril,L02,Item Forge!H4,1.0-era reference; Test 5 unverified
+Strengthening,4,5,items,L02,Item Forge!B5,1.0-era reference; Test 5 unverified
+Refining,4,2,items,L02,Item Forge!D5,1.0-era reference; Test 5 unverified
+Exclusive strengthening,4,6,items,L02,Item Forge!F5,1.0-era reference; Test 5 unverified
+Exclusive refining,4,120,mithril,L02,Item Forge!H5,1.0-era reference; Test 5 unverified
+Strengthening,5,8,items,L02,Item Forge!B6,1.0-era reference; Test 5 unverified
+Refining,5,3,items,L02,Item Forge!D6,1.0-era reference; Test 5 unverified
+Exclusive strengthening,5,10,items,L02,Item Forge!F6,1.0-era reference; Test 5 unverified
+Exclusive refining,5,180,mithril,L02,Item Forge!H6,1.0-era reference; Test 5 unverified

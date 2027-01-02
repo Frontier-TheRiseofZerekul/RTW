@@ -1,0 +1,14 @@
+Topic,Historical finding,Source,Location,Evidence type
+Stamina,Preserve stamina on combat armies and use separate light armies for routing and utility.,L01,Stamina Management,Author recommendation
+Field logistics,Use nearby staging positions and coordinate friendly routes before fighting.,L01,PvP tactics,Author recommendation
+Avoidance,A stack can prevent a qualifying instance of damage; multiple stacks can cover successive instances.,L03,Avoidance,Legacy description
+Damage types,"The guide associates bleed with Might, and burn, focus and poison with Focus. It treats elemental damage separately from physical defence.",L03,Bleeding; Burn Damage; Focus Damage; Poison Damage,Legacy description
+Counterattacks,The guide distinguishes retaliation from normal attacks and makes retaliation dependent on reach and intervening troops.,L03,Counter Attack,Legacy description
+Battle model,Physical defence reduction is modelled as −0.9 × defence ÷ (120 + defence). The model floors aggregate damage coefficient at 0.10.,L04,Overview!A5:A13,Player model
+Guarding,"Choose a guard tile for the surrounding area it protects, rotate weakened armies and reserve spaces for allies’ forts.",L08,pp. 1–2,Author recommendation
+Army roles,"Assign distinct pathing, tile-flipping, combat and siege armies. Keep siege protected and combat armies ready to reinforce.",L09,p. 1,Author recommendation
+Front logistics,Build a fort network with local reinforcement points; consolidate useful tiles before pushing further.,L09,pp. 1–2,Author recommendation
+Gear restrictions,Check the equip tooltip for commander races. The guide gives Cutlass as a universal example and Elven Cloak and Drums of Barad Dûr as restricted examples.,L10,pp. 1–2,Legacy examples
+PvP tempo,"Stage close to the front, reduce march time, and check the point beyond which the order can no longer be recalled.",L11,"pp. 3–5, 7–8",Author recommendation
+Resource production,Build a second route to remote resource tiles before war. Preserve income and keep noncombat armies growing it.,L12,pp. 1–2,Author recommendation
+Command packing,The legacy Barracks guide reports 100 Guardians per command and says 101 occupies two. The reciprocal shows per-unit weight; slot rounding needs separate evidence.,L14,Barracks,Legacy reported behavior
