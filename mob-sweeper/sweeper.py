@@ -2683,13 +2683,14 @@ class Sweeper:
         while an army waits."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
         top, tried = allowed_max, set()
+        examined_scopes = set()
         compare_limit = max(1, int(self.cfg["spots_to_compare"]))
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
         spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
         queue = list(spots)
         while queue or best:
-            if self.scheduled_work_due():
+            if self.scheduled_work_due() or self.cap_reason():
                 return
             if best and (not queue or looked >= compare_limit):
                 a, lv = best[2], best[0]
@@ -2724,9 +2725,21 @@ class Sweeper:
             self.top_seen = max(self.top_seen, lv)
             result = self.search_result
             if result is not None:
+                examined_scopes.add(result[:2])
                 issue = yield from self.search_candidates(a, result, tried)
                 if issue:
                     self.search_issue = issue
+                    frame = self.last_im
+                    if (self.search_cursor_issue and self.local_home is not None
+                            and self.is_current_frame(frame) and self.search_scene(frame) == "search"):
+                        level, origin, _, _ = self.r.panel(frame)
+                        if (level is not None and self.low <= level <= top and self.local_scope_allows(origin)
+                                and (level, origin) not in examined_scopes):
+                            self.log(f"{issue}; continuing in a new verified search scope")
+                            self.search_issue = None
+                            self.search_cursor_issue = None
+                            queue.insert(0, "current")
+                            continue
                     return
 
     def record_search_probe_failure(self):

@@ -1107,6 +1107,41 @@ class SweepTests(unittest.TestCase):
             with self.assertRaises(s.ScreenStalled):
                 self.bot.check_dwell()
 
+    def test_search_continues_in_a_new_verified_scope_and_cannot_loop_back_to_the_old_one(self):
+        s.write_json("plan.json", {**PLAN, "local_search_radius": 40})
+        self.bot.reload()
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.low = 40
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
+        first = (45, FIXTURE_HOME, 1, 9)
+        next_scope = (45, (306, 471), 1, 4)
+        visited_scopes, seen_targets = [], []
+
+        def query(anchor, upper):
+            visited_scopes.append((anchor, upper))
+            self.bot.search_result = first if len(visited_scopes) == 1 else next_scope
+            return 45, self.bot.search_result[3]
+
+        def candidates(anchor, scope, visited):
+            seen_targets.append(visited)
+            target = MOB if scope == first else (40, (121, 340), "Marshal")
+            self.assertNotIn(target[1], visited)
+            visited.add(target[1])
+            yield target
+            self.device.frame = next_scope if scope == first else first
+            self.bot.shot()
+            self.bot.search_cursor_issue = "native scope changed"
+            return "native scope changed; prior results unexamined"
+
+        self.bot.probe = query
+        self.bot.search_candidates = candidates
+        self.assertEqual(list(self.bot.find(45)), [MOB, (40, (121, 340), "Marshal")])
+        self.assertEqual(visited_scopes, [("current", 45), ("current", 45)])
+        self.assertIs(seen_targets[0], seen_targets[1])
+        self.assertIn("prior results unexamined", self.bot.search_issue)
+        self.assertEqual(self.device.taps, [])
+
     def test_disabled_difficulty_filter_accepts_only_an_otherwise_exact_safe_quote(self):
         safety = {"difficulty_filter_enabled": False, "max_defender_power": 60_000,
                   "min_power_percent_of_defender": 105}
