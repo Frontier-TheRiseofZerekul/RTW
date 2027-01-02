@@ -1638,7 +1638,7 @@ class Sweeper:
             return None
         return self.set_search_level(im, requested)
 
-    def open_local_search(self, level, *, home, origins, owner, known_land=()):
+    def open_local_search(self, level, *, home, owner, known_land=()):
         """Admit a visible local search without using its origin as a settlement identity."""
         self.local_search_issue = None
         frame = self.last_im if self.frame_current else self.shot()
@@ -1659,8 +1659,12 @@ class Sweeper:
             self.local_search_issue = "local search startup could not verify a fresh Mobs panel"
             return None
         panel = self.r.panel(frame)
-        if panel[0] != level or panel[1] not in origins:
-            self.local_search_issue = f"native search shows level {panel[0]} at {panel[1]}, outside the approved local scope"
+        actual_level, origin, _, _ = panel
+        radius = self.plan.get("local_search_radius", 0)
+        if (actual_level != level or origin is None
+                or (origin[0] - home[0]) ** 2 + (origin[1] - home[1]) ** 2 > radius ** 2):
+            self.local_search_issue = (f"native search shows level {actual_level} at {origin}; "
+                                       f"expected level {level} within {radius} map units of {home}")
             return None
         if self.home_coordinates != home:
             self.home_coordinates = home

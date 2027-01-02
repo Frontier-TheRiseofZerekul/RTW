@@ -560,30 +560,35 @@ class SweepTests(unittest.TestCase):
         self.assertNotIn("pending", self.journal())
 
     def test_local_start_keeps_a_verified_open_panel_and_separate_home(self):
-        origins = (FIXTURE_HOME, (320, 485), (326, 491))
-        for origin in origins:
-            with self.subTest(origin=origin):
+        s.write_json("plan.json", {**PLAN, "local_search_radius": 15})
+        self.bot.reload()
+        cases = ((40, FIXTURE_HOME, True), (40, (315, 479), True), (40, (320, 485), True),
+                 (40, (326, 490), True), (40, (324, 492), True), (40, (326, 491), False),
+                 (40, (331, 480), False), (40, None, False), (45, FIXTURE_HOME, False))
+        for level, origin, expected in cases:
+            with self.subTest(level=level, origin=origin):
                 self.bot.home_coordinates = None
-                panel = (40, origin, 2, 4)
+                panel = (level, origin, 2, 4)
                 self.device.frame = panel
                 self.reader.screen = lambda frame: "search"
                 self.reader.panel = lambda frame: frame
                 self.bot.shot()
                 self.bot.open_search_panel = Mock()
-                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, origins=origins,
-                                                           owner="owner"), panel)
-                self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME)
+                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner"),
+                                 panel if expected else None)
+                self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if expected else None)
                 self.bot.open_search_panel.assert_not_called()
                 self.assertEqual(self.device.taps, [])
 
     def test_local_start_opens_search_only_from_verified_map_states(self):
+        s.write_json("plan.json", {**PLAN, "local_search_radius": 15})
+        self.bot.reload()
         land = (320, 485)
         panel = (40, land, None, None)
-        origins = (FIXTURE_HOME, land)
         cases = (("neutral", None, True, panel, True), ("land", land, False, panel, True),
                  ("settlement", FIXTURE_HOME, False, panel, True), ("neutral", None, False, panel, False),
                  ("land", (322, 485), False, panel, False), ("unresolved", None, False, panel, False),
-                 ("neutral", None, True, (40, (322, 485), None, None), False),
+                 ("neutral", None, True, (40, (331, 480), None, None), False),
                  ("neutral", None, True, (35, land, None, None), False))
         for kind, coordinates, owned, returned, allowed in cases:
             with self.subTest(kind=kind, coordinates=coordinates, owned=owned, returned=returned):
@@ -602,12 +607,19 @@ class SweepTests(unittest.TestCase):
                     return self.bot.shot()
 
                 self.bot.open_search_panel = Mock(side_effect=open_native)
-                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, origins=origins,
-                                                           owner="owner", known_land=(land,)),
+                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner", known_land=(land,)),
                                  returned if allowed else None)
                 verified_map = owned or coordinates == FIXTURE_HOME or coordinates == land
                 self.assertEqual(self.device.taps, [s.SEARCH] if verified_map else [])
                 self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if allowed else None)
+
+    def test_local_search_radius_is_optional_and_requires_whole_map_units(self):
+        self.assertNotIn("local_search_radius", validate_plan(PLAN))
+        for radius in (0, 15):
+            self.assertEqual(validate_plan({**PLAN, "local_search_radius": radius})["local_search_radius"], radius)
+        for radius in (-1, True, 15.5, "15", None):
+            with self.subTest(radius=radius), self.assertRaisesRegex(ValueError, "local_search_radius"):
+                validate_plan({**PLAN, "local_search_radius": radius})
 
     def test_open_search_reuses_the_verified_frame_that_reaches_requested_level(self):
         self.reader.find_text = lambda frame, pattern, box: (210, 80)

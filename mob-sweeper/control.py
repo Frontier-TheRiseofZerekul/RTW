@@ -81,9 +81,12 @@ def validate_plan(value):
     from maintenance import validate_maintenance
     fields(value, {"plan_id", "session_id", "paused", "scan", "outfit", "sweep",
                    "selection", "safety", "scoring", "caps", "refill", "apothecary", "troops", "training",
-                   "recall_speedups", "levy"}, "plan")
+                   "recall_speedups", "levy", "local_search_radius"}, "plan")
     if "plan_id" in value:
         text(value["plan_id"], "plan_id")
+    radius = value.get("local_search_radius", 0)
+    if type(radius) is not int or radius < 0:
+        raise ValueError("local_search_radius must be a nonnegative integer in map units")
     for key in ("paused", "scan"):
         if key in value and type(value[key]) is not bool:
             raise ValueError(f"{key} must be true or false")
