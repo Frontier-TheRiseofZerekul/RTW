@@ -10,9 +10,10 @@ from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
     gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
-    treatment_rows, treatment_slider,
+    treatment_command_units, treatment_rows, treatment_slider,
 )
 from policy import troop_key
+from troop_catalog import COMMAND_UNITS_PER_POINT
 
 
 class GameMaintenance:
@@ -178,9 +179,10 @@ class GameMaintenance:
         if select is None:
             return self.defer("treatment draft controls unreadable")
         restricted = bool(settings.get("include") or settings.get("exclude"))
+        displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
+
         def complete(rows):
-            total = sum(total for _, total in rows.values())
-            return 0 <= Decimal(str(capacity["used"])) * 100 - total <= len(rows)
+            return treatment_command_units({name: total for name, (_, total) in rows.items()}) == displayed_weight
 
         if not restricted:
             visible = self.read_treatment_rows(frame, draft=True)
@@ -537,7 +539,8 @@ class GameMaintenance:
         if active is None:
             frame = self.bot.wait_for(self.reader.active_treatment, limit=4)
             active = self.reader.active_treatment(frame) if frame is not None else None
-        if (not active or intent["units"] not in (active["units"], active.get("displayed_numerator"))
+        expected_counts = {intent["units"], treatment_command_units(intent["selection"])} - {None}
+        if (not active or expected_counts.isdisjoint((active["units"], active.get("displayed_numerator")))
                 or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):
             return None
         result = self.scan_treatment(frame, draft=False, complete=lambda rows: {

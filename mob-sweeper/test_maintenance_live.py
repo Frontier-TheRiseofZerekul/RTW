@@ -74,7 +74,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertFalse(self.driver.return_to_sweep(self.bot.action_allowed))
         self.bot.tap.assert_not_called()
 
-    def simulate_heal(self, next_frame, occupancy=0.22):
+    def simulate_heal(self, next_frame, occupancy=0.21):
         self.scene("idle")
         self.driver.open = Mock(side_effect=lambda _: self.bot.last_im)
 
@@ -249,6 +249,41 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertIsNone(result)
         self.bot.swipe.assert_called_once()
         self.bot.tap.assert_not_called()
+
+    def test_select_all_reconciles_weighted_occupancy_and_records_actual_troop_count(self):
+        self.simulate_heal("receipt")
+        self.scene("first page")
+        self.reader.panel_capacity.return_value = {"used": 2.23, "capacity": 200}
+        head = [("Treat wounded soldiers 9/9", 971, 137), ("III Guard of..", 667, 182)]
+        common = [("Treat wounded soldiers 126/126", 997, 248), ("III Guardian", 659, 293),
+                  ("Treat wounded soldiers 57/57", 985, 359), ("III Herald", 644, 404),
+                  ("Treat wounded soldiers 13/13", 984, 471), ("III Dúnedain", 661, 516)]
+        tail = [("Treat wounded soldiers 9/9", 972, 475), ("II Knight", 643, 520)]
+        pages = {"first page": head + common,
+                 "second page": [(text, x, y - 107) for text, x, y in common] + tail}
+        draft = {"grain_cost": 2292, "duration_seconds": 573}
+        self.reader.treatment_footer.side_effect = lambda frame: {
+            "active": None, "draft": draft, "quote": (2292, 2_000_000),
+            "buttons": {"Select all": (820, 740), "Treat": (1130, 740)},
+        }
+        self.reader.read.side_effect = lambda frame, *box: pages[frame] if box == ROSTER_BOX else []
+        self.reader.find_text.side_effect = None
+        self.reader.find_text.return_value = (250, 48)
+        self.bot.tap.side_effect = None
+        self.bot.swipe.side_effect = lambda *_: self.scene("second page")
+
+        observed = self.driver.observe("heal", None)
+
+        self.assertIn("selection", observed, observed)
+        self.assertEqual(observed["selection"], {"guard of...": 9, "guardian": 126, "herald": 57,
+                                                 "dunedain": 13, "knight": 9})
+        self.assertEqual(self.driver.prepared[1]["units"], 214)
+        self.assertEqual(observed["heal_cost"], {"grain": 2292})
+        self.bot.swipe.assert_called_once()
+
+        self.reader.panel_capacity.return_value = {"used": 2.24, "capacity": 200}
+        self.scene("first page")
+        self.assertNotIn("selection", self.driver.observe("heal", None))
 
     def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
         self.simulate_heal("receipt", occupancy=0)

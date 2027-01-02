@@ -8,6 +8,7 @@ import numpy as np
 
 from maintenance import TRAINING_POSITIONS as POSITIONS
 from policy import troop_key
+from troop_catalog import load_test5_catalog
 
 
 NUMBER = r"(?:\d+|\d{1,3}(?:,\d{3})+)"
@@ -46,7 +47,21 @@ def unique(rows):
 
 def troop_label(text):
     text = re.sub(r"^(?:IL\s+|(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*)(?=[A-ZÀ-Ö])", "", text.strip())
+    if re.fullmatch(r"Guard of(?:\.{2,3}|…)", text, re.IGNORECASE):
+        return "guard of..."
     return troop_key(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
+
+
+def treatment_command_units(troops):
+    """Return the verified weight of named troops, in hundredths of a command point."""
+    catalog = load_test5_catalog()
+    total = 0
+    for name, amount in troops.items():
+        key = "guard of the tower" if name == "guard of..." else troop_key(name)
+        if (troop := catalog.get(key)) is None:
+            return None
+        total += amount * troop.command_units
+    return total
 
 
 def treatment_row_geometry(tokens, *, draft, clipped_bottom=False):
