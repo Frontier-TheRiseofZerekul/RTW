@@ -440,18 +440,34 @@ class Reader:
             return None
         return {"count": count, "complete": len(rows) == count, "visible_forts": rows}
 
-    def owned_fort_controls(self, im, name, owner, base):
+    def owned_fort_controls(self, im, name, owner, base, *, catalog_owner_verified=False):
         """Read the selected fort's own slots and Move control beside its matching details."""
         tokens = self.read(im, 120, 185, 680, 665)
-        names = [label.strip() for label, x, y in tokens if 250 <= x <= 470 and 229 <= y <= 272]
-        owners = [label.strip() for label, x, y in tokens if 265 <= x <= 475 and 321 <= y <= 380]
-        coordinates = [point for label, x, y in tokens if 265 <= x <= 475 and 525 <= y <= 580
+        titles = [y for label, x, y in tokens if label.strip() == name and 250 <= x <= 470 and 229 <= y <= 325]
+        coordinates = [(point, y) for label, x, y in tokens if 265 <= x <= 475 and 472 <= y <= 590
                        and (point := self.land_overview_point(label)) is not None]
-        slots = [tuple(map(int, match.groups())) for label, x, y in tokens if 270 <= x <= 440 and 385 <= y <= 445
-                 and (match := re.fullmatch(r"(\d{1,2})\s*/\s*(\d{1,2})", label.strip())) is not None]
-        if names != [name] or owners != [owner] or coordinates != [base] or len(slots) != 1:
+        if len(titles) != 1 or len(coordinates) != 1 or coordinates[0][0] != base:
             return None
-        occupied_slots, capacity = slots[0]
+        title_y = titles[0]
+        height = coordinates[0][1] - title_y
+        if not any(500 <= x <= 570 and abs(y - title_y) <= 12 and re.fullmatch(r"Lv\.\s*\d+", label.strip())
+                   for label, x, y in tokens):
+            return None
+        if 275 <= height <= 325:
+            owners = [label.strip() for label, x, y in tokens if 265 <= x <= 475 and 70 <= y - title_y <= 128]
+            if owners != [owner]:
+                return None
+            slot_labels = [label.strip() for label, x, y in tokens if 270 <= x <= 440 and 132 <= y - title_y <= 183]
+        elif catalog_owner_verified and 172 <= height <= 224:
+            # This layout has no owner label. The selection must come from the
+            # verified player's own fort list, and the narrow crop excludes the flag.
+            y = round(title_y)
+            slot_labels = [self.read_fixed_line(im, (306, y + 33, 368, y + 74), minimum_score=.90, scale=2)]
+        else:
+            return None
+        if len(slot_labels) != 1 or not (slots := re.fullmatch(r"(\d{1,2})\s*/\s*(\d{1,2})", slot_labels[0] or "")):
+            return None
+        occupied_slots, capacity = map(int, slots.groups())
         if not 0 <= occupied_slots <= capacity or capacity == 0:
             return None
         actions = self.read(im, 880, 340, 1140, 516)
@@ -2174,6 +2190,10 @@ class Sweeper:
         self.return_rail_reveals = set()
         self.recall_offer_checks = set()
         self.fort_catalog = None
+        try:
+            self.prior_fort_report = read_object(P("report.json"), {})
+        except (OSError, ValueError):
+            self.prior_fort_report = {}
         self.selected_army_frame = None
         self.selected_army_rows = ()
         self.report_opens = 0
@@ -5836,19 +5856,20 @@ class Sweeper:
         if self.is_current_frame(frame):
             read_controls = getattr(self.r, "owned_fort_controls", None)
             identity = entries[0]["name"], self.local_owner, base
-            controls = read_controls(frame, *identity) if read_controls else None
+            controls = read_controls(frame, *identity, catalog_owner_verified=True) if read_controls else None
             locate_tile = getattr(self.r, "centered_owned_tile", None)
             point = locate_tile(frame) if controls is None and read_controls and locate_tile else None
             if point is not None:
                 self.mark_workflow_progress(("owned fort list highlighted its tile", base))
                 self.annotate_decision_frame(frame, "fort_tile_highlight", base=base, keep_for_phase=True)
                 self.tap(point, verified_frame=frame)
-                frame = self.wait_for(lambda view: settled(view) and read_controls(view, *identity), limit=4)
+                frame = self.wait_for(lambda view: settled(view) and read_controls(
+                    view, *identity, catalog_owner_verified=True), limit=4)
                 if frame is None:
                     frame = self.last_im
                 if not self.is_current_frame(frame) or not settled(frame):
                     return None
-                controls = read_controls(frame, *identity)
+                controls = read_controls(frame, *identity, catalog_owner_verified=True)
             self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"], controls=controls,
                                          keep_for_phase=True)
             self.observe_scene(frame, "map")
@@ -5869,6 +5890,20 @@ class Sweeper:
         return [row for row in catalog.get("visible_forts", ()) if row["access"] == "owned"
                 and row["base"] != self.local_home and row["base"] not in excluded and row["base"] not in seen]
 
+    def prior_viable_forts(self):
+        """Use the previous runner's observations only to order fresh native surveys."""
+        report = self.prior_fort_report
+        if (not self.plan.get("session_id") or report.get("session_id") != self.plan["session_id"]
+                or report.get("effective_plan_revision") != self.revision or report.get("emulator") != self.binding[0]):
+            return set()
+        catalog = (report.get("forts") or {}).get("catalog") or {}
+        return {tuple(survey["base"]) for survey in catalog.get("surveys", ())
+                if isinstance(survey, dict) and isinstance(survey.get("base"), (list, tuple))
+                and len(survey["base"]) == 2 and all(type(value) is int for value in survey["base"])
+                and survey.get("origin") == survey["base"] and survey.get("eligible_targets")
+                and type(survey.get("capacity")) is int and type(survey.get("occupied_slots")) is int
+                and survey["capacity"] > survey["occupied_slots"]}
+
     def survey_owned_fort_origin(self, page):
         from forts import configured_coordinates
 
@@ -5879,8 +5914,10 @@ class Sweeper:
         if not available or self.deferred_maintenance_at(10) is not None:
             return False
         surveyed_bases = {previous["base"] for previous in self.fort_catalog["surveys"]}
+        prior_viable = self.prior_viable_forts()
         row = min(available, key=lambda item: (preferred.get(item["base"], len(preferred)),
                                               item["base"] in surveyed_bases,
+                                              item["base"] not in prior_viable,
                                               (item["base"][0] - home[0]) ** 2 + (item["base"][1] - home[1]) ** 2))
         survey = {"base": row["base"], "name": row["name"], "state": "native fort map location unverified",
                   "retry_at": self.now() + SEARCH_RETRY_SECONDS}
@@ -5970,12 +6007,13 @@ class Sweeper:
         page = self.wait_for(self.r.land_overview_title, limit=4)
         frame = self.focus_owned_fort(page, base) if self.is_current_frame(page) else None
         identity = survey["name"], self.local_owner, base
-        controls = self.r.owned_fort_controls(frame, *identity) if self.is_current_frame(frame) else None
+        controls = self.r.owned_fort_controls(frame, *identity, catalog_owner_verified=True) if self.is_current_frame(frame) else None
         if (controls is None or controls["occupied_slots"] >= controls["capacity"]
                 or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
             return False
         self.tap(controls["move"], verified_frame=frame)
-        preview = self.wait_for(lambda view: self.r.owned_fort_controls(view, *identity) is None, limit=4)
+        preview = self.wait_for(lambda view: self.r.owned_fort_controls(
+            view, *identity, catalog_owner_verified=True) is None, limit=4)
         if not self.is_current_frame(preview):
             return False
         self.annotate_decision_frame(preview, "fort_move_preview", base=base, keep_for_phase=True)

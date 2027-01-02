@@ -404,6 +404,28 @@ class SweepTests(unittest.TestCase):
         self.assertEqual([row["base"] for row in self.bot.fort_catalog["surveys"]], [near, far])
         self.assertIsNone(self.bot.journal["pending"])
 
+    def test_previous_viable_fort_changes_survey_order_but_cannot_supply_a_current_quote(self):
+        near, viable = (319, 480), (350, 490)
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan.update(session_id="current", forts={"enabled": True})
+        s.write_json("plan.json", self.bot.plan)
+        self.bot.revision = s.plan_revision(self.bot.plan)
+        self.bot.fort_catalog = {"visible_forts": [{"name": "Near", "base": near, "access": "owned"},
+                                                 {"name": "Known productive", "base": viable, "access": "owned"}],
+                                 "surveys": []}
+        self.bot.prior_fort_report = {"session_id": "current", "effective_plan_revision": self.bot.revision,
+                                     "emulator": self.bot.binding[0], "forts": {"catalog": {"surveys": [
+                                         {"base": list(viable), "origin": list(viable), "capacity": 2,
+                                          "occupied_slots": 0, "eligible_targets": [(45, (351, 491), "Ents")]}
+                                     ]}}}
+        self.bot.focus_owned_fort = Mock(return_value=None)
+        self.assertTrue(self.bot.survey_owned_fort_origin(self.bot.shot()))
+        self.bot.focus_owned_fort.assert_called_once_with(self.bot.last_im, viable)
+        self.assertNotIn("eligible_targets", self.bot.fort_catalog["survey"])
+        self.bot.prior_fort_report["effective_plan_revision"] = "other-plan"
+        self.assertEqual(self.bot.prior_viable_forts(), set())
+        self.assertEqual(self.device.taps, [])
+
     def test_owned_fort_survey_records_native_empty_notice_without_a_count(self):
         self.bot.observer = Mock()
         self.bot.report = Mock()
@@ -470,7 +492,7 @@ class SweepTests(unittest.TestCase):
         self.reader.world_map_menu_visible = lambda frame: frame in ("focused", "fort card")
         self.reader.screen = lambda frame, **kwargs: "map" if frame in ("focused", "fort card") else frame
         self.reader.centered_owned_tile = lambda frame: (.5, .48) if frame == "focused" else None
-        self.reader.owned_fort_controls = lambda frame, *identity: (
+        self.reader.owned_fort_controls = lambda frame, *identity, **binding: (
             {"occupied_slots": 0, "capacity": 2, "move": (.7, .57)} if frame == "fort card" else None)
         self.device.frame = "owned forts"
 
@@ -500,7 +522,8 @@ class SweepTests(unittest.TestCase):
         self.reader.land_overview_title = lambda frame: frame == "owned forts"
         self.bot.focus_owned_fort = Mock(side_effect=lambda page, coordinates: self.bot.shot())
         controls = {"occupied_slots": 2, "capacity": 2, "move": (.7, .57)}
-        self.reader.owned_fort_controls = lambda frame, *identity: None if frame == "movement preview" else controls
+        self.reader.owned_fort_controls = lambda frame, *identity, **binding: (
+            None if frame == "movement preview" else controls)
         self.bot.retain_decision_evidence = Mock()
 
         def tap(x, y):
@@ -5708,6 +5731,22 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.owned_fort_controls(frame, "CHEF", "777slayer", (565, 938)))
         self.assertIsNone(reader.owned_fort_controls(frame, "HOBBIT MEAT", "Other", (565, 938)))
         self.assertIsNone(reader.owned_fort_controls(frame, "HOBBIT MEAT", "777slayer", (564, 938)))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_actual_compact_fort_card_uses_the_fresh_owned_catalog_for_owner_identity(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        with ZipFile(directory / "shire-overnight-fbc2818/fort-hope-0638/fort-survey.zip") as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            row, = [row for row in manifest["frames"] if "fort_focus" in row["observations"]]
+            raw = np.frombuffer(archive.read(row["file"]), dtype=np.uint8)
+        frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
+        identity = "HOPE LAND", "777slayer", (1033, 1181)
+        self.assertIsNone(reader.owned_fort_controls(frame, *identity))
+        result = reader.owned_fort_controls(frame, *identity, catalog_owner_verified=True)
+        self.assertEqual((result["occupied_slots"], result["capacity"]), (0, 3))
+        self.assertIsNone(reader.owned_fort_controls(frame, "HOPE LAND", "777slayer", (1033, 1182),
+                                                    catalog_owner_verified=True))
 
     @unittest.skipUnless(os.getenv("RTW_FORT_ROUTE_FIXTURES"), "retained native fort route is not supplied")
     def test_retained_owned_fort_route_confirms_ownership_and_native_search_origin(self):
