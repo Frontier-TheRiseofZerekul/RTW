@@ -14,6 +14,7 @@ commands.json  optional one-off taps and screenshots (answers go to results.json
 """
 import argparse
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -69,6 +70,7 @@ pt = lambda x, y: (fx(x), fy(y))
 BACK, CASTLE, SEARCH, MOBS, REPORTS = pt(80, 55), pt(62, 165), pt(147, 153), pt(214, 80), pt(1396, 525)
 BATTLE_CHART, BATTLE_CHART_CLOSE = pt(1228, 692), pt(1368, 120)
 MOB_TAB = pt(67, 181)
+PLUS = pt(595, 437)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
@@ -176,6 +178,10 @@ class Reader:
             return self.map_screen(im)
         return "other"
 
+    def army_screen(self, im):
+        heading = " ".join(text for text, _, _ in self.read(im, 95, 28, 450, 88, scene=self.scene_ocr is not None))
+        return "Choose Army" in heading or self.screen(im, fast=False) == "armies"
+
     def map_screen(self, im):
         panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
         if "wandering" in panel:
@@ -244,10 +250,10 @@ class Reader:
 
     def armies(self, im):
         """Rows of Choose Army: name, level, stamina, power and y position."""
-        txt, rows = self.read(im, 45, 110, 442, 800), []
+        txt, rows = self.read(im, 45, 91, 442, 800), []
         for t, x, y in txt:
-            lead = re.match(r"^\s*(\d{1,2})\s+(?=[^\W\d])", t)
-            name = re.sub(r"^\s*\d{1,2}\s+", "", t).strip()
+            lead = re.match(r"^\s*(\d{1,2})\s*(?=[^\W\d_])", t)
+            name = (t[lead.end():] if lead else t).strip()
             if x < 330 and len(re.findall(r"[^\W\d_]", name)) >= 3 and "ettlement" not in t and "army" not in t:
                 if re.fullmatch(r"[IlⅠⅡⅢⅣⅤV1|]+", name):
                     continue                 # unit tier badge, not a commander
@@ -285,7 +291,7 @@ class Reader:
 
     def sweep_target(self, im):
         """The army screen labels the map unit and combat level in separate regions."""
-        if self.screen(im) != "armies" or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95)):
+        if not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95)):
             return None
         location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
         order = " ".join(t for t, _, _ in self.read(im, 560, 665, 930, 752))
@@ -337,18 +343,80 @@ class Reader:
         self.ocr_calls += 1
         return self.panel_capacity([(token, 0, 0) for token in recognized.txts or ()], limit=20)
 
+    @staticmethod
+    def display_seconds(text):
+        stamp = re.fullmatch(r"([0-9]{2,}):([0-5][0-9]):([0-5][0-9])", text.strip())
+        if stamp is None:
+            return None
+        hours, minutes, seconds = map(int, stamp.groups())
+        return hours * 3600 + minutes * 60 + seconds
+
+    def active_treatment(self, im):
+        """Read aggregate treated units and a countdown from the same footer row."""
+        tokens = self.read(im, 600, 602, 1320, 684)
+        units, timers = [], []
+        number = r"[0-9]+(?:,[0-9]{3})*"
+        for text, x, y in tokens:
+            if 640 <= x <= 1000 and 626 <= y <= 655:
+                match = re.fullmatch(rf"In treatment\s+({number})/({number})", text.strip())
+                if match is None and any(label.strip() == "In treatment" and 640 <= lx < x
+                                         and abs(ly - y) <= 6 for label, lx, ly in tokens):
+                    # The separate unit icon can be read as t before the number.
+                    match = re.fullmatch(rf"t?({number})/({number})", text.strip())
+                if match:
+                    done, count = (int(amount.replace(",", "")) for amount in match.groups())
+                    if 0 <= done <= count and count > 0:
+                        units.append((done, count, y))
+            elif 1110 <= x <= 1275 and 626 <= y <= 655:
+                if (seconds := self.display_seconds(text)) is not None:
+                    timers.append((seconds, y))
+        if len(units) != 1 or len(timers) != 1 or abs(units[0][2] - timers[0][1]) > 8:
+            return None
+        done, count, _ = units[0]
+        return {"displayed_numerator": done, "units": count, "remaining_seconds": timers[0][0]}
+
+    def treatment_speed_inventory(self, im):
+        """Observe only exact owned-item labels, their amount and the active timer."""
+        tokens = self.read(im, 218, 73, 1210, 677)
+        title = [text for text, x, y in tokens if 595 <= x <= 855 and 95 <= y <= 144
+                 and text.strip() == "Treatment Speed+"]
+        timers = [seconds for text, x, y in tokens if 600 <= x <= 850 and 193 <= y <= 228
+                  and (seconds := self.display_seconds(text)) is not None]
+        if len(title) != 1 or len(timers) != 1:
+            return None
+        items = {}
+        known = {"Universal Speed+ (5 minutes)": 300, "Treatment Speed+ (30 minutes)": 1800,
+                 "Treatment Speed+ (3 hours)": 10800}
+        for label, seconds in known.items():
+            rows = [y for text, x, y in tokens if 405 <= x <= 830 and 298 <= y <= 606
+                    and text.strip() == label]
+            if len(rows) != 1:
+                continue
+            y = rows[0]
+            counts = [int(text.strip()) for text, x, ty in tokens if 300 <= x <= 389 and 62 <= ty - y <= 77
+                      and re.fullmatch(r"[0-9]{1,6}", text.strip())]
+            buttons = [text for text, x, ty in tokens if 1030 <= x <= 1160 and 24 <= ty - y <= 40
+                       and text.strip() == "Use"]
+            if len(counts) == len(buttons) == 1:
+                items[label] = {"seconds": seconds, "owned": counts[0]}
+        return {"panel": "treatment_speed", "remaining_seconds": timers[0], "visible_items": items}
+
     def maintenance_status(self, im):
         """Read display-level gauges. Aggregate queue counts do not qualify an enqueue."""
         title = self.find_text(im, r"^Apothecary$", (115, 23, 550, 102))
+        if self.find_text(im, r"^Treatment Speed\+$", (555, 81, 922, 170)):
+            return self.treatment_speed_inventory(im)
         if title:
             occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
             draft = self.treatment_draft(im)
             if draft is not None:
                 draft["visible_rows"] = self.treatment_rows(im)
                 draft["complete_selection"] = False
+            empty = bool(self.find_text(im, r"^No wounded soldiers in need of treatment$", (700, 381, 1315, 474)))
             return {"panel": "apothecary", "occupancy": occupancy,
                     "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None,
-                    "draft": draft}
+                    "draft": draft, "active_treatment": self.active_treatment(im),
+                    "no_wounded_displayed": True if empty else None}
         title = self.find_text(im, r"^Barracks$", (115, 23, 550, 102))
         if title:
             space = self.panel_capacity(self.read(im, 777, 23, 1040, 82), decimal=True)
@@ -369,13 +437,21 @@ class Reader:
             return None
         positions = {"upper_left": (174, 691), "upper_right": (393, 691),
                      "lower_left": (174, 748), "lower_right": (393, 748)}
-        idle = {}
+        idle, running = {}, {}
         for position, (center_x, center_y) in positions.items():
             labels = [text.strip() for text, x, y in tokens if abs(x - center_x) <= 28 and abs(y - center_y) <= 16]
             idle[position] = "idle" if labels == ["Idle"] else None
+            row = [text.strip() for text, x, y in tokens if center_x - 62 <= x <= center_x + 55
+                   and abs(y - center_y) <= 18]
+            progress_label = row.count("Conscripting")
+            times = [value for text in row if (value := self.display_seconds(text)) is not None]
+            if progress_label == 1 and len(times) == 1 and "Idle" not in row and not any(
+                    re.fullmatch(r"\+[0-9,]+", label) for label in row):
+                running[position] = {"remaining_seconds": times[0]}
         empty = self.find_text(im, r"^Drag any unit to conscript it$", (515, 678, 940, 754))
         draft = self.conscript_draft(im, tokens, positions) if empty is None else None
-        return {"panel": "conscript", "visible_slots": idle, "empty_draft": True if empty else None, "draft": draft}
+        return {"panel": "conscript", "visible_slots": idle, "running_slots": running,
+                "empty_draft": True if empty else None, "draft": draft}
 
     def conscript_draft(self, im, queue, positions):
         """Pair an unsubmitted quantity and duration with the same values above a troop slider."""
@@ -478,9 +554,39 @@ class Reader:
         return result
 
     def observed_sweeping_marches(self, im):
-        # The live minimap timers do not identify an exact target and commander.
-        # Supply only independently verified march observations here.
-        return ()
+        """Bind the focused army's movement card to its named on-map countdown."""
+        if self.screen(im) != "map":
+            return ()
+        card = self.read(im, 1010, 114, 1390, 328)
+        names = [re.sub(r"^[0-9]{1,2}\s*", "", text.strip()) for text, x, y in card
+                 if 1030 <= x <= 1235 and 136 <= y <= 167
+                 and re.fullmatch(r"(?:[0-9]{1,2}\s*)?[^\W\d_][^\d]{1,60}", text.strip())]
+        places = []
+        for text, x, y in card:
+            if 1055 <= x <= 1380 and 294 <= y <= 317 and (m := re.fullmatch(r"([0-9]{1,4}),\s*([0-9]{1,4})", text.strip())):
+                places.append((x, y, [int(m[1]), int(m[2])]))
+        if len(names) != 1 or len(places) != 2:
+            return ()
+        (x1, y1, source), (x2, y2, destination) = sorted(places)
+        if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination:
+            return ()
+        overlay = self.read(im, 490, 145, 1000, 620)
+        markers = [(x, y) for text, x, y in overlay if normalized(text) == normalized(names[0])]
+        if len(markers) != 1:
+            return ()
+        x, y = markers[0]
+        times = [seconds for text, tx, ty in overlay if abs(tx - x) <= 20 and 10 <= ty - y <= 23
+                 and (seconds := self.display_seconds(text)) is not None and seconds > 0]
+        if len(times) != 1:
+            return ()
+        return ({"commander": names[0], "coordinates": destination, "remaining_seconds": times[0]},)
+
+    def active_march_shortcuts(self, im):
+        """Locate visible positive countdowns beside the regular army shortcut buttons."""
+        tokens = self.read(im, 71, 345, 186, 705)
+        positions = [y for text, x, y in tokens if 88 <= x <= 160
+                     and (seconds := self.display_seconds(text)) is not None and seconds > 0]
+        return sorted(positions, reverse=True)
 
     def target_power(self, im):
         tokens = self.read(im, 504, 690, 743, 738)
@@ -598,6 +704,26 @@ class Reader:
             return False
         return True
 
+    def chart_cell(self, im, center_y):
+        """Read a single aligned casualty cell when the detector misses a short value."""
+        h, w = im.shape[:2]
+        readings = []
+        for left in (712, 735):
+            cell = im[round(fy(center_y - 15) * h):round(fy(center_y + 15) * h),
+                      round(fx(left) * w):round(fx(784) * w)]
+            if not cell.size:
+                return None
+            cell = cv2.resize(cell, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            started = time.perf_counter()
+            result = self.ocr(cell, use_det=False, use_cls=False, use_rec=True)
+            self.ocr_seconds += time.perf_counter() - started
+            self.ocr_calls += 1
+            if (not result.txts or len(result.txts) != 1 or not result.scores or result.scores[0] < .98
+                    or not re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
+                return None
+            readings.append(result.txts[0])
+        return int(readings[0].replace(",", "")) if readings[0] == readings[1] else None
+
     def battle_chart_losses(self, im, summary=None):
         """Only take the allied values from a positively identified Total overview."""
         if not self.battle_chart(im):
@@ -605,7 +731,7 @@ class Reader:
         if summary is not None:
             ally = self.read(im, 443, 312, 790, 358)
             enemy = self.read(im, 1030, 312, 1250, 363)
-            if not any(normalized(re.sub(r"^\d{1,2}\s+", "", t.strip())) == normalized(summary["commander"])
+            if not any(normalized(re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", t.strip())) == normalized(summary["commander"])
                        for t, _, _ in ally):
                 return None
             level = re.compile(rf"^{summary['level']}(?:\s|$)")
@@ -619,9 +745,12 @@ class Reader:
                 return None
             values = [int(t.strip().replace(",", "")) for t, x, y in rows if x >= 685 and abs(y - labels[0]) < 11
                       and re.fullmatch(r"\d+(?:,\d{3})*", t.strip())]
-            if len(values) != 1:
+            value = values[0] if len(values) == 1 else None
+            if not values and summary is not None and isinstance(im, np.ndarray):
+                value = self.chart_cell(im, labels[0])
+            if value is None:
                 return None
-            result[label.lower()] = values[0]
+            result[label.lower()] = value
         return {**result, "removed_from_army": result["wounded"] + result["dead"]}
 
     def timers(self, im):
@@ -648,6 +777,10 @@ SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders:
 OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
 
 
+class ScreenStalled(RuntimeError):
+    pass
+
+
 class Sweeper:
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
                  monotonic=time.monotonic, maintenance_driver=None):
@@ -667,9 +800,19 @@ class Sweeper:
         self.input_gap_ms = deque(maxlen=256)
         self.readiness_ms = deque(maxlen=256)
         self.previous_input = None
+        self.frame_current = False
         self.next_report_check = 0
+        self.next_loss_review = 0
+        self.next_pending_maintenance = 0
+        self.report_dwell_ms = deque(maxlen=256)
+        self.army_dwell_ms = deque(maxlen=256)
+        self.maintenance_dwell_ms = deque(maxlen=256)
         self.travel_observations = {}
         self.cache_key = None
+        self.search_result = None
+        self.search_cursors = {}
+        self.watch_phase = None
+        self.last_watchdog = None
         self.journal = read_object(P("dispatch.json"), {"pending": None, "receipts": []})
         self.journal.setdefault("sessions", {})
         self.journal.setdefault("marches", [])
@@ -712,10 +855,32 @@ class Sweeper:
     def wait(self, s):
         self._sleep(s + self.cfg["lag_seconds"])
 
+    @contextmanager
+    def watch_screen(self, phase, seconds):
+        previous = self.watch_phase
+        now = self.monotonic()
+        self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
+                            "fingerprint": None, "unchanged_since": now}
+        try:
+            yield
+        finally:
+            self.watch_phase = previous
+
+    def check_dwell(self):
+        phase = self.watch_phase
+        now = self.monotonic()
+        if phase is None or now < phase["deadline"]:
+            return
+        self.last_watchdog = {"phase": phase["phase"], "elapsed_seconds": round(now - phase["started"], 2),
+                              "unchanged_seconds": round(now - phase["unchanged_since"], 2),
+                              "screen_fingerprint": phase["fingerprint"]}
+        raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
+
     def input(self, operation, *args, ready=None):
         if ready is None:
             ready = time.perf_counter_ns()
         self.action_allowed()
+        self.check_dwell()
         invalidate = getattr(self.r, "invalidate", None)
         if invalidate is not None:
             invalidate()
@@ -724,6 +889,7 @@ class Sweeper:
         if self.previous_input is not None:
             self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
         self.previous_input = invoked
+        self.frame_current = False
         operation(*args)
 
     def tap(self, p, delay=0):
@@ -745,13 +911,22 @@ class Sweeper:
                 "max_ms": round(ordered[-1], 3), "over_50_ms": sum(value > 50 for value in ordered)}
 
     def shot(self):
+        self.check_dwell()
         start = self.monotonic()
         self.last_im = recognition_frame(self.d.shot(), self.cfg.get("ocr_width"))
+        self.frame_current = True
         self.capture_seconds += self.monotonic() - start
         self.capture_count += 1
         if hasattr(self.d, "capture_transport_ms"):
             self.capture_transport_ms.append(self.d.capture_transport_ms)
             self.capture_decode_ms.append(self.d.capture_decode_ms)
+        phase = self.watch_phase
+        if phase is not None and isinstance(self.last_im, np.ndarray):
+            thumbnail = cv2.resize(self.last_im, (32, 18), interpolation=cv2.INTER_AREA)
+            fingerprint = hashlib.blake2s((thumbnail // 16).tobytes(), digest_size=8).hexdigest()
+            if fingerprint != phase["fingerprint"]:
+                phase.update(fingerprint=fingerprint, unchanged_since=self.monotonic())
+        self.check_dwell()
         return self.last_im
 
     def save_state(self):
@@ -793,9 +968,20 @@ class Sweeper:
                                 "healing_spend": maintenance_totals.get("heal_spend"),
                                 "refilled_troops": maintenance_totals.get("refill_units"),
                                 "speedups_used": maintenance_totals.get("speedups"),
+                                "return_speedups_used": maintenance_totals.get("recall_speedups"),
+                                "return_speedup_status": (
+                                    "adapter unavailable" if self.plan.get("recall_speedups", {}).get("enabled")
+                                    and (not self.maintenance_driver or "recall_speedup" not in self.maintenance_driver.kinds)
+                                    else None),
                                 "training": {"units_submitted": maintenance_totals.get("trained"),
                                              "spend": maintenance_totals.get("training_spend")}},
+                "scheduler": {"phase": self.watch_phase["phase"] if self.watch_phase else None,
+                              "oldest_active_eta": min((march["eta_at"] for march in active), default=None),
+                              "next_report_check": self.next_report_check or None,
+                              "next_maintenance_check": self.next_maintenance_check,
+                              "last_watchdog": self.last_watchdog},
                 "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
+                "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
                 "sweeps_total": len(self.sent), "sweeps_last_hour": len([s for s in self.sent if t - s[0] < 3600]),
@@ -807,6 +993,9 @@ class Sweeper:
                 "armies_last_scan": self.st["armies"], "reserves_last_scan": self.st["reserves"],
                 "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
                 "timings": {"captures": self.capture_count,
+                            "quick_report_dwell": self.sample_summary(self.report_dwell_ms),
+                            "army_order_dwell": self.sample_summary(self.army_dwell_ms),
+                            "maintenance_dwell": self.sample_summary(self.maintenance_dwell_ms),
                             "capture_seconds": round(self.capture_seconds, 2),
                             "capture_transport": self.sample_summary(self.capture_transport_ms),
                             "capture_decode": self.sample_summary(self.capture_decode_ms),
@@ -873,6 +1062,18 @@ class Sweeper:
                 return True
         return False
 
+    def leave_known_screen(self, frame):
+        screen = self.r.screen(frame)
+        if screen == "map":
+            return frame
+        if screen in ("search", "other search"):
+            self.tap(pt(900, 560))
+        elif screen in ("armies", "reports"):
+            self.tap(BACK)
+        else:
+            return None
+        return self.wait_for_screen("map", limit=3)
+
     def to_map(self):
         for n in range(8):
             im = self.shot()
@@ -880,10 +1081,12 @@ class Sweeper:
             if s == "map":
                 self.stuck = 0
                 return im
-            if s in ("search", "other search"):
-                self.tap(pt(900, 560), 1)
-            elif s in ("armies", "reports"):
-                self.tap(BACK, 2)
+            if s in ("search", "other search", "armies", "reports"):
+                ready = self.leave_known_screen(im)
+                if ready is not None:
+                    self.stuck = 0
+                    return ready
+                break
             else:
                 txt = self.r.read(im)
                 allt = " ".join(t for t, _, _ in txt).lower()
@@ -966,17 +1169,26 @@ class Sweeper:
         if im is None:
             return False
         if a.startswith("army"):
-            self.tap(ICONS[int(a[4]) - 1], 3)
-            im = self.shot()
-            txt = " ".join(t for t, _, _ in self.r.read(im, 1015, 130, 1365, 330))
-            return len(re.findall(r"\d{1,4}[,.]\d{1,4}", txt)) >= 2    # army card shows two coordinates
+            def has_army_card(frame):
+                txt = " ".join(t for t, _, _ in self.r.read(frame, 1015, 130, 1365, 330))
+                return len(re.findall(r"\d{1,4}[,.]\d{1,4}", txt)) >= 2
+
+            self.tap(ICONS[int(a[4]) - 1])
+            return self.wait_for(has_army_card, limit=3) is not None
         for _ in range(2):
             if self.r.castle_icon(im):
-                self.tap(CASTLE, 3)
+                self.tap(CASTLE)
+                home_ready = self.wait_for(lambda frame: self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420)),
+                                           limit=3)
+                if home_ready is None:
+                    return False
                 break
-            self.swipe(pt(700, 500), pt(1000, 350))      # step away so the button becomes the castle
-            self.wait(1.5)
-            im = self.shot()
+            self.swipe(pt(700, 500), pt(1000, 350))
+            im = self.wait_for(self.r.castle_icon, limit=2.5)
+            if im is None:
+                return False
+        else:
+            return False
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
             for _ in range(2 * int(a[-1])):
@@ -984,7 +1196,7 @@ class Sweeper:
                 self.wait(1.2)
         return True
 
-    def open_search(self):
+    def open_search(self, requested=None):
         def mob_tab(im):
             return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
 
@@ -1003,7 +1215,19 @@ class Sweeper:
         im = self.wait_for_screen("search")
         if im is None:
             return None
-        self.swipe(SL_LEFT, SL_RIGHT)
+        level = self.r.panel(im)[0]
+        if requested is None:
+            self.swipe(SL_LEFT, SL_RIGHT)
+        elif level is not None and level < requested:
+            # The client remembers the last level. Restore it only if necessary.
+            self.tap(PLUS)
+            adjusted = self.wait_for(lambda frame: self.r.panel(frame)[0] not in (None, level), limit=2.5)
+            if adjusted is None:
+                return None
+            if self.r.panel(adjusted)[0] < requested:
+                self.swipe(SL_LEFT, SL_RIGHT)
+        elif level is not None:
+            return level
         adjusted = self.wait_for(lambda frame: self.r.screen(frame) == "search" and self.r.panel(frame)[0] is not None)
         return self.r.panel(adjusted)[0] if adjusted is not None else None
 
@@ -1012,9 +1236,9 @@ class Sweeper:
         Leaves the search panel open on the first result."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
         if not self.go_anchor(a):
-            self.empty[(a, "all")] = self.now()
             return None
-        lv = self.open_search()
+        lv = self.open_search(top)
+        self.search_result = None
         for _ in range(15):
             while lv is not None and (lv > top or self.now() - self.empty.get((a, lv), -1e9) < retry):
                 new = self.step_down(lv)
@@ -1023,21 +1247,107 @@ class Sweeper:
                 lv = new
             if lv is None or lv < self.low:
                 return None
-            self.tap(GO)
-            def search_resolved(frame):
-                level, _, _, count = self.r.panel(frame)
-                if count:
-                    return level == lv
-                return self.r.find_text(frame, r"No suitable land tile", (565, 370, 950, 500))
-
-            result = self.wait_for(search_resolved, limit=3)
-            if result is not None:
-                actual, _, _, count = self.r.panel(result)
-                if count and actual == lv:
-                    return lv, count
+            before = self.r.panel(self.last_im)
+            result = self.search_once(before)
+            if result is None:
+                return None
+            actual, start, index, count = self.r.panel(result)
+            if count:
+                self.search_result = (actual, start, index, count)
+                return actual, count
             self.empty[(a, lv)] = self.now()
             lv = self.step_down(lv)
         return None
+
+    def search_once(self, before, *, same_count=False):
+        """Advance one visible result and wait until the displayed index actually changes."""
+        level, origin, index, total = before
+        if not level or origin is None or (same_count and (not total or not index)):
+            return None
+        expected = index % total + 1 if index and total else 1
+        self.tap(GO)
+
+        def resolved(frame):
+            l, anchor, i, n = self.r.panel(frame)
+            if (l, anchor) != (level, origin):
+                return False
+            if n:
+                if not i or not 1 <= i <= n:
+                    return False
+                if same_count and n != total:
+                    return True
+                return i == expected and (i != index or n != total)
+            if i == 0 and n == 0:
+                return True
+            tokens = sorted(self.r.read(frame, 565, 370, 950, 500), key=lambda token: token[1])
+            return "No suitable land tile" in " ".join(text for text, _, _ in tokens)
+
+        return self.wait_for(resolved, limit=3)
+
+    def search_candidates(self, anchor, first, visited):
+        level, origin, start, budget = first
+        if not start or not budget or start > budget:
+            return
+        key = (anchor, level, origin)
+        cursor, prior_count, stamp = self.search_cursors.get(key, (start, budget, 0))
+        if prior_count != budget or self.now() - stamp > 120:
+            cursor = start
+        observed = first
+        for _ in range((cursor - start) % budget):
+            frame = self.search_once(observed, same_count=True)
+            if frame is None or (observed := self.r.panel(frame))[3] != budget:
+                return
+        seen_indexes, seen_coordinates = set(), set()
+        for _ in range(budget):
+            _, _, index, count = observed
+            if count != budget or index in seen_indexes:
+                return
+            seen_indexes.add(index)
+            self.tap(MOB)
+            frame = self.wait_for(lambda image: self.r.card(image) is not None, limit=3)
+            candidate = self.r.card(frame) if frame is not None else None
+            if candidate is not None and candidate[0] == level:
+                coordinates = candidate[1]
+                if coordinates in seen_coordinates:
+                    return
+                seen_coordinates.add(coordinates)
+                fresh = coordinates not in visited
+                visited.add(coordinates)
+                if (fresh and not occupied(self.journal["marches"], coordinates=coordinates)
+                        and self.now() > self.used.get(coordinates, 0)):
+                    self.anchor = anchor
+                    self.search_cursors[key] = (index % budget + 1, budget, self.now())
+                    yield candidate
+            if len(seen_indexes) >= budget:
+                return
+            # An opened mob card closes Search in this client. Reopen the same scope when possible.
+            view = self.shot()
+            if self.r.screen(view) != "search":
+                if self.open_search(level) != level:
+                    return
+                view = self.last_im
+            panel = self.r.panel(view)
+            if panel[:2] != (level, origin):
+                if self.probe(anchor, level) != (level, budget):
+                    return
+                panel = self.search_result
+                if panel is None or panel[1] != origin:
+                    return
+            elif panel[3] not in (None, budget):
+                return
+            if panel[2] is None:
+                view = self.search_once(panel)
+                if view is None:
+                    return
+                panel = self.r.panel(view)
+            if panel[3] != budget or not panel[2]:
+                return
+            next_index = index % budget + 1
+            for _ in range((next_index - panel[2]) % budget):
+                view = self.search_once(panel, same_count=True)
+                if view is None or (panel := self.r.panel(view))[3] != budget:
+                    return
+            observed = panel
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
@@ -1059,7 +1369,7 @@ class Sweeper:
         where it finds one; otherwise settles for the best of a few spots rather than search on
         while an army waits."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
-        top, tried, skipped = allowed_max, set(), {}
+        top, tried = allowed_max, set()
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
         spots.sort(key=lambda a: a != self.anchor)
         best, looked = None, 0
@@ -1067,13 +1377,15 @@ class Sweeper:
         while queue or best:
             if best and (not queue or looked >= max(1, int(self.cfg["spots_to_compare"]))):
                 a, lv = best[2], best[0]
-                got = self.probe(a, lv)          # back to the best spot
+                with self.watch_screen("mob search", 27):
+                    got = self.probe(a, lv)
                 best, looked = None, 0
                 if got is None:
                     continue
             else:
                 a = queue.pop(0)
-                got = self.probe(a, top)
+                with self.watch_screen("mob search", 27):
+                    got = self.probe(a, top)
                 looked += 1
                 if got:
                     self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")
@@ -1083,30 +1395,13 @@ class Sweeper:
                         continue                 # compare with another spot first
                     best = None
                 else:
-                    self.log(f"{a}: nothing in reach")
+                    self.log(f"{a}: no verified candidate")
                     continue
             lv, n = got
             self.top_seen = max(self.top_seen, lv)
-            fresh = False
-            for k in range(n):
-                self.tap(MOB, 1.5)
-                c = self.r.card(self.shot())
-                if c and c[1] not in tried and self.now() > self.used.get(c[1], 0):
-                    fresh = True
-                    tried.add(c[1])
-                    self.anchor = a
-                    yield c
-                if k + 1 < n:                    # step to the next result
-                    if self.probe(a, lv) is None:
-                        break
-                    for _ in range(k + 1):
-                        self.tap(GO, 2)
-            if not fresh:
-                self.empty[(a, lv)] = self.now()
-                queue.insert(0, a)               # same spot, next level down
-                skipped[a] = skipped.get(a, 0) + 1
-                if skipped[a] > 10:
-                    queue.pop(0)
+            result = self.search_result
+            if result is not None:
+                yield from self.search_candidates(a, result, tried)
 
     # -- sending
     def concurrency(self):
@@ -1208,6 +1503,13 @@ class Sweeper:
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
+        if any(battle.get("loss_review_pending") and battle["binding"] == self.binding
+               and plain(battle["commander"]) == plain(row["name"]) for battle in self.journal["receipts"]):
+            return None, "previous battle losses awaiting verification"
+        pending = self.maintenance.pending
+        if (pending and pending["kind"] in ("refill", "recall_speedup")
+                and plain(pending["commander"]) == plain(row["name"])):
+            return None, "commander maintenance result pending"
         if occupied(self.journal["marches"], row["name"], mob[1] if mob else None):
             return None, "commander or target already marching"
         rules = self.rules()
@@ -1240,8 +1542,10 @@ class Sweeper:
             return "pending"
         if occupied(self.journal["marches"], coordinates=mob[1]):
             return "skip"
-        if self.r.card(self.shot()) != mob:
+        frame = self.last_im if self.frame_current else self.shot()
+        if self.r.card(frame) != mob:
             return "error"
+        started = self.monotonic()
         self.tap(SWEEP)
         im = self.wait_for_screen("armies")
         if im is None:
@@ -1263,6 +1567,7 @@ class Sweeper:
                     continue
                 selected = self.select_order(im, row["name"], row["y"])
                 if selected is None:
+                    self.cmd[rule["commander"]]["waiting_for"] = "selected army or march preview unreadable"
                     blocked += 1
                     continue
                 im = selected
@@ -1280,6 +1585,12 @@ class Sweeper:
                         unsuited += 1
                         self.cmd[rule["commander"]]["waiting_for"] = why
                         continue
+                    if not self.plan.get("scoring"):
+                        result = self.commit_dispatch(im, mob, rule["commander"], secs)
+                        self.army_dwell_ms.append((self.monotonic() - started) * 1000)
+                        if result in ("pending", "maintenance", "skip"):
+                            return result
+                        return "error"
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
@@ -1292,7 +1603,8 @@ class Sweeper:
             if {r["name"] for r in self.r.armies(im) if r["y"] < 640} <= names:
                 break
         if best is None:
-            self.tap(BACK, 2)
+            self.army_dwell_ms.append((self.monotonic() - started) * 1000)
+            self.leave_known_screen(im)
             return "range" if blocked else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
@@ -1305,26 +1617,39 @@ class Sweeper:
         im = self.select_order(im, name, row["y"])
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
 
+    def is_army_screen(self, frame):
+        army_screen = getattr(self.r, "army_screen", None)
+        return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
+
     def select_order(self, frame, commander, y):
         def selected(im):
-            if self.r.screen(im, fast=False) != "armies":
+            if not self.is_army_screen(im):
                 return False
             return any(plain(row["name"]) == plain(commander) and self.highlighted(im, row["y"])
                        for row in self.r.armies(im))
 
+        def ready(im):
+            if not selected(im):
+                return False
+            can_send, seconds, cost = self.r.order(im)
+            return seconds is not None and cost is not None and (not can_send or
+                   (self.r.target_power(im) is not None and self.r.encounter_difficulty(im) is not None))
+
         if selected(frame):
-            return frame
+            return frame if ready(frame) else self.wait_for(ready, limit=5)
         self.tap(pt(243, y + 75))
-        return self.wait_for(selected, limit=2.5)
+        return self.wait_for(ready, limit=5)
 
     def commit_dispatch(self, im, mob, commander, preview_seconds):
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
         level, coordinates, name = mob
-        if not name.strip() or self.r.screen(im, fast=False) != "armies" or self.r.sweep_target(im) != (level, list(coordinates)):
+        if not name.strip() or not self.is_army_screen(im) or self.r.sweep_target(im) != (level, list(coordinates)):
+            self.log("Dispatch skipped: exact army screen and target could not be matched")
             return "error"
         selected = [row for row in self.r.armies(im) if self.highlighted(im, row["y"])]
         if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
+            self.log("Dispatch skipped: highlighted commander could not be matched")
             return "error"
         row = selected[0]
         rule, reason = self.check_row(row, mob)
@@ -1365,8 +1690,8 @@ class Sweeper:
         self.save_journal(intent, self.journal["receipts"], sessions)
         try:
             self.input(self.d.tap, *SEND, ready=ready)
-        except ControlChanged:
-            # action_allowed raised before the device input, so the reservation can be withdrawn.
+        except (ControlChanged, ScreenStalled):
+            # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions)
             raise
         # Any device timeout or unfamiliar screen leaves the intent pending.
@@ -1406,7 +1731,8 @@ class Sweeper:
         self.journal = journal
 
     def wait_for_screen(self, expected, limit=5):
-        return self.wait_for(lambda im: self.r.screen(im, fast=expected != "armies") == expected, limit)
+        predicate = self.is_army_screen if expected == "armies" else lambda im: self.r.screen(im) == expected
+        return self.wait_for(predicate, limit)
 
     def wait_for(self, predicate, limit=5):
         started = time.perf_counter_ns()
@@ -1432,38 +1758,61 @@ class Sweeper:
         return c.size > 0 and float(c.mean(axis=2).max(axis=1).mean()) > 150
 
     # -- battle reports
-    def check_reports(self, pending=None):
+    def check_reports(self, pending=None, *, quick=False, review=False):
         if pending is None:
             pending = self.journal["pending"]
         if pending is None or pending.get("binding") != self.binding:
             return False
+        started = self.monotonic()
+        with self.watch_screen("battle report", 14 if quick else 35):
+            result = self.find_report(pending, quick=quick, review=review)
+        if quick:
+            frame = self.last_im
+            if frame is not None and self.r.screen(frame) == "reports":
+                self.tap(BACK)
+                self.wait_for_screen("map", limit=4)
+            self.report_dwell_ms.append((self.monotonic() - started) * 1000)
+        return result
+
+    def find_report(self, pending, *, quick=False, review=False):
         im = self.shot()
         screen = self.r.screen(im)
         if screen != "map" and self.r.battle_chart(im):
             self.tap(BATTLE_CHART_CLOSE)
             im = self.wait_for_screen("reports")
             screen = "reports" if im is not None else "other"
+        if screen in ("search", "other search", "armies"):
+            im = self.leave_known_screen(im)
+            screen = "map" if im is not None else "other"
         if screen == "map" and not self.r.panel(im)[0]:
             self.tap(REPORTS)
-            im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame), limit=6)
+            im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame),
+                               limit=4 if quick else 6)
         elif screen != "reports":
             return False
         if im is None:
             return False
 
-        for y, result in self.report_rows(im):
+        rows = self.report_rows(im)
+        for y, result in rows[:2] if quick else rows:
+            timeout = 2.5 if quick else 6
             if not self.report_highlighted(im, y):
                 previous = self.r.battle_detail(im)
                 self.tap(pt(235, y + 24))
-                im = self.wait_for(lambda frame: self.report_row_ready(frame, y, result, previous), limit=6)
+                im = self.wait_for(lambda frame: self.report_row_ready(frame, y, result, previous), limit=timeout)
                 if im is None:
                     return False
             if not self.report_highlighted(im, y):
                 continue
             battle = self.r.battle_detail(im)
-            if self.matches_report(pending, battle):
+            if review:
+                if (battle and self.report_identity(pending) == self.report_identity(battle)
+                        and result == pending["result"]):
+                    casualties = self.read_battle_chart(battle)
+                    return self.add_casualties(pending, casualties)
+            elif self.matches_report(pending, battle):
                 rewards, losses = self.r.battle_evidence(im)
-                casualties = self.read_battle_chart(battle) if losses is None else None
+                casualties = self.read_battle_chart(battle) if losses is None and not quick else None
                 if casualties is not None:
                     losses = casualties["removed_from_army"]
                 self.record_receipt(pending, battle, result, rewards, losses, casualties)
@@ -1499,6 +1848,41 @@ class Sweeper:
         strip = im[int(fy(y - 10) * h):int(fy(y + 50) * h), int(fx(78) * w):int(fx(87) * w)]
         return strip.size > 0 and float(strip.mean(axis=2).max(axis=1).mean()) > 150
 
+    @staticmethod
+    def report_identity(row):
+        return plain(row["commander"]), row["level"], row["coordinates"], row["reported_at"]
+
+    def add_casualties(self, receipt, casualties):
+        if not casualties or receipt.get("losses") is not None:
+            return False
+        updated = {**receipt, "casualties": casualties, "losses": casualties["removed_from_army"],
+                   "loss_review_pending": False}
+        sessions = deepcopy(self.journal["sessions"])
+        session = sessions.get(receipt.get("session_id"))
+        if session:
+            totals = session["totals"]
+            commander = totals["commanders"].get(plain(receipt["commander"]), {})
+            for key, count in (("losses", updated["losses"]), ("wounded", casualties["wounded"]), ("dead", casualties["dead"])):
+                for aggregate in (totals, commander):
+                    entry = aggregate.get(key)
+                    if entry and entry["unreadable_receipts"]:
+                        entry["unreadable_receipts"] -= 1
+                        entry["verified_receipts"] += 1
+                        entry["known_total"] += count
+        receipts = [updated if current == receipt else current for current in self.journal["receipts"]]
+        self.save_journal(self.journal["pending"], receipts, sessions)
+        return True
+
+    def review_deferred_losses(self):
+        if self.now() < self.next_loss_review:
+            return False
+        target = next((battle for battle in reversed(self.journal["receipts"])
+                       if battle.get("loss_review_pending") and battle["binding"] == self.binding), None)
+        if target is None:
+            return False
+        self.next_loss_review = self.now() + 30
+        return self.check_reports(target, review=True)
+
     def matches_report(self, pending, battle):
         if not battle or not (
             plain(battle["commander"]) == plain(pending["commander"])
@@ -1517,7 +1901,8 @@ class Sweeper:
 
     def record_receipt(self, pending, battle, result, rewards, losses, casualties=None):
         receipt = {**pending, "reported_at": battle["reported_at"], "result": result,
-                   "rewards": rewards, "losses": losses, "casualties": casualties}
+                   "rewards": rewards, "losses": losses, "casualties": casualties,
+                   "loss_review_pending": losses is None and not self.once}
         sessions = deepcopy(self.journal["sessions"])
         session_id = pending.get("session_id")
         commander = normalized(pending["commander"])
@@ -1693,14 +2078,22 @@ class Sweeper:
     def handle_maintenance(self):
         self.next_maintenance_check = None
         if self.maintenance.pending is not None:
-            reason = self.maintenance.reconcile(self.maintenance_driver)
+            driver = self.maintenance_driver
+            if (driver is None or self.once or self.maintenance.pending["kind"] not in driver.kinds
+                    or self.maintenance.pending["binding"] != self.binding):
+                self.report("pending maintenance needs its qualified adapter and emulator")
+                self.finished_once, self.exit_code = True, 1
+                return True
+            if self.now() < self.next_pending_maintenance:
+                return False
+            reason = self.maintenance.reconcile(driver)
+            self.next_pending_maintenance = self.now() + 15
             self.report(reason)
-            if self.maintenance.pending is not None or self.once:
+            if not driver.return_to_sweep(self.action_allowed):
+                self.report("maintenance screen did not return to the map")
                 self.finished_once, self.exit_code = True, 1
-            elif not self.maintenance_driver.return_to_sweep(self.action_allowed):
-                self.report("maintenance receipt saved; sweep screen not verified")
-                self.finished_once, self.exit_code = True, 1
-            return True
+                return True
+            return False
 
         heal = self.plan.get("apothecary", {})
         enabled = {"refill": self.plan.get("refill", {}).get("enabled"),
@@ -1708,10 +2101,12 @@ class Sweeper:
                    "owned_speedup": heal.get("enabled") and heal.get("speedups", {}).get("enabled")}
         kinds = {kind for kind, active in enabled.items() if active}
         troops_requested = bool(self.plan.get("troops"))
+        driver = self.maintenance_driver
+        if self.plan.get("recall_speedups", {}).get("enabled") and driver and "recall_speedup" in driver.kinds:
+            kinds.add("recall_speedup")
         if not kinds and not troops_requested:
             return False
         session_id = self.plan.get("session_id")
-        driver = self.maintenance_driver
         reason = None
         if driver is None or not kinds <= driver.kinds:
             reason = "maintenance requested; qualified live adapter unavailable"
@@ -1731,13 +2126,15 @@ class Sweeper:
 
         roster = self.maintenance_roster()
         subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
-                    "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,)}
+                    "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
+                    "recall_speedup": sorted(roster["named"] | roster["verified_auto"])}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
 
         def due(task):
             return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
 
         inspected = False
+        started = self.monotonic()
         for kind, subject in sorted(tasks, key=due):
             if due((kind, subject)) > self.now():
                 break
@@ -1746,14 +2143,17 @@ class Sweeper:
                                            subject=subject, roster=roster)
             if self.maintenance.pending is not None:
                 self.report(reason)
-                self.finished_once, self.exit_code = True, 1
-                return True
+                self.next_pending_maintenance = self.now() + 15
+                break
             if reason == "maintenance verified":
                 break
-        if inspected and not driver.return_to_sweep(self.action_allowed):
-            self.report("maintenance check stopped; sweep screen not verified")
-            self.finished_once, self.exit_code = True, 1
-            return True
+        if inspected:
+            recovered = driver.return_to_sweep(self.action_allowed)
+            self.maintenance_dwell_ms.append((self.monotonic() - started) * 1000)
+            if not recovered:
+                self.report("maintenance check stopped; sweep screen not verified")
+                self.finished_once, self.exit_code = True, 1
+                return True
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
 
@@ -1772,8 +2172,9 @@ class Sweeper:
                 self._sleep(3)
             return
         if self.maintenance.pending is not None:
-            self.handle_maintenance()
-            return
+            with self.watch_screen("maintenance reconciliation", 22):
+                if self.handle_maintenance():
+                    return
         pending = self.journal["pending"]
         if pending is not None:
             self.reconcile_dispatch(pending)
@@ -1788,7 +2189,9 @@ class Sweeper:
             oldest = min(marches, key=lambda march: march["eta_at"])
             if (self.once or self.now() >= oldest["eta_at"]) and self.now() >= self.next_report_check:
                 self.next_report_check = self.now() + 10
-                if self.check_reports(oldest):
+                quick = not self.once and self.concurrency() > 1 and not self.plan.get("safety", {}).get("max_session_losses")
+                matched = self.check_reports(oldest, quick=True) if quick else self.check_reports(oldest)
+                if matched:
                     self.report("battle verified")
                     return
             must_wait = not available_commands(self.concurrency(), marches, None) or self.once or self.now() > oldest["eta_at"] + 120
@@ -1797,14 +2200,19 @@ class Sweeper:
         limit = self.cap_reason()
         if limit:
             self.next_maintenance_check = None
-        if not limit and self.handle_maintenance():
-            return
+        if not limit:
+            with self.watch_screen("maintenance", 22):
+                if self.handle_maintenance():
+                    return
         if must_wait:
-            self.report("waiting for confirmed marches")
+            if not self.once and len(marches) == self.concurrency() and self.review_deferred_losses():
+                return
+            wait_seconds = max(0, min(10, max(oldest["eta_at"], self.next_report_check) - self.now()))
+            self.report(f"waiting for confirmed marches; next report check in {wait_seconds:.0f}s")
             if self.once and self.now() > oldest["eta_at"] + 120:
                 self.finished_once, self.exit_code = True, 1
             else:
-                self.nap_until_work(5)
+                self.nap_until_work(max(1, wait_seconds))
             return
         if limit:
             self.report(limit)
@@ -1829,9 +2237,13 @@ class Sweeper:
                 self.nap_until_work(15)
             return
 
+        if not self.once and not marches and self.review_deferred_losses():
+            self.report("deferred battle losses verified")
+            return
         self.report("looking for a mob")
         for mob in self.candidates(rules):
-            outcome = self.try_send(mob)
+            with self.watch_screen("army selection", 18):
+                outcome = self.try_send(mob)
             if outcome == "pending":
                 self.mark_idle(False)
                 self.report("awaiting a matching battle report")
@@ -1843,18 +2255,61 @@ class Sweeper:
             if self.stop_now():
                 return
             if outcome == "busy" and not self.once:
-                self.hold(mob)
+                if not self.review_deferred_losses():
+                    self.hold(mob)
                 return
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
             self.mark_idle(True)
             self.report()
         self.save_search()
+        if not self.once and self.review_deferred_losses():
+            self.report("deferred battle losses verified")
+            return
         self.log("Nothing the plan allows is in reach right now.")
         self.report("no mobs in reach for this plan")
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
             self.nap_until_work(60)
+
+    def matching_active_march(self, im, pending):
+        rows = self.r.observed_sweeping_marches(im)
+        for observation in rows:
+            if (normalized(observation["commander"]) == normalized(pending["commander"])
+                    and observation["coordinates"] == pending["coordinates"]
+                    and 0 < observation["remaining_seconds"] <= pending["march_seconds"] + 10):
+                return observation
+        return None
+
+    def confirm_active_march(self, pending):
+        """Release a pending slot only after the exact movement is positively identified."""
+        if (pending != self.journal["pending"] or pending["binding"] != self.binding
+                or occupied(self.journal["marches"], pending["commander"], pending["coordinates"])):
+            return False
+        frame = self.shot()
+        observation = self.matching_active_march(frame, pending)
+        if observation is None and self.r.screen(frame) == "map":
+            shortcuts = getattr(self.r, "active_march_shortcuts", None)
+            if shortcuts is not None:
+                for y in shortcuts(frame)[:self.concurrency()]:
+                    self.tap(pt(58, y))
+                    view = self.wait_for(lambda image: self.matching_active_march(image, pending), limit=2.5)
+                    if view is not None:
+                        observation = self.matching_active_march(view, pending)
+                        break
+        if observation is None:
+            return False
+        self.action_allowed()
+        now = self.now()
+        marches = [*self.journal["marches"], {**pending, "eta_at": now + observation["remaining_seconds"]}]
+        session_id = pending.get("session_id")
+        sessions = deepcopy(self.journal["sessions"])
+        if session_id in sessions:
+            session = sessions[session_id]
+            live = sum(march.get("session_id") == session_id and march["eta_at"] > now for march in marches)
+            session["peak_concurrent"] = max(session.get("peak_concurrent", 0), live)
+        self.save_journal(None, self.journal["receipts"], sessions, marches)
+        return True
 
     def reconcile_dispatch(self, pending):
         if pending.get("binding") != self.binding:
@@ -1866,12 +2321,8 @@ class Sweeper:
             return
         age = self.now() - pending["attempted_at"]
         if self.concurrency() > 1 and age < 30:
-            for observation in self.r.observed_sweeping_marches(self.shot()):
-                if (normalized(observation["commander"]) == normalized(pending["commander"])
-                        and observation["coordinates"] == pending["coordinates"]
-                        and 0 <= observation["remaining_seconds"] <= pending["march_seconds"] + 10):
-                    self.save_journal(None, self.journal["receipts"], marches=[
-                        *self.journal["marches"], {**pending, "eta_at": self.now() + observation["remaining_seconds"]}])
+            with self.watch_screen("outbound confirmation", 12):
+                if self.confirm_active_march(pending):
                     self.report("march independently verified")
                     return
         first_check = min(30, pending["march_seconds"])
@@ -1919,35 +2370,20 @@ class Sweeper:
 
     def hold(self, mob):
         self.mark_idle(False)
-        waiting = {n: c["waiting_for"] for n, c in self.cmd.items() if c.get("waiting_for")}
-        self.log(f"Level {mob[0]} target ready at {mob[1]}; waiting for an army." +
-                 (f" Not available: {waiting}" if waiting else ""))
-        end = self.now() + 900
-        while self.now() < end:
-            im = self.to_map()
-            if im is None:
-                return
-            t = self.r.timers(im)
-            self.report("target ready, waiting for an army")
-            nobody = not t and self.cmd and all(c.get("waiting_for") for c in self.cmd.values())
-            wait_seconds = 120 if nobody else max(2, min(45, min(t, default=10)))
-            if self.nap_until_work(wait_seconds):
-                return
-            if self.next_maintenance_check is not None and self.now() >= self.next_maintenance_check:
-                return
-            self.tap(MOB_CENTRED, 2)
-            c = self.r.card(self.shot())
-            if not c or c[1] != mob[1]:
-                return                       # mob gone or view moved: search again
-            out = self.try_send(mob)
-            if out == "pending":
-                self.report("awaiting a matching battle report")
-            if out != "busy":
-                return
+        if self.to_map() is None:
+            return
+        marches = self.journal["marches"]
+        now = self.now()
+        next_report = min((max(march["eta_at"], self.next_report_check)
+                           for march in marches), default=now + 10)
+        seconds = max(0, min(10, next_report - now))
+        self.report(f"target ready; no eligible army, next check in {seconds:.0f}s")
+        self.nap_until_work(seconds)
 
     def run(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
+        last_recovery = None
         while not self.finished_once:
             if self.stop_requested():
                 self.report("stopped")
@@ -1966,6 +2402,26 @@ class Sweeper:
                 self.report("plan paused or changed")
                 if self.once:
                     return 1
+            except ScreenStalled as error:
+                progress = (self.journal["pending"], len(self.journal["receipts"]),
+                            tuple(march["attempted_at"] for march in self.journal["marches"]),
+                            len(self.maintenance.data["receipts"]))
+                recovery = self.last_watchdog["phase"], progress
+                self.log(str(error))
+                self.report(f"recovering: {error}")
+                try:
+                    with self.watch_screen("map recovery", 6):
+                        recovered = self.leave_known_screen(self.shot())
+                except ScreenStalled:
+                    recovered = None
+                except ControlChanged:
+                    continue
+                if self.once or recovered is None or recovery == last_recovery:
+                    reason = "map recovery unverified" if recovered is None else "no new verified progress"
+                    self.report(f"stopped: {error}; {reason}")
+                    return 1
+                last_recovery = recovery
+                self.nap_until_work(3)
             except KeyboardInterrupt:
                 self.log("Stopped.")
                 self.report("stopped")
@@ -2052,7 +2508,7 @@ def main(argv=None):
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
-    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, or Outfit screen without tapping")
+    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     args = parser.parse_args(argv)
@@ -2090,7 +2546,7 @@ def main(argv=None):
             reader = Reader()
             observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
             if observed is None:
-                print("Open the Barracks, Conscript, Apothecary, or Outfit screen inside Android first. No input was sent.")
+                print("Open the Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen inside Android first. No input was sent.")
                 return 1
             print(json.dumps(observed, indent=2))
             return 0

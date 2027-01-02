@@ -3,16 +3,18 @@ from copy import deepcopy
 from math import isfinite
 
 from control import ControlChanged, atomic_json, read_object
-from maintenance import allocate_troops, choose_healing, choose_training, due_training_slot, reconcile_training, troop_override
+from maintenance import allocate_troops, choose_healing, choose_training, due_training_slot, recall_rules, reconcile_training, troop_override
 from policy import normalized, roster_status, selection_lists
 
 
-KINDS = ("refill", "training", "heal", "owned_speedup")
+KINDS = ("refill", "training", "heal", "owned_speedup", "recall_speedup")
 INTENT_FIELDS = {
     "refill": {"commander", "capacity", "allocation", "army_before", "stock_before"},
     "training": {"queue_id", "previous_job_id", "troop", "quantity", "spend"},
     "heal": {"queue_id", "previous_job_id", "selection", "units", "spend", "duration_seconds"},
     "owned_speedup": {"queue_id", "job_id", "item", "owned_before", "item_seconds"},
+    "recall_speedup": {"queue_id", "job_id", "commander", "destination", "item", "owned_before",
+                      "item_seconds", "remaining_before"},
 }
 
 
@@ -77,6 +79,8 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         return refill_preview(plan, observed, totals, subject, roster)
 
     job = observed.get("job")
+    if kind == "recall_speedup":
+        return recall_preview(plan, observed, totals, subject, roster)
     if kind == "training":
         settings = plan.get("training", {})
         if (not settings.get("enabled") or not exact_job(job, "free") or job["id"] not in settings["queues"]
@@ -129,6 +133,46 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
     return None
 
 
+def recall_preview(plan, observed, totals, subject, roster):
+    config = plan.get("recall_speedups", {})
+    job = observed.get("job")
+    commander = observed.get("commander")
+    if not config.get("enabled") or not name(commander) or not exact_job(job, "returning"):
+        return None
+    include, _ = selection_lists(plan)
+    scope = roster or {"named": include, "verified_auto": set(), "reserved": []}
+    key = normalized(commander)
+    if ((subject is not None and subject != key) or key not in scope["named"] | scope["verified_auto"]
+            or roster_status(plan, scope["reserved"], commander)):
+        return None
+    before, destination = job.get("remaining_seconds"), job.get("destination")
+    if (not name(job.get("job_id")) or not isinstance(destination, list) or len(destination) != 2
+            or any(type(coord) is not int or not 0 <= coord <= 9999 for coord in destination)
+            or type(before) is not int or totals["recall_speedups"] >= config["max_items_per_session"]
+            or observed.get("uses_owned_item") is not True or not name(observed.get("item"))):
+        return None
+    rules = recall_rules(config, commander)
+    owned, seconds = observed.get("owned_speedups"), observed.get("item_seconds")
+    if (not rules["enabled"] or before < rules["min_remaining_seconds"]
+            or type(owned) is not int or owned <= rules["keep_items"] or type(seconds) is not int
+            or not 0 < seconds <= min(before, rules["max_item_seconds"])):
+        return None
+    eligible = observed.get("eligible_items")
+    if not isinstance(eligible, dict) or any(not name(item) or not isinstance(data, dict)
+                                            for item, data in eligible.items()):
+        return None
+    chosen = next((item for item in rules["priorities"] if item in eligible
+                   and type(eligible[item].get("count")) is int and eligible[item]["count"] > rules["keep_items"]
+                   and type(eligible[item].get("seconds")) is int
+                   and 0 < eligible[item]["seconds"] <= min(before, rules["max_item_seconds"])), None)
+    if (chosen != observed["item"] or eligible[chosen]["count"] != owned
+            or eligible[chosen]["seconds"] != seconds):
+        return None
+    return {"queue_id": job["id"], "job_id": job["job_id"], "commander": commander,
+            "destination": destination, "item": chosen, "owned_before": owned,
+            "item_seconds": seconds, "remaining_before": before}
+
+
 def confirmation(intent, observed):
     """Accept only a positive proof of the exact action; a timeout or empty screen is ambiguous."""
     if observed["observed_at"] < intent["at"]:
@@ -157,6 +201,19 @@ def confirmation(intent, observed):
                 and count_map(job.get("selection")) and job["selection"] == intent["selection"]
                 and count_map(job.get("spend")) and job["spend"] == intent["spend"]):
             return {"job_id": job["job_id"]}
+    if kind == "recall_speedup":
+        applied = observed.get("applied")
+        after = job.get("remaining_seconds")
+        elapsed = observed["observed_at"] - intent["at"]
+        if (exact_job(job, "returning") and job.get("job_id") == intent["job_id"]
+                and job.get("destination") == intent["destination"] and observed.get("commander") == intent["commander"]
+                and isinstance(applied, dict) and name(applied.get("id"))
+                and applied.get("job_id") == intent["job_id"] and applied.get("item") == intent["item"]
+                and type(applied.get("seconds")) is int and applied["seconds"] == intent["item_seconds"]
+                and type(observed.get("owned_speedups")) is int and observed["owned_speedups"] == intent["owned_before"] - 1
+                and type(after) is int and 0 <= after <= intent["remaining_before"] - intent["item_seconds"] + 2
+                and after >= max(0, intent["remaining_before"] - intent["item_seconds"] - elapsed - 5)):
+            return {"application_id": applied["id"], "remaining_seconds": after}
     if kind == "owned_speedup":
         applied = observed.get("applied")
         if (isinstance(applied, dict) and name(applied.get("id")) and applied.get("job_id") == intent["job_id"]
@@ -168,7 +225,7 @@ def confirmation(intent, observed):
 
 
 def empty_totals():
-    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "trained": {}, "training_spend": {}, "heal_spend": {}}
+    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0, "trained": {}, "training_spend": {}, "heal_spend": {}}
 
 
 def add_counts(ledger, amounts):
@@ -190,9 +247,9 @@ def valid_session(value):
         return False
     totals = value.get("totals")
     defaults = empty_totals()
-    return (isinstance(totals, dict) and totals.keys() == defaults.keys()
+    return (isinstance(totals, dict) and (totals.keys() == defaults.keys() or totals.keys() == defaults.keys() - {"recall_speedups"})
             and all((count_map(totals[key]) if isinstance(default, dict)
-                     else type(totals[key]) is int and totals[key] >= 0) for key, default in defaults.items()))
+                     else type(totals.get(key, 0)) is int and totals.get(key, 0) >= 0) for key, default in defaults.items()))
 
 
 def valid_schedule(value):
@@ -229,7 +286,7 @@ class MaintenanceFlow:
         session = self.data["sessions"].get(session_id, {})
         if session and session.get("binding") != self.binding:
             raise ValueError("Maintenance session belongs to another emulator")
-        return session.get("totals", empty_totals())
+        return {**empty_totals(), **session.get("totals", {})}
 
     def save(self, data):
         atomic_json(self.path, data)
@@ -312,7 +369,7 @@ class MaintenanceFlow:
         kind = intent["kind"]
         if intent["binding"] != self.binding or driver is None or kind not in driver.kinds:
             return "pending maintenance needs its qualified adapter and emulator"
-        subject = (normalized(intent["commander"]) if kind == "refill" else intent["queue_id"] if kind == "training" else None)
+        subject = (normalized(intent["commander"]) if kind in ("refill", "recall_speedup") else intent["queue_id"] if kind == "training" else None)
         observed = driver.observe(kind, subject)
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
@@ -331,6 +388,8 @@ class MaintenanceFlow:
         elif kind == "heal":
             totals["heal_units"] += intent["units"]
             add_counts(totals["heal_spend"], intent["spend"])
+        elif kind == "recall_speedup":
+            totals["recall_speedups"] += 1
         else:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": observed["observed_at"]}

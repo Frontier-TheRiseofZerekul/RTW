@@ -169,6 +169,28 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(receipt["casualties"]["wounded"], 4)
         self.assertEqual(self.bot.session()["totals"]["dead"]["known_total"], 7)
 
+    def test_quick_report_defers_the_chart_and_blocks_only_that_commander(self):
+        plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.reader.battle_evidence = lambda frame: ({"grain": 200}, None)
+        self.bot.read_battle_chart = lambda battle: self.fail("Quick receipt opened the chart")
+        self.bot.wait_for_screen = lambda expected, limit=0: "map"
+        self.assertEqual(self.commit(), "pending")
+        self.now += 90
+        self.assertTrue(self.bot.check_reports(quick=True))
+        self.assertEqual(self.device.taps, [s.SEND, s.BACK])
+        receipt, = self.journal()["receipts"]
+        self.assertTrue(receipt["loss_review_pending"])
+        self.assertIsNone(receipt["losses"])
+        self.assertEqual(self.bot.check_row(ROW)[1], "previous battle losses awaiting verification")
+        self.assertEqual(self.bot.check_row({**ROW, "name": "Balin"})[1], "")
+        self.assertTrue(self.bot.add_casualties(receipt, {"wounded": 4, "dead": 2, "removed_from_army": 6}))
+        self.assertEqual(self.bot.check_row(ROW)[1], "")
+        totals = self.bot.session()["totals"]
+        self.assertEqual(totals["losses"], {"known_total": 6, "unreadable_receipts": 0, "verified_receipts": 1})
+        self.assertEqual(totals["completed"], 1)
+
     def test_report_row_wait_rejects_previous_detail_and_changed_outcome(self):
         previous = self.reader.battle_detail("reports")
         self.assertFalse(self.bot.report_row_ready("reports", 180, "victory", previous))
@@ -199,6 +221,101 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.step_down(40), 39)
         self.assertIsNone(self.bot.step_down(1))
         self.assertEqual(self.device.taps, [s.MINUS])
+
+    def test_search_advances_only_the_same_filter_and_detects_count_change(self):
+        origin = (1059, 1217)
+        before = (40, origin, 2, 3)
+        different_origin = (40, (1100, 1100), 3, 3)
+        advanced = (40, origin, 3, 3)
+        changed = (40, origin, 1, 2)
+        self.reader.panel = lambda frame: frame
+        self.reader.read = lambda frame, *box: []
+        frames = [before, different_origin, advanced]
+
+        def first_valid(predicate, limit):
+            return next((frame for frame in frames if predicate(frame)), None)
+
+        self.bot.wait_for = first_valid
+        self.assertEqual(self.bot.search_once(before, same_count=True), advanced)
+        frames[:] = [changed]
+        self.assertEqual(self.bot.search_once(advanced, same_count=True), changed)
+        frames[:] = [advanced, before]
+        self.assertIsNone(self.bot.search_once(advanced, same_count=True))
+        frames[:] = [("unused", None, 0, 0)]
+        self.assertIsNone(self.bot.search_once((40, None, None, None)))
+        self.assertEqual(self.device.taps, [s.GO, s.GO, s.GO])
+
+    def test_initial_search_accepts_count_or_explicitly_empty_result(self):
+        start = (40, (1059, 1217), None, None)
+        result = (40, start[1], 1, 7)
+        self.reader.panel = lambda frame: frame
+        self.reader.read = lambda frame, *box: []
+        self.bot.wait_for = lambda predicate, limit: next((f for f in (start, result) if predicate(f)), None)
+        self.assertEqual(self.bot.search_once(start), result)
+
+        self.reader.read = lambda frame, *box: [("No suitable land tile", 700, 400)]
+        self.bot.wait_for = lambda predicate, limit: start if predicate(start) else None
+        self.assertEqual(self.bot.search_once(start), start)
+
+    def test_candidate_budget_wraps_once_and_skips_occupied_target(self):
+        start = (40, (1059, 1217), 3, 3)
+        coordinates = {1: (110, 220), 2: (120, 240), 3: (130, 260)}
+        self.bot.journal["marches"] = [{"commander": "Other", "coordinates": list(coordinates[1])}]
+        stage = {"search": start}
+        self.reader.card = lambda frame: (40, coordinates[frame[2]], "Marshal")
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.bot.shot = lambda: stage["search"]
+        self.bot.wait_for = lambda predicate, limit: stage["search"]
+        searches = []
+
+        def advance(panel, *, same_count):
+            self.assertTrue(same_count)
+            searches.append(panel[2])
+            stage["search"] = (*panel[:2], panel[2] % panel[3] + 1, panel[3])
+            return stage["search"]
+
+        self.bot.search_once = advance
+        results = list(self.bot.search_candidates("home", start, set()))
+        self.assertEqual([row[1] for row in results], [coordinates[3], coordinates[2]])
+        self.assertEqual(searches, [3, 1])
+        self.assertEqual(self.device.taps, [s.MOB] * 3)
+
+    def test_repeated_coordinates_end_scope_instead_of_looping(self):
+        origin = (1059, 1217)
+        frames = iter([(40, origin, 2, 4), (40, origin, 3, 4)])
+        self.reader.card = lambda frame: MOB
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.bot.shot = lambda: (40, origin, 1, 4)
+        self.bot.wait_for = lambda predicate, limit: (40, origin, 1, 4)
+        self.bot.search_once = lambda panel, *, same_count: next(frames)
+        self.assertEqual(list(self.bot.search_candidates("home", (40, origin, 1, 4), set())), [MOB])
+        self.assertEqual(self.device.taps, [s.MOB, s.MOB])
+
+    def test_watchdog_never_repeats_a_timed_out_input(self):
+        with self.assertRaises(s.ScreenStalled), self.bot.watch_screen("army selection", 8):
+            self.now += 9
+            self.bot.tap(s.SEND)
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.bot.last_watchdog["phase"], "army selection")
+        self.assertEqual(self.bot.last_watchdog["elapsed_seconds"], 9)
+        self.assertIsNone(self.bot.watch_phase)
+
+    def test_waiting_army_yields_for_already_due_report(self):
+        self.bot.to_map = lambda: "map"
+        self.bot.journal["marches"] = [{"eta_at": self.now - 1, "binding": self.bot.binding}]
+        naps = []
+        self.bot.nap_until_work = naps.append
+        self.bot.hold(MOB)
+        self.assertEqual(naps, [0])
+        self.assertTrue(self.bot.state.endswith("next check in 0s"))
+        self.assertEqual(self.device.taps, [])
+
+    def test_recovery_does_not_tap_an_unrecognized_screen(self):
+        self.device.frame = "unknown"
+        self.assertIsNone(self.bot.leave_known_screen(self.bot.shot()))
+        self.assertEqual(self.device.taps, [])
 
     def test_input_invalidates_cached_ocr_before_any_device_operation(self):
         observed = []
@@ -322,7 +439,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [second, healing, second])
         self.assertEqual(restarted.maintenance.totals("timers")["trained"], {"Militia": 8})
         self.assertEqual(self.device.taps, [s.SEND])
-        self.assertEqual(restarted.state, "waiting for confirmed marches")
+        self.assertTrue(restarted.state.startswith("waiting for confirmed marches; next report check in "))
         with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(s.time, "time", return_value=self.now):
             self.assertEqual(s.show_status(), 0)
         self.assertIn("Maintenance training (consign-1): verified job active | next check in 55s", output.getvalue())
@@ -587,6 +704,23 @@ class OcrTests(unittest.TestCase):
             self.assertIs(device.shot(), captured)
             grab.assert_called_once_with(None)
 
+    def test_chart_uses_only_matching_aligned_single_digit_casualties(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.battle_chart = lambda frame: True
+        reader.read = lambda frame, *box: {
+            (443, 312, 790, 358): [("42Gandalf the White", 580, 338)],
+            (1030, 312, 1250, 363): [("40", 1052, 338)],
+            (410, 520, 820, 603): [("Wounded", 485, 546), ("Dead", 463, 582), ("3", 773, 582)],
+        }[box]
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        attempts = []
+        reader.chart_cell = lambda _, y: attempts.append(y) or 1
+        summary = {"commander": "Gandalf the White", "level": 40}
+        self.assertEqual(reader.battle_chart_losses(frame, summary),
+                         {"wounded": 1, "dead": 3, "removed_from_army": 4})
+        self.assertIsNone(reader.battle_chart_losses(frame, {**summary, "level": 41}))
+        self.assertEqual(attempts, [546])
+
     def test_receipt_parser_replays_observed_report_layout(self):
         reader = s.Reader.__new__(s.Reader)
         boxes = {
@@ -706,6 +840,23 @@ class OcrTests(unittest.TestCase):
                 reader.read = lambda im, *box: words
                 self.assertEqual(reader.encounter_difficulty(None), expected)
 
+    def test_focused_march_binds_destination_and_named_countdown(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.screen = lambda frame: frame
+        card = [("42", 1040, 157), ("Gandalf the White", 1148, 148),
+                ("620,700", 1115, 308), ("632,714", 1285, 307)]
+        overlay = [("Gandalf the White", 733, 281), ("00:00:45", 734, 298)]
+        reader.read = lambda frame, *box: card if box == (1010, 114, 1390, 328) else overlay
+        self.assertEqual(reader.observed_sweeping_marches("map"),
+                         ({"commander": "Gandalf the White", "coordinates": [632, 714], "remaining_seconds": 45},))
+        self.assertEqual(reader.observed_sweeping_marches("reports"), ())
+        for wrong in (("00:00:45", 910, 298), ("00:00:00", 734, 298), ("00:00:45", 734, 330)):
+            overlay[1] = wrong
+            self.assertEqual(reader.observed_sweeping_marches("map"), ())
+        overlay[1] = ("00:00:45", 734, 298)
+        card[3] = ("620,700", 1285, 307)
+        self.assertEqual(reader.observed_sweeping_marches("map"), ())
+
     def test_battle_detail_handles_level_joined_to_commander_name(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {
@@ -722,7 +873,7 @@ class OcrTests(unittest.TestCase):
                   ("00:00:40", 172, 749), ("Idle", 394, 710)]
         reader.read = lambda im, *box: tokens
         reader.find_text = lambda im, pattern, box: None
-        self.assertEqual(reader.conscript_status(None), {"panel": "conscript", "empty_draft": None, "draft": None,
+        self.assertEqual(reader.conscript_status(None), {"panel": "conscript", "empty_draft": None, "draft": None, "running_slots": {},
                          "visible_slots": {"upper_left": "idle", "upper_right": None,
                                            "lower_left": None, "lower_right": "idle"}})
         tokens.pop(0)
@@ -743,6 +894,51 @@ class OcrTests(unittest.TestCase):
         slider[1] = ("00:00:40", 274, 302)
         slider.extend([("+50", 630, 370), ("00:00:40", 727, 370)])
         self.assertIsNone(reader.conscript_status(None)["draft"])
+
+    def test_running_conscript_timer_requires_its_own_busy_label_without_a_draft(self):
+        reader = s.Reader.__new__(s.Reader)
+        queue = [("Queue", 99, 642), ("Conscripting", 187, 681), ("00:06:38", 200, 702),
+                 ("Idle", 393, 691), ("Conscripting", 187, 737), ("00:02:15", 200, 758),
+                 ("00:02:33", 396, 758)]
+        reader.read = lambda im, *box: queue
+        reader.find_text = lambda im, pattern, box: (660, 730)
+        status = reader.conscript_status(None)
+        self.assertEqual(status["running_slots"], {"upper_left": {"remaining_seconds": 398},
+                                                   "lower_left": {"remaining_seconds": 135}})
+        queue.append(("+50", 135, 680))
+        queue.append(("00:02:59", 200, 750))
+        self.assertEqual(reader.conscript_status(None)["running_slots"], {})
+
+    def test_active_treatment_requires_matching_footer_label_amount_and_countdown(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = [("In treatment 1,100/1,155", 820, 641), ("04:01:03", 1188, 642)]
+        reader.read = lambda im, *box: tokens
+        self.assertEqual(reader.active_treatment(None), {"displayed_numerator": 1100, "units": 1155,
+                                                          "remaining_seconds": 14463})
+        tokens[:1] = [("In treatment", 726, 641), ("t1,100/1,155", 883, 642)]
+        self.assertEqual(reader.active_treatment(None)["units"], 1155)
+        tokens[0] = ("Wounded", 726, 641)
+        self.assertIsNone(reader.active_treatment(None))
+        tokens[0] = ("In treatment", 726, 641)
+        tokens[-1] = ("04:01:63", 1188, 642)
+        self.assertIsNone(reader.active_treatment(None))
+
+    def test_treatment_speed_requires_exact_label_and_owned_count_in_the_same_lane(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = [("Treatment Speed+", 728, 120), ("01:22:13", 727, 210), ("Finish NOW", 1075, 224),
+                  ("Treatment Speed+ (30 minutes)", 565, 459), ("29", 354, 529), ("Use", 1098, 492),
+                  ("Treatment Speed+ (3 hours)", 546, 587), ("11", 355, 658), ("Use", 1098, 621)]
+        reader.read = lambda im, *box: tokens
+        observed = reader.treatment_speed_inventory(None)
+        self.assertEqual(observed["remaining_seconds"], 4933)
+        self.assertEqual(observed["visible_items"], {
+            "Treatment Speed+ (30 minutes)": {"owned": 29, "seconds": 1800},
+            "Treatment Speed+ (3 hours)": {"owned": 11, "seconds": 10800},
+        })
+        tokens[4] = ("29", 354, 470)
+        self.assertNotIn("Treatment Speed+ (30 minutes)", reader.treatment_speed_inventory(None)["visible_items"])
+        tokens[0] = ("Training Speed+", 728, 120)
+        self.assertIsNone(reader.treatment_speed_inventory(None))
 
     def test_open_experience_tooltip_requires_title_gain_and_matching_tile_amount(self):
         reader = s.Reader.__new__(s.Reader)

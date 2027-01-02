@@ -70,6 +70,24 @@ def validate_maintenance(plan):
         troop_policy(override)
         troop_override(base, override)
 
+    recall = plan.get("recall_speedups", {})
+    fields(recall, {"enabled", "min_remaining_seconds", "max_item_seconds", "priorities",
+                    "keep_items", "max_items_per_session", "commanders"}, "recall_speedups")
+    validate_recall_rules({key: value for key, value in recall.items() if key != "commanders"})
+    overrides = recall.get("commanders", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("recall_speedups.commanders must be an object")
+    for commander, rules in overrides.items():
+        text(commander, "recall commander")
+        validate_recall_rules(rules, override=True)
+    if len({normalized(commander) for commander in overrides}) != len(overrides):
+        raise ValueError("recall_speedups.commanders repeats a commander")
+    if recall.get("enabled"):
+        text(plan.get("session_id"), "recall speedups require a session_id")
+        required = {"min_remaining_seconds", "max_item_seconds", "priorities", "keep_items", "max_items_per_session"}
+        if not required <= recall.keys() or not recall["priorities"]:
+            raise ValueError("recall speedups require a timer threshold, ordered items, reserves and a session limit")
+
     training = plan.get("training", {})
     fields(training, {"enabled", "include", "exclude", "quantities", "auto_fill", "priorities", "queues",
                       "unit_reserves", "resource_reserves", "max_spend", "max_units"}, "training")
@@ -93,6 +111,36 @@ def validate_maintenance(plan):
         text(plan.get("session_id"), "training requires a session_id")
         if not queues or not training.get("max_spend") or "max_units" not in training:
             raise ValueError("training needs designated queues and per-session spend and unit limits")
+
+
+def validate_recall_rules(rules, override=False):
+    allowed = {"enabled", "min_remaining_seconds", "max_item_seconds", "priorities", "keep_items"}
+    fields(rules, allowed if override else {*allowed, "max_items_per_session"}, "recall speedups")
+    enabled(rules.get("enabled", False), "recall speedups.enabled")
+    for key in ("min_remaining_seconds", "max_item_seconds"):
+        if key in rules:
+            integer(rules[key], 1, 604800, key)
+    for key in ("keep_items", "max_items_per_session"):
+        if key in rules:
+            integer(rules[key], 0, 100000, key)
+    priorities = rules.get("priorities", [])
+    if not isinstance(priorities, list):
+        raise ValueError("recall speedup priorities must be a list of owned item names")
+    for label in priorities:
+        text(label, "recall speedup item")
+    if len({normalized(label) for label in priorities}) != len(priorities):
+        raise ValueError("recall speedup priorities repeat an item")
+
+
+def recall_rules(config, commander):
+    override = next((row for name, row in config.get("commanders", {}).items()
+                     if normalized(name) == normalized(commander)), {})
+    allowed = {normalized(name) for name in config["priorities"]}
+    priorities = [name for name in override.get("priorities", config["priorities"]) if normalized(name) in allowed]
+    return {"enabled": override.get("enabled", True), "priorities": priorities,
+            "min_remaining_seconds": max(config["min_remaining_seconds"], override.get("min_remaining_seconds", 1)),
+            "max_item_seconds": min(config["max_item_seconds"], override.get("max_item_seconds", config["max_item_seconds"])),
+            "keep_items": max(config["keep_items"], override.get("keep_items", 0))}
 
 
 def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):

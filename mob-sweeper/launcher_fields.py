@@ -16,6 +16,13 @@ TROOP_FIELDS = {
     "reserves": ("Reserve floors by troop type", "counts"),
     "global_reserve": ("Total reserve floor", "int"),
 }
+RECALL_FIELDS = {
+    "enabled": ("Allow owned speedups on returns", "bool"),
+    "min_remaining_seconds": ("Minimum return time (seconds)", "int"),
+    "max_item_seconds": ("Maximum item duration (seconds)", "int"),
+    "priorities": ("Owned items in priority order", "names"),
+    "keep_items": ("Reserve per item type", "int"),
+}
 PAGES = {
     "Commanders": {
         "": {
@@ -31,6 +38,10 @@ PAGES = {
         },
         "selection.auto": RULE,
         " ": {"sweep": ("Per-commander sweep rules", "rows", NAMED_RULE)},
+        "recall_speedups": {
+            **RECALL_FIELDS, "max_items_per_session": ("Session return speedup limit", "int"),
+            "commanders": ("Commander return overrides", "records", RECALL_FIELDS),
+        },
     },
     "Risk & rewards": {
         "safety": {
@@ -39,6 +50,7 @@ PAGES = {
             "min_supported_win_percent": ("Minimum supported win rate (%)", "int"),
             "max_losses_per_battle": ("Maximum troops lost per battle", "int"),
             "max_session_losses": ("Session loss limit", "int"),
+            "max_defender_power": ("Maximum defender power", "int"),
         },
         "scoring": {
             "min_verified_battles": ("Minimum comparable reward reports", "int"),
@@ -119,12 +131,12 @@ SECTION_NAMES = {
     "scoring": "Verified reward scoring", "caps": "Session caps",
     "troops": "Army composition", "refill": "Refill planner",
     "apothecary": "Healing planner", "apothecary.speedups": "Owned speedups",
-    "training": "Training planner",
+    "training": "Training planner", "recall_speedups": "Return march speedups",
 }
 TOOLTIPS = {
     "session_id": "Keep the same ID to carry session limits across a restart.",
     "max_total_commanders": "Named commanders reserve slots. Automatic choices use only the remaining slots.",
-    "max_concurrent": "Live play stays at one march until independent routes can be verified.",
+    "max_concurrent": "A second slot opens only after the previous commander, destination and timer match a saved order.",
     "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",

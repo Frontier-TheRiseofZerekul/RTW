@@ -105,6 +105,21 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(read_object(self.path / "plan.json", {})["selection"]["max_total_commanders"], 6)
         self.assertIs(read_object(self.path / "config.json", {})["search_from_stationed_armies"], False)
 
+    def test_return_speedup_settings_use_the_shared_validator_and_stay_optional(self):
+        form = self.gui.forms["Commanders", "recall_speedups"].controls
+        self.assertNotIn("recall_speedups", read_object(self.path / "plan.json", {}))
+        form["enabled"][1].set(True)
+        form["min_remaining_seconds"][1].set("60")
+        form["max_item_seconds"][1].set("60")
+        form["priorities"][2].set(["Return 1m"])
+        form["keep_items"][1].set("4")
+        form["max_items_per_session"][1].set("2")
+        self.assertTrue(self.gui.save())
+        config = read_object(self.path / "plan.json", {})["recall_speedups"]
+        self.assertEqual(config["priorities"], ["Return 1m"])
+        self.assertEqual(config["keep_items"], 4)
+        self.assertFalse(self.gui.runner.running)
+
     def test_controls_sync_pause_and_resume_without_starting_the_runner(self):
         self.assertEqual(self.gui.pause_button.cget("text"), "Resume")
         self.gui.pause_button.invoke()

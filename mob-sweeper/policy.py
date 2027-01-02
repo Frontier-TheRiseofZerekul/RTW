@@ -82,9 +82,10 @@ def check_policy(plan, check_sweep_rule):
 
     safety = plan.get("safety", {})
     fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
-                    "max_session_losses", "allowed_difficulties"}, "safety")
+                    "max_session_losses", "max_defender_power", "allowed_difficulties"}, "safety")
     for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
-                         ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000)):
+                         ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000),
+                         ("max_defender_power", 1_000_000_000)):
         if key in safety:
             integer(safety[key], 1 if key == "min_verified_battles" else 0, maximum, key)
     if safety:
@@ -216,6 +217,8 @@ def historical_gate(criteria, comparable, mob, defender_power, remaining_losses)
         return ""
     if type(defender_power) is not int or defender_power <= 0 or not mob[2].strip():
         return "target stats unreadable"
+    if defender_power > criteria.get("max_defender_power", float("inf")):
+        return "defender exceeds power limit"
     if not ({"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"} & criteria.keys()):
         return ""
     need = criteria.get("min_verified_battles", 1)

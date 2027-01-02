@@ -1,3 +1,12 @@
+# Parallel sweep qualification and scheduler recovery
+
+- Added independent outbound march confirmation using the exact commander, destination, and countdown. Verified two different outbound armies at the same time in a monitored game test.
+- Advances mob search by its displayed index and result count. A changed scope, exhausted count, or repeated target ends the current search. Occupied targets are skipped.
+- Short report reads preserve matched results and defer detailed casualty checks. Other eligible commanders can continue while a commander awaits a casualty review. Due reports and maintenance checks resume after a bounded wait.
+- Added screen time budgets, recognized-screen recovery, and runtime reporting for stalled phases, due work, and measured input, capture, and OCR latency.
+- Added optional return-march speedup controls in the existing launcher and JSON, with a shared reserve and session-limit controller. Live return speedups and unattended maintenance require qualified adapters.
+- Monitored game checks also verified actual healing, owned treatment speedups, training, and refill.
+
 # Training drafts and labelled report inspection
 
 - The training planner now rejects batches below an observed minimum without raising the order past its limits. The Conscript inspection read a 50-Militia, 40-second draft from both the queue preview and the slider. Four idle slots were verified after discarding it.

@@ -80,6 +80,39 @@ class FlowTests(unittest.TestCase):
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
 
+    def test_recall_speedup_requires_return_route_item_budget_and_matched_receipt(self):
+        from control import validate_plan
+        from maintenance_flow import confirmation, empty_totals, proposal
+
+        config = {"enabled": True, "min_remaining_seconds": 60, "max_item_seconds": 60,
+                  "priorities": ["Return 5m", "Return 1m"], "keep_items": 3, "max_items_per_session": 1}
+        plan = {**PLAN, "selection": {"include": ["Isildur"]}, "recall_speedups": config}
+        validate_plan(plan)
+        job = {"id": "return", "job_id": "return-2", "state": "returning",
+               "destination": [500, 600], "remaining_seconds": 100}
+        items = {"Return 5m": {"seconds": 300, "count": 9}, "Return 1m": {"seconds": 60, "count": 4}}
+        seen = {"ready": True, "job": job, "commander": "Isildur", "item_seconds": 60, "item": "Return 1m",
+                "eligible_items": items, "uses_owned_item": True, "owned_speedups": 4, "observed_at": 1000}
+        totals = empty_totals()
+        intent = proposal("recall_speedup", plan, seen, totals, subject="isildur")
+        self.assertEqual(intent["item"], "Return 1m")
+        self.assertIsNone(proposal("recall_speedup", plan, {**seen, "job": {**job, "state": "outbound"}}, totals))
+        self.assertIsNone(proposal("recall_speedup", plan, {**seen, "owned_speedups": 3}, totals))
+        self.assertIsNone(proposal("recall_speedup", plan, seen, {**totals, "recall_speedups": 1}))
+        plan["recall_speedups"] = {**config, "commanders": {"Isildur": {"keep_items": 4}}}
+        self.assertIsNone(proposal("recall_speedup", plan, seen, totals))
+        proof = {"observed_at": 1003, "job": {**job, "remaining_seconds": 37},
+                 "owned_speedups": 3, "commander": "Isildur",
+                 "applied": {"id": "apply-1", "job_id": "return-2", "item": "Return 1m", "seconds": 60}}
+        intent.update(kind="recall_speedup", at=1000)
+        self.assertEqual(confirmation(intent, proof), {"application_id": "apply-1", "remaining_seconds": 37})
+        self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "state": "outbound"}}))
+        self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "remaining_seconds": 98}}))
+        self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [5, 6]}}))
+        self.assertIsNone(confirmation(intent, {**proof, "owned_speedups": 4}))
+        with self.assertRaises(ValueError):
+            validate_plan({**PLAN, "recall_speedups": {"enabled": True}})
+
     def test_each_action_records_exact_proof_and_preserves_budgets_after_restart(self):
         cases = [("training", TRAINING, TRAINING_PROOF), ("refill", REFILL, REFILL_PROOF),
                  ("heal", HEAL, HEAL_PROOF), ("owned_speedup", SPEEDUP, SPEEDUP_PROOF)]
@@ -93,7 +126,7 @@ class FlowTests(unittest.TestCase):
                 if kind != "heal":
                     self.assertIn("outside plan limits", self.step(kind, driver))
                     self.assertEqual(driver.inputs, [kind])
-        self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1,
+        self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1, "recall_speedups": 0,
                          "trained": {"Militia": 4}, "training_spend": {"grain": 12}, "heal_spend": {"grain": 8}})
 
     def test_unknown_preview_malformed_budget_or_wrong_selection_never_submits(self):
