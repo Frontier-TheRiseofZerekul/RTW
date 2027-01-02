@@ -799,7 +799,7 @@ class Reader:
         title = self.find_text(im, r"^Apothecary$", (115, 23, 550, 102))
         if self.find_text(im, r"^Treatment Speed\+$", (555, 81, 922, 170)):
             return self.treatment_speed_inventory(im)
-        if title:
+        if title or self.apothecary_title_line(im):
             occupancy = self.apothecary_capacity(im)
             footer = self.treatment_footer(im)
             draft = footer["draft"]
@@ -952,6 +952,10 @@ class Reader:
                 "command_capacity_hundredths": command["capacity"] * COMMAND_UNITS_PER_POINT,
                 "cost_source_build": TEST5_BUILD}
 
+    def apothecary_title_line(self, im):
+        """Read the title alone when detection joins it to the adjacent help icon."""
+        return self.read_fixed_line(im, (154, 26, 369, 79), scale=2, minimum_score=.88) == "Apothecary"
+
     def treatment_draft(self, im):
         """Read the unsubmitted total, separately from rounded inventory and queue state."""
         actions = self.treatment_buttons(self.read(im, 570, 709, 1350, 779))
@@ -995,6 +999,13 @@ class Reader:
         buttons = self.treatment_buttons(tokens)
         active = self.active_treatment_tokens(tokens)
         draft = self.treatment_draft_tokens(tokens) if "Treat" in buttons and active is None else None
+        if draft is None and "Treat" in buttons and active is None:
+            # The combined footer can misread the price's comma or slash. Read both fields
+            # in their own exact regions and keep the same grammar and frame for the quote.
+            grain = self.read_fixed_line(im, (1007, 619, 1164, 666), scale=2, minimum_score=.88)
+            duration = self.read_fixed_line(im, (1228, 620, 1360, 662), scale=2, minimum_score=.88)
+            tokens = [(grain or "", 1080, 643), (duration or "", 1270, 643)]
+            draft = self.treatment_draft_tokens(tokens)
         quote = treatment_quote(tokens) if draft is not None else None
         return {"active": active, "draft": draft, "quote": quote, "buttons": buttons}
 

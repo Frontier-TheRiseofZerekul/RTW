@@ -32,7 +32,9 @@ class GameMaintenance:
         return self.reader.find_text(frame, "^" + label + "$", box)
 
     def title(self, frame, label):
-        found = self.text(frame, label, (115, 23, 550, 102))
+        found = bool(self.text(frame, label, (115, 23, 550, 102)))
+        if not found and label == "Apothecary":
+            found = self.reader.apothecary_title_line(frame) is True
         if found:
             self.bot.observe_scene(frame, label)
         return found
@@ -365,7 +367,7 @@ class GameMaintenance:
 
     def treatment_geometry(self, frame, *, draft):
         def resolve_name(y):
-            if not self.text(frame, "Apothecary", (115, 23, 550, 102)):
+            if not self.title(frame, "Apothecary"):
                 return None
             raw = self.reader.read_fixed_line(frame, (617, round(y) - 15, 727, round(y) + 15),
                                               minimum_score=.88, scale=3)

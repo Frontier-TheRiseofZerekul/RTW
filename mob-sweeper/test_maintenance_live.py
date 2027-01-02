@@ -92,6 +92,15 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertTrue(self.driver.resume_from_conscript_exit("exit"))
         self.bot.tap.assert_not_called()
 
+    def test_scoped_treatment_quote_rejects_an_ambiguous_digit_separator(self):
+        reader = Reader.__new__(Reader)
+        reader.read = Mock(return_value=[("Treat", 1156, 744), ("2.292/2.1m", 1080, 643),
+                                         ("00:09:33", 1270, 643)])
+        reader.read_fixed_line = Mock(side_effect=["2,292|2.1m", "00:09:33"])
+        result = reader.treatment_footer("frame")
+        self.assertIsNone(result["draft"])
+        self.assertIsNone(result["quote"])
+
     def test_levy_surveys_the_home_entry_without_tapping_it(self):
         self.scene("map")
         self.driver.home = ("Owner", (566, 930))
@@ -735,6 +744,51 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(driver.prepared[1]["units"], 214)
         bot.tap.assert_not_called()
         bot.swipe.assert_not_called()
+
+    def test_integrated_select_all_replay_recovers_price_and_heading_before_scanning(self):
+        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
+        if not evidence:
+            self.skipTest("saved integrated treatment frames were not supplied")
+        directory = Path(evidence) / "rtw4-heal-quote-refusal-fe360a0"
+        if not directory.is_dir():
+            self.skipTest("archived integrated treatment replay was not supplied")
+
+        def capture(index, width):
+            image = cv2.imread(str(directory / f"frame-{index:02d}.jpg"))
+            self.assertIsNotNone(image)
+            return cv2.resize(image, (width, round(width * 9 / 16)), interpolation=cv2.INTER_CUBIC)
+
+        idle = capture(6, 1456)
+        rows = {"guard of the tower": (9, 9), "guardian": (126, 126), "herald": (57, 57),
+                "dunedain": (13, 13), "knight": (9, 9)}
+        for index, width in ((8, 1456), (9, 1280)):
+            with self.subTest(index=index, width=width):
+                draft = capture(index, width)
+                self.assertIsNone(self.reader.treatment_draft_tokens(self.reader.read(draft, 570, 601, 1380, 779)))
+                bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100,
+                           plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
+                bot.tap.side_effect = lambda *args, **kwargs: setattr(bot, "last_im", draft)
+                bot.wait_for.side_effect = lambda check, limit: draft if check(draft) else None
+                driver = GameMaintenance(bot, pt, (0, 0))
+                self.assertTrue(driver.title(draft, "Apothecary"))
+                self.assertEqual(self.reader.maintenance_status(draft)["draft"]["grain_cost"], 2292)
+
+                def read_full_roster(frame, *, draft, complete, desired):
+                    self.assertTrue(draft)
+                    self.assertIsNone(desired)
+                    self.assertEqual(len(driver.read_treatment_rows(frame, draft=True)), 4)
+                    self.assertFalse(complete({name: counts for name, counts in rows.items() if name != "knight"}))
+                    self.assertTrue(complete(rows))
+                    return frame, rows
+
+                with patch.object(driver, "scan_treatment", side_effect=read_full_roster) as scan:
+                    result = driver.observe("heal", None)
+                self.assertTrue(result.get("ready"), result)
+                scan.assert_called_once()
+                self.assertEqual((result["heal_cost"], result["duration_seconds"]), ({"grain": 2292}, 573))
+                self.assertEqual(driver.prepared[1]["units"], 214)
+                bot.tap.assert_called_once()
+                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
 
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")
