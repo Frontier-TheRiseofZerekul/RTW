@@ -4504,6 +4504,17 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_native_land_overview_has_the_same_guarded_map_exit(self):
+        capture = os.environ.get("RTW_FORT_CATALOG_CAPTURE")
+        if not capture:
+            self.skipTest("set RTW_FORT_CATALOG_CAPTURE to the retained Land Overview")
+        reader = s.Reader(inference_threads=2)
+        frame = s.recognition_frame(s.cv2.imread(capture), 1920)
+        self.assertTrue(reader.land_overview_title(frame))
+        navigation = reader.navigation_view(frame, "map")
+        self.assertEqual((navigation.screen, navigation.action), ("land overview", "close native map panel"))
+        self.assertEqual(navigation.point, (1217 / 1280, 91 / 720))
+
     def test_native_recall_offer_has_a_guarded_map_exit(self):
         capture = os.environ.get("RTW_RECALL_OFFER_CAPTURE")
         if not capture:
@@ -4511,9 +4522,9 @@ class OcrTests(unittest.TestCase):
         frame = s.recognition_frame(s.cv2.imread(capture), 1600)
         reader = s.Reader(inference_threads=2)
         navigation = reader.navigation_view(frame, "map")
-        self.assertEqual((navigation.screen, navigation.action), ("recall speedup", "close recall speedup"))
+        self.assertEqual((navigation.screen, navigation.action), ("recall speedup", "close native map panel"))
         self.assertEqual(navigation.point, (1217 / 1280, 91 / 720))
-        self.assertIsNone(reader.recall_speedup_close(np.zeros_like(frame)))
+        self.assertIsNone(reader.overworld_modal_close(np.zeros_like(frame)))
 
     @unittest.skipUnless(os.getenv("RTW_SEARCH_CEILING_FIXTURES"), "saved search slider frames were not supplied")
     def test_saved_search_slider_separates_actual_ceiling_from_lower_level_and_unknown(self):

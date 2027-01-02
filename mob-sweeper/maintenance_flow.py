@@ -659,6 +659,7 @@ def valid_schedule(value):
         and name(value.get("session_id")) and name(value.get("revision")) and isinstance(value.get("entries"), dict)
         and all(kind in KINDS and isinstance(subjects, dict)
                 and all(isinstance(subject, str) and isinstance(entry, dict) and name(entry.get("reason"))
+                        and ("native_deadline" not in entry or type(entry["native_deadline"]) is bool)
                         and type(entry.get("at")) in (int, float) and isfinite(entry["at"]) and entry["at"] >= 0
                         for subject, entry in subjects.items()) for kind, subjects in value["entries"].items())
     )
@@ -786,14 +787,25 @@ class MaintenanceFlow:
         saved = self.data["schedule"] or {}
         if all(saved.get(key) == value for key, value in scope.items()):
             return saved
-        return {**scope, "entries": {}}
+        entries = {}
+        if saved.get("binding") == self.binding and saved.get("session_id") == session:
+            now = self.now()
+            for kind, subjects in saved["entries"].items():
+                live = {subject: entry for subject, entry in subjects.items()
+                        if entry.get("native_deadline") is True and entry["at"] > now}
+                if live:
+                    entries[kind] = live
+        return {**scope, "entries": entries}
 
     def next_check(self, session, revision, kind, subject):
         return self.schedule(session, revision)["entries"].get(kind, {}).get(subject or "", {})
 
-    def updated_schedule(self, session, revision, kind, subject, at, reason):
+    def updated_schedule(self, session, revision, kind, subject, at, reason, *, native_deadline=False):
         schedule = deepcopy(self.schedule(session, revision))
-        schedule["entries"].setdefault(kind, {})[subject or ""] = {"at": at, "reason": reason}
+        entry = {"at": at, "reason": reason}
+        if native_deadline:
+            entry["native_deadline"] = True
+        schedule["entries"].setdefault(kind, {})[subject or ""] = entry
         if kind == "owned_speedup" and reason == "maintenance verified":
             schedule["entries"].pop("heal", None)
         return schedule
@@ -857,7 +869,8 @@ class MaintenanceFlow:
             if kind != "refill" or subject is not None:
                 fallback = getattr(driver, "unreadable_retry_seconds", 15)
                 at, reason = self.deferred_check(kind, subject, observed, fallback=fallback)
-                schedule = self.updated_schedule(session, revision, kind, subject, at, reason)
+                schedule = self.updated_schedule(session, revision, kind, subject, at, reason,
+                                                 native_deadline=self.native_deadline(kind, observed, at))
                 if kind == "training" and isinstance(observed, dict):
                     self.schedule_training_snapshot(schedule, plan, subject, observed.get("queue_snapshot"))
                 self.save({**self.data, "schedule": schedule})
@@ -899,7 +912,7 @@ class MaintenanceFlow:
                 if type(remaining) is int and remaining >= 0:
                     at = snapshot["observed_at"] + (remaining or 45)
                     if at > now:
-                        entries[queue] = {"at": at, "reason": "verified job active"}
+                        entries[queue] = {"at": at, "reason": "verified job active", "native_deadline": True}
 
     def reconcile(self, driver):
         intent = self.pending
@@ -920,7 +933,18 @@ class MaintenanceFlow:
         if kind == "owned_speedup" and intent.get("verified_ui") is True:
             treatment_at, reason = self.deferred_check("heal", None, observed)
             post_speedup = {"at": treatment_at, "reason": reason}
-        return self.record_receipt(intent, proof, observed["observed_at"], subject, at, post_speedup)
+            if self.native_deadline("heal", observed, treatment_at):
+                post_speedup["native_deadline"] = True
+        return self.record_receipt(intent, proof, observed["observed_at"], subject, at, post_speedup,
+                                   native_deadline=self.native_deadline(kind, observed, at))
+
+    def native_deadline(self, kind, observed, at):
+        if not fresh(observed, self.now()) or at <= self.now():
+            return False
+        if kind == "levy":
+            return observed.get("next_available_at") == at
+        job = observed.get("job")
+        return kind in ("heal", "training") and exact_job(job, "busy") and name(job.get("job_id"))
 
     def defer_pending_receipt(self):
         intent = self.pending
@@ -929,7 +953,7 @@ class MaintenanceFlow:
         self.save({**self.data, "pending": {**intent, "receipt_misses": misses + 1,
                                            "receipt_retry_at": self.now() + delay}})
 
-    def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None):
+    def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None, *, native_deadline=False):
         if intent != self.pending or intent["binding"] != self.binding:
             return "pending maintenance changed before receipt could be recorded"
         kind = intent["kind"]
@@ -963,7 +987,8 @@ class MaintenanceFlow:
         else:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": verified_at}
-        schedule = self.updated_schedule(session, intent["revision"], kind, subject, next_check, "maintenance verified")
+        schedule = self.updated_schedule(session, intent["revision"], kind, subject, next_check, "maintenance verified",
+                                         native_deadline=native_deadline)
         if post_speedup is not None:
             schedule["entries"]["heal"] = {"": post_speedup}
         self.save({"pending": None, "receipts": [*self.data["receipts"], receipt][-100:],

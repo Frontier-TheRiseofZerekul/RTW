@@ -535,6 +535,19 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(flow.next_check("test", "rev", "levy", None)["at"], reset)
         self.assertEqual(driver.inputs, [])
 
+    def test_verified_native_deadline_survives_unrelated_plan_change_in_the_same_session(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True}})
+        reset = self.clock + 3600
+        driver = FixtureDriver(self, "levy", {"next_available_at": reset, "reason": "all levies claimed"}, None)
+        flow = self.journal()
+        flow.step("levy", plan, "prior", driver, lambda: None)
+        ordinary = flow.updated_schedule("test", "prior", "refill", "balin", self.clock + 30, "army composition verified")
+        flow.save({**flow.data, "schedule": ordinary})
+        restarted = self.journal()
+        self.assertEqual(restarted.next_check("test", "current", "levy", None)["at"], reset)
+        self.assertFalse(restarted.next_check("test", "current", "refill", "balin"))
+        self.assertFalse(restarted.next_check("different-session", "current", "levy", None))
+
     def test_disabled_levy_never_opens_the_panel(self):
         driver = FixtureDriver(self, "levy", LEVY, None)
         self.assertEqual(self.step("levy", driver), "Gold Levy disabled")

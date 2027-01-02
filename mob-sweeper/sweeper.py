@@ -236,8 +236,8 @@ class Reader:
 
     def navigation_view(self, im, scene):
         """Classify recovery from exact title, modal geometry, and visible control evidence."""
-        if self.recall_speedup_modal(im):
-            return NavigationView("recall speedup", "close recall speedup", self.recall_speedup_close(im))
+        if title := self.overworld_modal(im):
+            return NavigationView(title, "close native map panel", self.overworld_modal_close(im))
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
             return NavigationView("closing order")
         if scene == "map":
@@ -267,7 +267,7 @@ class Reader:
             return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
         if self.treatment_speed_inventory(im) is not None:
             return NavigationView("treatment speedup", "close treatment speedup", (1217 / 1280, 91 / 720))
-        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit", "Land Overview"}
+        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"}
         if len(known) == 1:
             return NavigationView(next(iter(known)).lower(), "back", back)
         if self.outfit_reserve_status(im) is not None:
@@ -321,14 +321,17 @@ class Reader:
         return pt(*counters[0]) if len(counters) == 1 else None
 
     def land_overview_title(self, im):
-        return self.find_text(im, r"^Land Overview$", (115, 23, 550, 102)) is not None
+        return self.overworld_modal(im) == "land overview"
 
-    def recall_speedup_modal(self, im):
-        return self.find_text(im, r"^Recall Speed\+$", (590, 105, 855, 144)) is not None
+    def overworld_modal(self, im):
+        native_titles = {"Recall Speed+": "recall speedup", "Land Overview": "land overview"}
+        titles = [native_titles[label.strip()] for label, _, _ in self.read(im, 590, 105, 855, 144)
+                  if label.strip() in native_titles]
+        return titles[0] if len(titles) == 1 else None
 
     @staticmethod
-    def recall_speedup_close(im):
-        """Match the native gold diagonal cross in the Recall Speed+ header."""
+    def overworld_modal_close(im):
+        """Match the native gold diagonal cross shared by overworld panels."""
         h, w = im.shape[:2]
         patch = im[round(66 * h / 720):round(115 * h / 720),
                    round(1192 * w / 1280):round(1242 * w / 1280)]
@@ -2741,10 +2744,10 @@ class Sweeper:
         scene = self.search_scene(frame)
         if scene not in ("map", "search", "reports") and getattr(self.r, "navigation_view", None):
             view = self.r.navigation_view(frame, scene)
-            if view.screen == "recall speedup":
+            if view.screen in ("recall speedup", "land overview"):
                 frame = self.recover_native_map(frame)
                 if frame is None:
-                    self.local_search_issue = "local search startup could not close the native recall offer"
+                    self.local_search_issue = f"local search startup could not close the native {view.screen} panel"
                     return None
                 scene = self.search_scene(frame)
         if scene == "reports":
