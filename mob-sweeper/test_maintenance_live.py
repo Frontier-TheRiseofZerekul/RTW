@@ -15,7 +15,7 @@ from maintenance_ui import (
     balance_floor, barracks_card, barracks_scroll_position, gold_slider_thumb, quote, training_progress,
     training_quote, treatment_quote, treatment_rows, treatment_slider,
 )
-from sweeper import Reader, pt
+from sweeper import Reader, pt, recognition_frame
 
 
 ROSTER_BOX = (520, 90, 1380, 597)
@@ -483,6 +483,60 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 498)
         self.bot.tap.assert_called_once()
 
+    def test_training_calibrates_the_exact_batch_and_checks_its_quote(self):
+        self.plan["training"].update(quantities={"Guardian": 50}, max_units=50)
+        self.bot.d.w = 1920
+        self.driver.point = pt
+        self.driver.open = Mock(return_value="barracks")
+        self.driver.find_training_card = Mock(return_value=("Guardian", {
+            "position": (1040, 445), "stock": 4719, "training": None}))
+        self.driver.open_conscript = Mock(return_value="clear")
+        self.reader.read.return_value = [("Reserves", 1009, 456), ("4,719", 1136, 455)]
+        anchor = (1009, 456)
+        left_thumb, right_thumb = (.661354, .4806), (.792017, .4809)
+        expected_cost = {"wood": 900, "ore": 1800, "grain": 2000}
+        self.reader.conscript_status.side_effect = lambda frame, **_: {
+            "clear": IDLE,
+            "maximum": {**IDLE, "empty_draft": None, "draft": {
+                "position": "upper_left", "quantity": 4900, "duration_seconds": 6416}},
+            "target": {**IDLE, "empty_draft": None, "draft": {
+                "position": slot, "quantity": 50, "duration_seconds": 65}},
+        }[frame]
+
+        def drag(start, end, ms, *, verified_frame):
+            self.assertEqual(verified_frame, self.bot.last_im)
+            self.assertEqual(start[1], end[1])
+            if verified_frame == "clear":
+                self.assertEqual(start, left_thumb)
+                self.scene("maximum")
+            else:
+                self.assertEqual(start, right_thumb)
+                self.assertEqual(int(end[0] * 1920), 1272)
+                self.scene("target")
+
+        self.bot.swipe.side_effect = drag
+        for slot in ("upper_right", "upper_left"):
+            with self.subTest(slot=slot):
+                self.scene("clear")
+                self.bot.swipe.reset_mock()
+                self.reader.conscript_status.reset_mock()
+                with (patch("maintenance_live.gold_slider_thumb", side_effect=(left_thumb, right_thumb)),
+                      patch("maintenance_live.training_quote", return_value=(expected_cost, RESERVES)) as price,
+                      patch.object(GameMaintenance, "gold_confirm", return_value=True)):
+                    result = self.driver.observe_training("upper_left")
+                self.assertEqual(self.bot.swipe.call_count, 2)
+                self.reader.conscript_status.assert_any_call("maximum", slider_anchor=anchor)
+                self.bot.tap.assert_not_called()
+                self.assertIsNone(self.flow.data["pending"])
+                if slot == "upper_left":
+                    self.assertEqual(result["preview"], {"troop": "Guardian", "quantity": 50, "spend": expected_cost})
+                    self.assertEqual(self.driver.prepared[3], "target")
+                    price.assert_called_once()
+                else:
+                    self.assertIn("could not be verified", result["reason"])
+                    self.assertIsNone(self.driver.prepared)
+                    price.assert_not_called()
+
     def test_training_requires_known_queue_order_and_reuses_busy_slot_timers(self):
         self.plan["training"]["queues"] = ["upper_left", "upper_right"]
         self.scene("conscript")
@@ -570,6 +624,28 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertFalse(training_progress([("+999/300", 0, 0)], 300))
         self.assertFalse(training_progress([("+0/300", 0, 0), ("+0/301", 0, 0)], 300))
         self.assertTrue(training_progress([("+0/300", 0, 0)], 300))
+
+
+class CapturedGuardianCalibration(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_GUARDIAN_TRAINING_FIXTURES"), "saved Guardian slider draft was not supplied")
+    def test_saved_guardian_maximum_keeps_queue_duration_and_selected_slider_bound(self):
+        root = Path(os.environ["RTW_GUARDIAN_TRAINING_FIXTURES"])
+        reader = Reader(inference_threads=2)
+        anchor = (1009, 456)
+        for number in (5, 6, 7, 8):
+            with self.subTest(frame=number):
+                archived = cv2.imread(str(root / f"frame-{number:02d}.jpg"))
+                self.assertIsNotNone(archived)
+                frame = recognition_frame(archived, 1920)
+                actual = reader.conscript_status(frame, slider_anchor=anchor)
+                if number == 5:
+                    self.assertTrue(actual["empty_draft"])
+                    self.assertIsNone(actual["draft"])
+                else:
+                    self.assertEqual(actual["draft"], {"position": "upper_left", "quantity": 4900,
+                                                       "duration_seconds": 6416})
+                    self.assertIsNone(reader.conscript_status(frame, slider_anchor=(550, 456))["draft"])
+                    self.assertIsNone(training_quote(reader.read(frame, 510, 631, 1225, 776), frame, pt))
 
 
 @unittest.skipUnless(os.getenv("RTW_MAINTENANCE_FIXTURES"), "saved maintenance frames were not supplied")

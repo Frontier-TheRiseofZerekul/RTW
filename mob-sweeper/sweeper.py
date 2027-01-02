@@ -837,7 +837,7 @@ class Reader:
             return {"panel": "march_route", **march, "remaining_seconds": current.get("remaining_seconds")}
         return None
 
-    def conscript_status(self, im):
+    def conscript_status(self, im, *, slider_anchor=None):
         """Read an idle-slot grid as screen positions. Active jobs and draft rows need separate proof."""
         tokens = self.read(im, 43, 625, 495, 774)
         if not any(t.strip() == "Queue" and 635 <= y <= 655 for t, _, y in tokens):
@@ -856,11 +856,11 @@ class Reader:
                     re.fullmatch(r"\+[0-9,]+", label) for label in row):
                 running[position] = {"remaining_seconds": times[0]}
         empty = self.find_text(im, r"^Drag any unit to conscript it$", (515, 678, 940, 754))
-        draft = self.conscript_draft(im, tokens, positions) if empty is None else None
+        draft = self.conscript_draft(im, tokens, positions, slider_anchor) if empty is None else None
         return {"panel": "conscript", "visible_slots": idle, "running_slots": running,
                 "empty_draft": True if empty else None, "draft": draft}
 
-    def conscript_draft(self, im, queue, positions):
+    def conscript_draft(self, im, queue, positions, slider_anchor=None):
         """Pair an unsubmitted quantity and duration with the same values above a troop slider."""
         def batch(tokens):
             counts = [int(t[1:].replace(",", "")) for t in tokens if re.fullmatch(r"\+[1-9]\d*(?:,\d{3})*", t)]
@@ -874,7 +874,16 @@ class Reader:
         for position, (center_x, center_y) in positions.items():
             row = [text.strip() for text, x, y in queue if center_x - 62 <= x <= center_x + 55
                    and abs(y - center_y) <= 18]
-            if "Idle" not in row and (details := batch(row)):
+            if "Idle" in row or "Conscripting" in row:
+                continue
+            details = batch(row)
+            if (details is None and isinstance(im, np.ndarray) and not any(label.startswith("+") for label in row)
+                    and any(self.display_seconds(label) is not None for label in row)):
+                quantity_label = self.read_fixed_line(im, (center_x - 61, center_y - 26,
+                                                           center_x + 37, center_y - 2), minimum_score=.85, scale=2)
+                if quantity_label:
+                    details = batch([*row, quantity_label])
+            if details is not None:
                 drafts.append((position, details))
         if len(drafts) != 1:
             return None
@@ -882,14 +891,24 @@ class Reader:
         if not seconds:
             return None
         slider_tokens = self.read(im, 85, 110, 1395, 493)
-        matching_sliders = 0
+        matching_sliders = []
         for token, x, y in slider_tokens:
-            if token.strip() not in (f"+{quantity}", f"+{quantity:,}"):
+            label = token.strip()
+            joined = re.fullmatch(r"(\+[1-9]\d*(?:,\d{3})*)\s*(\d{2}:[0-5]\d:[0-5]\d)", label)
+            if joined:
+                labels = joined.groups()
+            elif label in (f"+{quantity}", f"+{quantity:,}"):
+                labels = [text.strip() for text, tx, ty in slider_tokens if x <= tx <= x + 140 and abs(y - ty) <= 8]
+            else:
                 continue
-            labels = [text.strip() for text, tx, ty in slider_tokens if x <= tx <= x + 140 and abs(y - ty) <= 8]
             if batch(labels) == (quantity, seconds):
-                matching_sliders += 1
-        return {"position": position, "quantity": quantity, "duration_seconds": seconds} if matching_sliders == 1 else None
+                matching_sliders.append((x, y))
+        if len(matching_sliders) != 1:
+            return None
+        x, y = matching_sliders[0]
+        if slider_anchor is not None and not (abs(x - slider_anchor[0]) <= 100 and 75 <= slider_anchor[1] - y <= 145):
+            return None
+        return {"position": position, "quantity": quantity, "duration_seconds": seconds}
 
     def outfit_commander(self, im):
         tokens = self.read(im, 1000, 23, 1270, 70)
@@ -1643,8 +1662,8 @@ class Sweeper:
         if delay:
             self.wait(delay)
 
-    def swipe(self, start, end, ms=450):
-        self.input(self.d.swipe, start, end, ms)
+    def swipe(self, start, end, ms=450, *, verified_frame=None):
+        self.input(self.d.swipe, start, end, ms, verified_frame=verified_frame)
 
     @staticmethod
     def sample_summary(samples):

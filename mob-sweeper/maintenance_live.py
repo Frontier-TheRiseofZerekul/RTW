@@ -626,45 +626,57 @@ class GameMaintenance:
         x, y = anchor
         left, right, y = x - 45, x + 136, y - 47
 
-        def draft(im):
-            state = self.reader.conscript_status(im)
+        def read_quantity(im):
+            state = self.reader.conscript_status(im, slider_anchor=anchor)
             result = state.get("draft") if state else None
-            return result if result and result["position"] == subject else None
-
-        start = gold_slider_thumb(frame, self.point, left, right, y)
-        if start is None:
+            if result and result["position"] == subject:
+                return result["quantity"]
+            if state and state["empty_draft"] and state["visible_slots"].get(subject) == "idle":
+                return 0
             return None
-        self.bot.swipe(start, self.point(right, y), 350)
-        frame = self.bot.wait_for(lambda im: draft(im) is not None, limit=4)
+
+        def thumb(im):
+            return gold_slider_thumb(im, self.point, left, right, y)
+
+        start = thumb(frame)
+        if start is None or read_quantity(frame) != 0:
+            return None
+        width = self.bot.d.w
+        lower = int(start[0] * width)
+        self.bot.swipe(start, (self.point(right, y)[0], start[1]), 350, verified_frame=frame)
+        frame = self.bot.wait_for(lambda im: (read_quantity(im) or 0) > 0, limit=4)
         if frame is None:
             return None
-        maximum = draft(frame)["quantity"]
-        if maximum < quantity:
-            return None
-        if maximum == quantity:
+        observed = read_quantity(frame)
+        if observed == quantity:
             return frame
-        lower, upper = round(left), round(right)
-        target = round(left + (right - left) * quantity / maximum)
-        for _ in range(4):
-            target = max(lower + 1, min(upper - 1, target))
-            start = gold_slider_thumb(frame, self.point, left, right, y)
-            end = self.point(target, y)
-            if start is None or abs(end[0] - start[0]) < .001 or upper - lower < 2:
-                break
-            previous = draft(frame)["quantity"]
-            self.bot.swipe(start, end, 280)
-            frame = self.bot.wait_for(lambda im: (current := draft(im)) is not None
-                                      and current["quantity"] != previous, limit=3)
-            if frame is None:
-                break
-            observed = draft(frame)["quantity"]
-            if observed == quantity:
+        start = thumb(frame)
+        if start is None or observed is None or observed < quantity:
+            return None
+        upper = int(start[0] * width)
+        low_count, high_count = 0, observed
+        for _ in range(3):
+            if upper - lower < 2:
+                return None
+            fraction = (quantity - low_count) / (high_count - low_count)
+            target = max(lower + 1, min(upper - 1, round(lower + (upper - lower) * fraction)))
+            if target == int(start[0] * width):
+                return None
+            end = ((target + .5) / width, start[1])
+            self.bot.swipe(start, end, 280, verified_frame=frame)
+            frame = self.bot.wait_for(lambda im: (current := read_quantity(im)) is not None
+                                      and current != observed, limit=3)
+            if frame is None or (current := read_quantity(frame)) is None or not low_count <= current <= high_count:
+                return None
+            if current == quantity:
                 return frame
-            if observed > quantity:
-                upper = target
+            if current > quantity:
+                upper, high_count = target, current
             else:
-                lower = target
-            target = (lower + upper) // 2
+                lower, low_count = target, current
+            observed, start = current, thumb(frame)
+            if start is None:
+                return None
         return None
 
     def submit(self, kind, intent):
