@@ -678,6 +678,26 @@ class SweepTests(unittest.TestCase):
         self.bot.open_search_panel.assert_not_called()
         self.assertEqual(self.device.taps, [])
 
+    def test_local_start_leaves_only_a_matching_battle_report_before_searching(self):
+        report = self.reader.battle_detail("reports")
+        native = (40, FIXTURE_HOME, 1, 4)
+        self.reader.screen = lambda frame: "search" if frame == native else frame
+        self.reader.panel = lambda frame: frame
+        self.bot.journal["receipts"] = [{**report, "binding": self.bot.binding}]
+
+        for matches in (False, True):
+            with self.subTest(matches=matches):
+                self.device.taps.clear()
+                self.reader.battle_detail = lambda frame: report if matches else {**report, "coordinates": [121, 340]}
+                self.device.shot = Mock(side_effect=["reports", native])
+                self.bot.shot()
+
+                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner"),
+                                 native if matches else None)
+                self.assertEqual(self.device.taps, [s.BACK] if matches else [])
+                self.assertEqual(self.device.shot.call_count, 2 if matches else 1)
+                self.assertIsNone(self.bot.journal["pending"])
+
     def test_local_search_radius_is_optional_and_requires_whole_map_units(self):
         self.assertNotIn("local_search_radius", validate_plan(PLAN))
         for radius in (0, 15):

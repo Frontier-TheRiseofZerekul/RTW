@@ -1596,7 +1596,9 @@ class Sweeper:
         if not self.is_current_frame(frame) or not self.is_army_screen(frame):
             return None
         self.tap(BACK, verified_frame=frame)
+        return self.wait_for_search_surface()
 
+    def wait_for_search_surface(self):
         def settled(image):
             if self.r.army_order_footer_visible(image):
                 self.observe_scene(image, "order footer closing")
@@ -1761,6 +1763,19 @@ class Sweeper:
         self.local_search_issue = None
         frame = self.last_im if self.frame_current else self.shot()
         scene = self.search_scene(frame)
+        if scene == "reports":
+            battle = self.r.battle_detail(frame)
+            if (battle is None or not self.is_current_frame(frame) or not any(
+                    receipt["binding"] == self.binding and self.report_identity(receipt) == self.report_identity(battle)
+                    for receipt in self.journal["receipts"])):
+                self.local_search_issue = "local search startup could not match the open battle report"
+                return None
+            self.tap(BACK, verified_frame=frame)
+            frame = self.wait_for_search_surface()
+            if not self.is_current_frame(frame):
+                self.local_search_issue = "local search startup could not verify the screen after leaving the battle report"
+                return None
+            scene = self.search_scene(frame)
         if scene == "map":
             if self.r.army_order_footer_visible(frame):
                 self.local_search_issue = "local search startup still shows the army order panel"
