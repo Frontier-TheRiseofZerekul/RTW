@@ -519,9 +519,57 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.GO])
         self.assertEqual(self.bot.capture_count, 2)
 
+    def test_return_animation_recovers_native_cursor_without_home_navigation(self):
+        current = (40, FIXTURE_HOME, 2, 5)
+        following = (40, FIXTURE_HOME, 3, 5)
+        self.reader.screen = lambda frame: "other"
+        self.reader.mob_search_panel_ready = lambda frame: frame == current
+        self.reader.panel = lambda frame: frame
+        self.device.shot = Mock(side_effect=["returning to map", current, following])
+        self.bot.open_search = Mock(side_effect=AssertionError("unexpected reopen"))
+        self.bot.shot()
+        self.assertEqual(self.bot.restore_search_index(following), following)
+        self.assertEqual(self.device.taps, [s.GO])
+        self.assertEqual(self.device.shot.call_count, 3)
+
+    def test_unverified_next_result_does_not_restart_search_from_home(self):
+        scope = (40, FIXTURE_HOME, 1, 5)
+
+        def probe(anchor, upper):
+            self.assertEqual(anchor, "current")
+            self.bot.search_result = scope
+            return upper, scope[3]
+
+        self.bot.probe = probe
+        self.bot.open_search_candidate = Mock(return_value=MOB)
+        self.bot.restore_search_index = Mock(return_value=None)
+        self.reader.screen = lambda frame: "map"
+        self.assertEqual(list(self.bot.find(40)), [MOB])
+        self.bot.open_search_candidate.assert_called_once_with(scope)
+        self.bot.restore_search_index.assert_called_once_with((40, FIXTURE_HOME, 2, 5))
+        self.assertEqual(self.bot.search_issue, "next native search result could not be verified")
+        self.assertTrue(self.bot.search_observed_results)
+        self.assertEqual(self.bot.search_remaining, 4)
+
+    def test_cycle_reports_unverified_preview_and_cursor_instead_of_empty_search(self):
+        self.bot.once = True
+        self.bot.try_send = Mock(return_value="unreadable")
+
+        def candidates(rules):
+            yield MOB
+            self.bot.search_issue = "next native search result could not be verified"
+            self.bot.search_remaining = 4
+
+        self.bot.candidates = candidates
+        self.bot.cycle()
+        self.assertEqual(self.bot.state, "target or army preview could not be verified. "
+                         "next native search result could not be verified. 4 search results unexamined")
+        self.assertEqual(self.device.taps, [])
+
     def test_army_selection_accepts_a_fresh_highlight_after_one_stale_capture(self):
         self.bot.is_army_screen = lambda frame: frame in ("before tap", "stale", "selected")
         self.reader.armies = lambda _frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.reader.sweep_target = lambda frame: self.reader.target
         self.bot.highlighted = lambda frame, y: y == (130 if frame == "selected" else 315)
         captures = []
 
@@ -537,9 +585,71 @@ class SweepTests(unittest.TestCase):
 
         self.bot.wait_for = wait
         self.device.frame = "before tap"
-        self.assertEqual(self.bot.select_order(self.bot.shot(), ROW["name"]), "selected")
+        self.assertEqual(self.bot.select_order(self.bot.shot(), ROW["name"], MOB), "selected")
         self.assertEqual(captures, ["stale", "selected"])
         self.assertEqual(self.device.taps, [s.pt(243, 172)])
+
+    def test_slow_first_capture_allows_one_fresh_same_target_quote(self):
+        for next_quote, result, captures in (
+            ("ready", "ready", 3),
+            ("different target", None, 3),
+            ("different level", None, 3),
+            ("wrong highlight", None, 3),
+            ("still faded", None, 3),
+        ):
+            with self.subTest(next_quote=next_quote):
+                bot = self.make_bot()
+                self.device.taps.clear()
+                self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+                self.reader.sweep_target = lambda frame: {
+                    "different target": (40, [121, 340]), "different level": (39, [120, 340])
+                }.get(frame, self.reader.target)
+                self.reader.encounter_difficulty = lambda frame: "evenly matched" if frame == "ready" else None
+                self.reader.order = lambda frame: (True, None if frame == "forming" else 279, 20)
+                bot.is_army_screen = lambda frame: True
+                bot.highlighted = lambda frame, y: y == (315 if frame in ("before", "wrong highlight") else 130)
+                frames = iter(("before", "forming", next_quote))
+
+                def capture():
+                    self.now += 1.62
+                    return next(frames)
+
+                self.device.shot = capture
+                self.assertEqual(bot.select_order(bot.shot(), ROW["name"], MOB), result)
+                self.assertEqual(bot.capture_count, captures)
+                self.assertEqual(self.device.taps, [s.pt(243, 172)])
+                if result:
+                    self.assertEqual(bot.commit_dispatch(bot.last_im, MOB, ROW["name"], 279), "pending")
+                    self.assertEqual(self.device.taps.count(s.SEND), 1)
+                    self.assertEqual(self.journal()["pending"]["coordinates"], [120, 340])
+                    s.write_json("dispatch.json", {"pending": None, "receipts": [], "sessions": {}, "marches": []})
+                else:
+                    self.assertFalse(self.journal().get("pending"))
+
+    def test_conflicting_first_post_tap_target_never_earns_another_quote_read(self):
+        self.bot.is_army_screen = lambda frame: True
+        self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.reader.sweep_target = lambda frame: (40, [121, 340])
+        self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
+        self.device.shot = Mock(side_effect=["before", "changed"])
+        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual(self.device.taps, [s.pt(243, 172)])
+        self.assertNotIn("pending", self.journal())
+
+    def test_faded_banner_on_complete_quote_does_not_wait_or_send(self):
+        self.bot.is_army_screen = lambda frame: True
+        self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.reader.sweep_target = lambda frame: self.reader.target
+        self.reader.encounter_difficulty = lambda frame: None
+        self.reader.order_banner = Mock(return_value=None)
+        self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
+        self.device.shot = Mock(side_effect=["before", "faded"])
+        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
+        self.reader.order_banner.assert_called_once_with("faded")
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual(self.device.taps, [s.pt(243, 172)])
+        self.assertNotIn("pending", self.journal())
 
     def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
         before = np.zeros((360, 640, 3), dtype=np.uint8)
@@ -569,14 +679,14 @@ class SweepTests(unittest.TestCase):
         self.reader.armies.assert_called_once()
         self.assertIs(self.reader.armies.call_args.args[0], fresh)
         self.bot.wait_for = lambda predicate, limit: None
-        self.assertIsNone(self.bot.select_order(fresh, ROW["name"]))
+        self.assertIsNone(self.bot.select_order(fresh, ROW["name"], MOB))
         self.assertEqual(self.device.taps, [s.pt(243, 334)])
         self.assertNotIn("pending", self.journal())
 
     def test_army_selection_does_not_tap_an_ambiguous_current_row(self):
         self.reader.armies = lambda frame: [ROW, {**ROW, "y": 315}]
         self.bot.highlighted = lambda frame, y: False
-        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"]))
+        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
         self.assertEqual(self.device.taps, [])
 
     def test_complete_bottom_row_can_dispatch_without_scrolling(self):
@@ -642,8 +752,8 @@ class SweepTests(unittest.TestCase):
             return None
 
         self.bot.wait_for = wait
-        self.assertIsNone(self.bot.select_order(previous, "Isildur"))
-        self.assertIsNone(self.bot.select_order(previous, "Balin"))
+        self.assertIsNone(self.bot.select_order(previous, "Isildur", MOB))
+        self.assertIsNone(self.bot.select_order(previous, "Balin", MOB))
         self.assertEqual(self.bot.commit_dispatch(previous, MOB, "Balin", 279), "error")
         self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Balin", 279), "error")
         self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Isildur", 279), "error")
@@ -1328,7 +1438,7 @@ class SweepTests(unittest.TestCase):
         self.bot.review_deferred_losses = lambda: self.fail("Search exhaustion opened old reports")
         self.bot.nap_until_work = lambda seconds: None
         self.bot.cycle()
-        self.assertEqual(self.bot.state, "no mobs in reach for this plan")
+        self.assertEqual(self.bot.state, "no eligible search verified for this plan")
         self.assertEqual(self.device.taps, [])
 
     def test_outbound_shortcuts_skip_wrong_focus_without_waiting_for_its_timer(self):
@@ -1427,6 +1537,23 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_SWEEP_PREVIEW_FIXTURES"), "saved sweep preview frames were not supplied")
+    def test_retained_fading_preview_and_exit_frames(self):
+        root = Path(os.environ["RTW_SWEEP_PREVIEW_FIXTURES"])
+        selected = s.cv2.imread(str(root / "army-dain-selected.jpg"))
+        exit_frame = s.cv2.imread(str(root / "army-safe-exit.jpg"))
+        self.assertIsNotNone(selected)
+        self.assertIsNotNone(exit_frame)
+        reader = s.Reader(inference_threads=4, shared_order_ocr=True)
+        self.assertTrue(reader.army_screen(selected))
+        self.assertEqual(reader.sweep_target(selected), (40, [571, 934]))
+        names = [s.normalized(row["name"]) for row in reader.armies(selected) if s.Sweeper.highlighted(selected, row["y"])]
+        self.assertEqual(names, ["dain ironfoot"])
+        self.assertEqual(reader.order(selected), (True, 194, 10))
+        self.assertEqual(reader.target_power(selected), 51810)
+        self.assertIsNone(reader.encounter_difficulty(selected))
+        self.assertIsNone(reader.sweep_target(exit_frame))
+
     def test_outfit_reserves_require_anchored_exact_counts_and_stay_partial(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {(1000, 23, 1270, 70): [("40 Balin", 1069, 55)],
@@ -1455,8 +1582,11 @@ class OcrTests(unittest.TestCase):
         tokens = [("¥51,810", 660, 711), ("Lv.40 1/1", 810, 711), ("X63,520", 660, 774)]
         reader.read = lambda im, *box: tokens if box == (470, 500, 1438, 805) else []
         self.assertEqual(reader.target_power(None), 51810)
-        tokens[0] = ("unknown", 660, 711)
-        self.assertIsNone(reader.target_power(None))
+        tokens[0] = ("×51,810 Lv.40 1/1", 710, 715)
+        self.assertEqual(reader.target_power(None), 51810)
+        for malformed in ("0", "unknown", "51,810 Lv.40 1/1 52,000", "51,810 61,772", "Lv.40 1/1"):
+            tokens[0] = (malformed, 660, 711)
+            self.assertIsNone(reader.target_power(None))
         tokens[:1] = [("X51,810", 620, 711), ("X52,000", 680, 711)]
         self.assertIsNone(reader.target_power(None))
 

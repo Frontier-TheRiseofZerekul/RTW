@@ -398,13 +398,19 @@ class Reader:
         shared_header = self.shared_order_ocr and self.shared_order_header(im)
         if not shared_header and (not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95))):
             return None
-        location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
+        coordinates = self.sweep_location(im)
         order = " ".join(t for t, x, y in self.order_text(im)
                          if 560 <= x <= 930 and 665 <= y <= 752)
-        coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
-        level = re.search(r"\bLv\.?\s*(\d{1,2})\b", order)
-        if coords and level:
-            return int(level[1]), [int(coords[1]), int(coords[2])]
+        levels = re.findall(r"\bLv\.?\s*(\d{1,2})\b", order)
+        if coordinates is not None and len(levels) == 1:
+            return int(levels[0]), list(coordinates)
+        return None
+
+    def sweep_location(self, im):
+        location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
+        coordinates = re.findall(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
+        if len(coordinates) == 1:
+            return tuple(map(int, coordinates[0]))
         return None
 
     def order_text(self, im):
@@ -419,6 +425,10 @@ class Reader:
                 label = normalized(banner[0][0])
                 if label in VERIFIED_DIFFICULTIES:
                     return label
+        return self.order_banner(im)
+
+    def order_banner(self, im):
+        """Read only the transient difficulty banner on the supplied frame."""
         words = sorted(self.read(im, 690, 473, 1185, 542), key=lambda token: token[1])
         if len(words) == 1:
             label = normalized(words[0][0])
@@ -752,10 +762,11 @@ class Reader:
             if not (504 <= x <= 743 and 690 <= y <= 738):
                 continue
             # OCR can render the crossed weapons beside defender power as X, × or ¥.
-            match = re.fullmatch(r"[Xx×¥]?\s*(\d+(?:,\d{3})*)", token.strip())
+            match = re.fullmatch(r"[Xx×¥]?\s*(\d+(?:,\d{3})*)(?:\s+Lv\.?\s*\d{1,2}(?:\s+\d+/\d+)?)?",
+                                 token.strip())
             if match:
                 values.append(int(match[1].replace(",", "")))
-        return values[0] if len(values) == 1 else None
+        return values[0] if len(values) == 1 and values[0] > 0 else None
 
     def battle_evidence(self, im):
         """Read explicitly labelled amounts and qualified icon amounts."""
@@ -1013,6 +1024,11 @@ class Sweeper:
         self.home_coordinates = None
         self.search_result = None
         self.search_probe_reason = ""
+        self.search_probe_empty = False
+        self.search_issue = None
+        self.search_observed_empty = False
+        self.search_observed_results = False
+        self.search_remaining = None
         self.search_targets = OrderedDict()
         self.empty_search_scopes = {}
         self.occupied_search_skips = 0
@@ -1582,6 +1598,7 @@ class Sweeper:
         """Search once at a verified upper bound. No smaller query can add results."""
         self.search_result = None
         self.search_probe_reason = "search scope or result unreadable"
+        self.search_probe_empty = False
         if a == "current":
             frame = self.last_im if self.frame_current else self.shot()
             scene = self.search_scene(frame)
@@ -1624,6 +1641,7 @@ class Sweeper:
             return actual, count
         self.empty_search_scopes[(origin, level)] = self.now()
         self.search_probe_reason = f"no mobs at or below level {level}"
+        self.search_probe_empty = True
         if len(self.empty_search_scopes) > 128:
             del self.empty_search_scopes[min(self.empty_search_scopes, key=self.empty_search_scopes.get)]
         return None
@@ -1633,6 +1651,7 @@ class Sweeper:
         for (point, bound), seen in self.empty_search_scopes.items():
             if point == origin and bound >= upper_bound and seen > cutoff:
                 self.search_probe_reason = f"same search scope verified empty at or below level {bound}"
+                self.search_probe_empty = True
                 return True
         return False
 
@@ -1665,6 +1684,10 @@ class Sweeper:
         level, origin, index, budget = scope
         view = self.last_im if self.frame_current else self.shot()
         screen = self.search_scene(view)
+        if screen == "other":
+            # Back can leave the map controls fading in. Read once before any navigation.
+            view = self.shot()
+            screen = self.search_scene(view)
         if screen != "search":
             if screen != "map" or self.open_search(level) != level:
                 return None
@@ -1709,15 +1732,19 @@ class Sweeper:
     def search_candidates(self, anchor, first, visited):
         level, origin, start, budget = first
         if not start or not budget or start > budget:
-            return
+            return "search result count or cursor unreadable"
         observed = first
         seen_results, seen_coordinates = set(), set()
+        unreadable_cards = False
         for _ in range(min(40, budget * 3)):
             level, origin, index, count = observed
             scope = (level, origin, count)
-            if not index or not count or observed in seen_results or self.scheduled_work_due():
+            if self.scheduled_work_due():
                 return
+            if not index or not count or index > count or observed in seen_results:
+                return "native search cursor could not be advanced"
             seen_results.add(observed)
+            self.search_remaining = count - sum((l, point, total) == scope for l, point, _, total in seen_results)
             candidate = None
             previous = self.search_targets.get(observed)
             if previous and self.now() - previous[1] <= 90 and self.search_target_blocked(previous[0]):
@@ -1727,6 +1754,8 @@ class Sweeper:
                     candidate = self.open_search_candidate(observed)
                     if candidate is None and self.restore_search_index(observed) == observed:
                         candidate = self.open_search_candidate(observed)
+                if candidate is None:
+                    unreadable_cards = True
             if candidate is INCOMING_MARCH:
                 self.log(f"Search skipped result {index}/{count}: visible march route reaches its tile")
             elif candidate is not None:
@@ -1736,7 +1765,7 @@ class Sweeper:
                 if len(self.search_targets) > 128:
                     self.search_targets.popitem(last=False)
                 if (scope, coordinates) in seen_coordinates:
-                    return
+                    return "native search repeated a target before the result list was exhausted"
                 seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
@@ -1745,9 +1774,8 @@ class Sweeper:
                     yield candidate
             if self.scheduled_work_due():
                 return
-            same_scope_left = sum((l, point, total) == scope for l, point, _, total in seen_results) < count
-            if not same_scope_left:
-                return
+            if not self.search_remaining:
+                return "one or more search results could not be verified" if unreadable_cards else None
             with self.watch_screen("next search result", 18):
                 observed = self.restore_search_index((level, origin, index % count + 1, count))
                 if observed is None:
@@ -1755,14 +1783,15 @@ class Sweeper:
                     # place. Its first result may be the card already read; visited deduplicates it.
                     frame = self.last_im if self.frame_current else self.shot()
                     if self.search_scene(frame) != "search":
-                        return
+                        return "next native search result could not be verified"
                     panel = self.r.panel(frame)
-                    if panel[:2] == (level, origin) or panel[0] != level or panel[1] is None:
-                        return
+                    if panel[0] != level or panel[1] is None or (panel[1] == origin and panel[3] in (None, count)):
+                        return "next native search result could not be verified"
                     frame = self.search_once(panel) if not panel[2] else frame
                     observed = self.r.panel(frame) if frame is not None else None
             if observed is None:
-                return
+                return "next native search result could not be verified"
+        return "native search changed before the result list was exhausted"
 
     def search_target_blocked(self, coordinates):
         pending = self.journal["pending"]
@@ -1814,6 +1843,7 @@ class Sweeper:
                     got = self.probe(a, lv)
                 best, looked = None, 0
                 if got is None:
+                    self.record_search_probe_failure()
                     continue
             else:
                 a = queue.pop(0)
@@ -1829,13 +1859,24 @@ class Sweeper:
                         continue                 # compare with another spot first
                     best = None
                 else:
+                    self.record_search_probe_failure()
                     self.log(f"{a}: {self.search_probe_reason}")
                     continue
             lv, n = got
+            self.search_observed_results = True
             self.top_seen = max(self.top_seen, lv)
             result = self.search_result
             if result is not None:
-                yield from self.search_candidates(a, result, tried)
+                issue = yield from self.search_candidates(a, result, tried)
+                if issue:
+                    self.search_issue = issue
+                    return
+
+    def record_search_probe_failure(self):
+        if self.search_probe_empty:
+            self.search_observed_empty = True
+        elif self.search_probe_reason:
+            self.search_issue = self.search_probe_reason
 
     # -- sending
     def concurrency(self):
@@ -2039,7 +2080,7 @@ class Sweeper:
                 if why:
                     unsuited += why in ("mob level", "mob type")
                     continue
-                selected = self.select_order(im, row["name"])
+                selected = self.select_order(im, row["name"], mob)
                 if selected is None:
                     self.cmd[rule["commander"]]["waiting_for"] = "selected army or march preview unreadable"
                     blocked += 1
@@ -2094,14 +2135,14 @@ class Sweeper:
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
             self.leave_known_screen(im)
-            if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
-                return "needs_loss_review"
             if blocked:
                 return "unreadable"
+            if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
+                return "needs_loss_review"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
-        im = self.select_order(im, name)
+        im = self.select_order(im, name, mob)
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
 
     def scroll_armies(self, previous_names, *, up=False):
@@ -2159,36 +2200,58 @@ class Sweeper:
         army_screen = getattr(self.r, "army_screen", None)
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
-    def select_order(self, frame, commander):
+    def select_order(self, frame, commander, mob):
         if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
             return None
         reason = "army screen unreadable"
         names = []
+        level, coordinates, _ = mob
+        read_location = getattr(self.r, "sweep_location", None)
 
-        def observe(im):
+        def observe(im, *, read_banner=False):
             nonlocal reason, names
+            banner = self.r.order_banner(im) if read_banner and hasattr(self.r, "order_banner") else None
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
                 return "other"
+            if read_location is not None and (point := read_location(im)) is not None and point != tuple(coordinates):
+                reason = "target coordinates changed"
+                return "target_changed"
             names = [plain(row["name"]) for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
+            target = self.r.sweep_target(im)
+            if target is None:
+                reason = "exact target level or coordinates unreadable"
+                return "identity_unreadable"
+            if target != (level, list(coordinates)):
+                reason = "target level or coordinates changed"
+                return "target_changed"
             can_send, seconds, cost = self.r.order(im)
             if seconds is None or cost is None:
                 reason = "march timer or stamina quote unreadable"
                 return "pending"
-            if can_send and (self.r.target_power(im) is None or self.r.encounter_difficulty(im) is None):
-                reason = "target power or difficulty unreadable"
-                return "pending"
+            if can_send:
+                difficulty = self.r.encounter_difficulty(im)
+                power = self.r.target_power(im)
+                if difficulty is None or (banner and difficulty != banner):
+                    reason = "difficulty banner unreadable on the displayed quote"
+                    return "difficulty_unreadable"
+                if power is None:
+                    reason = "target power unreadable"
+                    return "pending"
             return "ready"
 
         state = observe(frame)
         if state == "ready":
             return frame
+        if state in ("other", "target_changed", "difficulty_unreadable"):
+            self.log(f"Army selection stopped for {commander}: {reason}")
+            return None
         previous_highlight = names
-        if state == "other" or (state != "pending" and not self.tap_army_row(frame, commander)):
+        if state not in ("pending", "identity_unreadable") and not self.tap_army_row(frame, commander):
             self.log(f"Army selection stopped for {commander}: exact visible row could not be matched")
             return None
         resolved = "unreadable"
@@ -2196,11 +2259,18 @@ class Sweeper:
 
         def settled(im):
             nonlocal resolved, samples
-            resolved = observe(im)
+            resolved = observe(im, read_banner=True)
             samples += 1
-            return resolved == "ready" or (resolved == "wrong" and names != previous_highlight) or samples >= 2
+            return (resolved in ("ready", "target_changed", "difficulty_unreadable")
+                    or (resolved == "wrong" and names != previous_highlight) or samples >= 2)
 
         current = self.wait_for(settled, limit=1.5)
+        if samples == 1 and resolved == "pending":
+            # The correct commander and target are visible. Allow one fresh read of the
+            # forming quote when capture alone consumed the initial observation window.
+            self.action_allowed()
+            current = self.shot()
+            resolved = observe(current, read_banner=True)
         if self.is_current_frame(current) and resolved == "ready":
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
@@ -2930,6 +3000,10 @@ class Sweeper:
                     self.report("home search origin could not be verified")
                     self.nap_until_work(15)
                     return
+        self.search_issue = None
+        self.search_remaining = None
+        self.search_observed_empty = self.search_observed_results = False
+        orders_unverified = False
         self.report("looking for a mob")
         for mob in self.candidates(rules):
             if self.scheduled_work_due():
@@ -2952,6 +3026,7 @@ class Sweeper:
                 if outcome != "needs_loss_review" or not self.review_deferred_losses(self.loss_blocked_commanders):
                     self.hold(mob)
                 return
+            orders_unverified |= outcome in ("unreadable", "error")
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
             self.mark_idle(True)
             self.report()
@@ -2960,8 +3035,22 @@ class Sweeper:
         if self.scheduled_work_due():
             self.report("scheduled work due; yielding target search")
             return
-        self.log("Nothing the plan allows is in reach right now.")
-        self.report("no mobs in reach for this plan")
+        if orders_unverified:
+            status = "target or army preview could not be verified"
+            if self.search_issue:
+                status = f"{status}. {self.search_issue}"
+        elif self.search_issue:
+            status = self.search_issue
+        elif self.search_observed_results:
+            status = "search results exhausted without an eligible sweep"
+        elif self.search_observed_empty:
+            status = "search verified empty within the requested levels"
+        else:
+            status = "no eligible search verified for this plan"
+        if self.search_remaining:
+            status = f"{status}. {self.search_remaining} search results unexamined"
+        self.log(status)
+        self.report(status)
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
