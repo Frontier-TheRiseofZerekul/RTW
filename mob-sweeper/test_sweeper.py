@@ -1060,6 +1060,38 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.fort_transfers.active()[0]["id"], arrival)
         self.assertTrue(self.bot.scheduled_work_due())
 
+    def test_unobserved_fort_arrivals_keep_independent_checks_across_restart(self):
+        self.setup_fort_sweep()
+        first = self.station_for_sweep(arrival=False)
+        second = self.station_for_sweep("Balin", (560, 889), arrival=False)
+        self.now += 90
+        self.bot.fort_transfers.expire(self.now)
+        self.bot = self.make_bot()
+        driver = SimpleNamespace(observations=Mock(return_value=()), focus_arrival=Mock(return_value=None))
+        self.bot.fort_transfer_driver = driver
+        self.device.frame = "map"
+
+        self.assertTrue(self.bot.fort_receipt_due())
+        self.bot.observe_fort_transfer_receipts(self.bot.shot())
+        self.assertEqual([order["id"] for _, order in
+                          (item.args for item in driver.focus_arrival.call_args_list)], [first])
+        self.assertTrue(self.bot.fort_receipt_due())
+
+        self.bot.observe_fort_transfer_receipts(self.bot.shot())
+        self.assertEqual([order["id"] for _, order in
+                          (item.args for item in driver.focus_arrival.call_args_list)], [first, second])
+        self.assertFalse(self.bot.fort_receipt_due())
+        self.assertEqual(self.device.taps, [])
+
+        self.bot = self.make_bot()
+        self.bot.fort_transfer_driver = driver
+        self.assertFalse(self.bot.fort_receipt_due())
+        self.assertEqual(self.bot.fort_transfers.stations(), {})
+        self.assertTrue(self.bot.fort_transfers.holds("Isildur"))
+        self.assertTrue(self.bot.fort_transfers.holds("Balin"))
+        self.bot.observe_fort_transfer_receipts(self.bot.shot())
+        self.assertEqual(driver.focus_arrival.call_count, 2)
+
     def test_fort_outbound_confirmation_requires_the_native_route_from_the_garrison(self):
         self.setup_fort_sweep()
         station = self.station_for_sweep()

@@ -6158,7 +6158,8 @@ class Sweeper:
                      if order.get("binding") == self.binding and order.get("report_checked_at") is None
                      and order.get("home") is not None and (eta := self.sweep_completion_eta(order)) is not None
                      and -REPORT_RETURN_WINDOW < eta - now <= budget + 2]
-        fort_eta = self.fort_transfers.next_due() if self.fort_transfer_driver is not None else None
+        fort_eta = (self.fort_transfers.next_due(include_rechecks=False)
+                    if self.fort_transfer_driver is not None else None)
         if fort_eta is not None and fort_eta - now <= budget + 2:
             deadlines.append(max(now, fort_eta))
         return min(deadlines, default=None)
@@ -6380,8 +6381,11 @@ class Sweeper:
         return self.has_fresh_frame() and any(
             self.check_due_report(order, quick=quick, observe_only=True, focus_due=focus_due) for order in orders)
 
+    def next_fort_observation(self):
+        return self.fort_transfers.next_due(include_rechecks=hasattr(self.fort_transfer_driver, "focus_arrival"))
+
     def fort_receipt_due(self):
-        due = self.fort_transfers.next_due()
+        due = self.next_fort_observation()
         return due is not None and due <= self.now()
 
     def scheduled_work_due(self):
@@ -6960,18 +6964,28 @@ class Sweeper:
             return
         now = self.now()
         frame_id = self.trace_epoch + self.capture_count
-        due = [row for row in active if row["state"] != "traveling" or row["due_at"] <= now]
+        due = [row for row in active if row["state"] == "submission_unverified"
+               or self.fort_transfers.observation_at(row) <= now]
+        checked_arrival = None
         if (due and self.fort_transfer_driver is not None and frame_id != self.last_fort_receipt_frame
                 and self.is_current_frame(frame) and self.has_fresh_frame()):
             self.last_fort_receipt_frame = frame_id
             driver = self.fort_transfer_driver
             observations = tuple(driver.observations(frame, due) or ())
             if not observations and hasattr(driver, "focus_arrival"):
-                order = min(due, key=lambda row: row["due_at"] if row["due_at"] is not None else now)
-                if order["state"] == "submission_unverified" and now < order["due_at"]:
-                    observed = driver.focus_departure(frame, order)
-                else:
-                    observed = driver.focus_arrival(frame, order)
+                order = min(due, key=self.fort_transfers.observation_at)
+                observed = None
+                try:
+                    if order["state"] == "submission_unverified" and now < order["due_at"]:
+                        observed = driver.focus_departure(frame, order)
+                    else:
+                        checked_arrival = order["id"]
+                        observed = driver.focus_arrival(frame, order)
+                except ScreenStalled as error:
+                    self.log(str(error))
+                except WorkflowRecheck:
+                    self.fort_transfers.expire(self.now(), checked_arrival=checked_arrival)
+                    raise
                 if self.is_current_frame(observed):
                     frame = observed
                     frame_id = self.trace_epoch + self.capture_count
@@ -7000,10 +7014,10 @@ class Sweeper:
                         slot, reason = (("fort-transfer-receipt", "matched native fort transfer") if receipts else
                                         ("fort-transfer-conflict", "conflicting native transfer receipts"))
                         self.retain_decision_evidence(slot, reason, current_only=True)
-        self.fort_transfers.expire(self.now())
+        self.fort_transfers.expire(self.now(), checked_arrival=checked_arrival)
 
     def nap_until_work(self, seconds):
-        due = [value for value in (self.next_maintenance_check, self.next_report_at(), self.fort_transfers.next_due())
+        due = [value for value in (self.next_maintenance_check, self.next_report_at(), self.next_fort_observation())
                if value is not None]
         if due:
             seconds = min(seconds, max(0, min(due) - self.now()))

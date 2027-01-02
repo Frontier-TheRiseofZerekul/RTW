@@ -226,6 +226,10 @@ def transfer_status(transfer, observation, *, attempted_at, now, max_age):
     return None
 
 
+# Match the native adapter's observation cooldown after an unreadable garrison.
+FORT_ARRIVAL_RECHECK_SECONDS = 60
+
+
 class FortTransferJournal:
     """Preserve native Move intents and receipts separately from battle reports."""
 
@@ -335,15 +339,27 @@ class FortTransferJournal:
                        "evidence": observation.evidence, "frame_id": frame_id}
             self._update({row["id"]: {"state": state, "observed_at": observation.observed_at,
                                       "remaining_seconds": observation.remaining_seconds, "due_at": due,
-                                      receipt_kind: row.get(receipt_kind, receipt)}})
+                                      "arrival_check_at": None, receipt_kind: row.get(receipt_kind, receipt)}})
             return True
         return False
 
-    def next_due(self):
-        return min((row["due_at"] for row in self.active() if row["due_at"] is not None), default=None)
+    @staticmethod
+    def observation_at(row):
+        if row["state"] == "arrival_unknown":
+            return row.get("arrival_check_at", row["attempted_at"] + row["preview_seconds"])
+        return row["due_at"]
 
-    def expire(self, now):
-        updates = {row["id"]: {"state": "arrival_unknown", "due_at": None}
-                   for row in self.active() if row["due_at"] is not None and row["due_at"] <= now}
+    def next_due(self, *, include_rechecks=True):
+        return min((self.observation_at(row) for row in self.active()
+                    if include_rechecks or row["state"] != "arrival_unknown"), default=None)
+
+    def expire(self, now, *, checked_arrival=None):
+        updates = {}
+        for row in self.active():
+            key, due = row["id"], row["due_at"]
+            if due is not None and due <= now:
+                updates[key] = {"state": "arrival_unknown", "due_at": None, "arrival_check_at": due}
+            if key == checked_arrival and (row["state"] == "arrival_unknown" or key in updates):
+                updates.setdefault(key, {})["arrival_check_at"] = now + FORT_ARRIVAL_RECHECK_SECONDS
         if updates:
             self._update(updates)
