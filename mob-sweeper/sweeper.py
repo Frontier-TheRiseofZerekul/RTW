@@ -814,6 +814,8 @@ class Sweeper:
         self.next_pending_maintenance = 0
         self.report_dwell_ms = deque(maxlen=256)
         self.army_dwell_ms = deque(maxlen=256)
+        self.order_captures = deque(maxlen=256)
+        self.order_ocr_calls = deque(maxlen=256)
         self.maintenance_dwell_ms = deque(maxlen=256)
         self.travel_observations = {}
         self.cache_key = None
@@ -958,6 +960,9 @@ class Sweeper:
         rewards = reward_totals(totals)
         totals = {**totals, "rewards": rewards}
         requested_concurrency = self.concurrency()
+        session = self.session()
+        run_minutes = max(0, (t - session.get("started_at", self.started)) / 60)
+        completions = sum(totals["outcomes"].values())
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         maintenance = self.maintenance.data
         ledger = maintenance["sessions"].get(session_id, {})
@@ -967,6 +972,7 @@ class Sweeper:
         maintenance_schedule = self.maintenance.schedule(session_id, self.revision)["entries"]
         data = {"session_id": session_id, "verified_session": totals,
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
+                "verified_sweeps_per_session_minute": round(completions / run_minutes, 3) if run_minutes else None,
                 "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
                 "maintenance": {"status": "pending verification" if self.maintenance.pending else
                                 "adapter available" if self.maintenance_driver else "live adapter unavailable",
@@ -1003,6 +1009,9 @@ class Sweeper:
                 "timings": {"captures": self.capture_count,
                             "quick_report_dwell": self.sample_summary(self.report_dwell_ms),
                             "army_order_dwell": self.sample_summary(self.army_dwell_ms),
+                            "submitted_order_sample_count": len(self.order_captures),
+                            "captures_per_submitted_order": list(self.order_captures),
+                            "ocr_calls_per_submitted_order": list(self.order_ocr_calls),
                             "maintenance_dwell": self.sample_summary(self.maintenance_dwell_ms),
                             "capture_seconds": round(self.capture_seconds, 2),
                             "capture_transport": self.sample_summary(self.capture_transport_ms),
@@ -1554,11 +1563,13 @@ class Sweeper:
         if self.r.card(frame) != mob:
             return "error"
         started = self.monotonic()
+        first_capture = self.capture_count
+        first_ocr = getattr(self.r, "ocr_calls", 0)
         self.tap(SWEEP)
         im = self.wait_for_screen("armies")
         if im is None:
             return "error"
-        best, blocked, unsuited, far = None, 0, 0, 0
+        best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         x, y = mob[1]
         for page in range(4):
             rows = [r for r in self.r.armies(im) if r["y"] < 640]
@@ -1581,7 +1592,10 @@ class Sweeper:
                 im = selected
                 ok, secs, cost = self.r.order(im)
                 if not ok or secs is None or cost is None or cost <= 0:
-                    blocked += 1
+                    if not ok and any("outside" in word.lower() for word, _, _ in self.r.read(im, 470, 500, 1438, 805)):
+                        out_of_range += 1
+                    else:
+                        blocked += 1
                 elif row["stamina"] < cost:
                     self.cmd[rule["commander"]]["waiting_for"] = "low stamina"
                 elif secs > rule["max_march_minutes"] * 60:
@@ -1596,6 +1610,9 @@ class Sweeper:
                     if not self.plan.get("scoring"):
                         result = self.commit_dispatch(im, mob, rule["commander"], secs)
                         self.army_dwell_ms.append((self.monotonic() - started) * 1000)
+                        if result == "pending" and self.journal["pending"] is not None:
+                            self.order_captures.append(self.capture_count - first_capture)
+                            self.order_ocr_calls.append(getattr(self.r, "ocr_calls", 0) - first_ocr)
                         if result in ("pending", "maintenance", "skip"):
                             return result
                         return "error"
@@ -1605,15 +1622,16 @@ class Sweeper:
             if best or len(rows) < 3:
                 break
             names = {r["name"] for r in rows}
-            self.swipe(pt(243, 640), pt(243, 200))
-            self.wait(1.5)
-            im = self.shot()
-            if {r["name"] for r in self.r.armies(im) if r["y"] < 640} <= names:
+            moved = self.scroll_armies(names)
+            if moved is None:
                 break
+            im = moved
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
             self.leave_known_screen(im)
-            return "range" if blocked else "far" if far else "skip" if unsuited else "busy"
+            if blocked:
+                return "unreadable"
+            return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
         im = self.shot()
@@ -1624,6 +1642,12 @@ class Sweeper:
             return "error"
         im = self.select_order(im, name, row["y"])
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
+
+    def scroll_armies(self, previous_names):
+        self.swipe(pt(243, 640), pt(243, 200))
+        return self.wait_for(lambda frame: self.is_army_screen(frame) and
+                             bool({row["name"] for row in self.r.armies(frame) if row["y"] < 640}
+                                  - previous_names), limit=3)
 
     def is_army_screen(self, frame):
         army_screen = getattr(self.r, "army_screen", None)

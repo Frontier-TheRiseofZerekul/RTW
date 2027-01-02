@@ -9,6 +9,8 @@
 - Reuses the verified order footer for the target level and exact defender power, including a sword-icon OCR variant observed in the live client. Due battle reports can interrupt the candidate search.
 - Normalizes a verified Dáin Ironfoot OCR variant on march cards and battle reports. Rechecks tracked outbound movement without resubmitting a pending order.
 - Deduplicates return speedup receipts by application ID even when the visible timer changes.
+- Army-list scrolling waits for a changed, readable row instead of a fixed delay. An unreadable order has a short retry window. The live report includes capture and OCR counts per submitted order and completed sweeps per session minute.
+- Compared live raw, PNG and gzip-compressed raw captures on the same map. Raw had the lowest median capture-to-decision time.
 - Passed 97 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
