@@ -12,7 +12,7 @@ from control import InputNotInvoked, read_object, validate_plan
 from maintenance_flow import MaintenanceFlow
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
-    balance_floor, barracks_card, barracks_scroll_position, gold_slider_thumb, quote, training_progress,
+    balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb, quote, training_progress,
     training_quote, treatment_quote, treatment_rows, treatment_slider,
 )
 from sweeper import Reader, pt, recognition_frame
@@ -455,7 +455,7 @@ class MaintenanceReplay(unittest.TestCase):
         states = {"ready": IDLE, "draft": {**IDLE, "empty_draft": None, "draft": {
             "position": "upper_left", "quantity": 300, "duration_seconds": 404}},
             "training": {**IDLE, "running_slots": {"upper_right": ACTIVE_SLOT}}}
-        self.reader.conscript_status.side_effect = states.get
+        self.reader.conscript_status.side_effect = lambda frame, **_: states.get(frame)
         self.reader.read.side_effect = read
         self.driver.open_conscript = Mock(side_effect=conscript)
         self.driver.title = Mock(side_effect=lambda frame, title: frame == "barracks receipt" and title == "Barracks")
@@ -472,6 +472,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.driver.select_batch = Mock(side_effect=select_batch)
         self.bot.tap.side_effect = tap
         with (patch("maintenance_live.training_quote", return_value=(COSTS, RESERVES)),
+              patch("maintenance_live.conscript_queue_troop", return_value="guardian"),
               patch.object(GameMaintenance, "gold_confirm", return_value=True)):
             reason = self.flow.step("training", self.plan, "rev", self.driver, lambda: None, subject="upper_left")
         self.assertIn("no exact receipt", reason)
@@ -531,6 +532,7 @@ class MaintenanceReplay(unittest.TestCase):
                 transitions.clear()
                 with (patch("maintenance_live.gold_slider_thumb", side_effect=(left_thumb, right_thumb)),
                       patch("maintenance_live.training_quote", return_value=(expected_cost, RESERVES)) as price,
+                      patch("maintenance_live.conscript_queue_troop", return_value="guardian"),
                       patch.object(GameMaintenance, "gold_confirm", return_value=True)):
                     result = self.driver.observe_training("upper_left")
                 self.assertEqual(self.bot.swipe.call_count, 2)
@@ -657,6 +659,88 @@ class CapturedGuardianCalibration(unittest.TestCase):
                     self.assertIsNone(reader.conscript_status(frame, slider_anchor=(550, 456))["draft"])
                     self.assertIsNone(training_quote(reader.read(frame, 510, 631, 1225, 776), frame, pt))
 
+    @unittest.skipUnless(os.getenv("RTW_GUARDIAN_EXACT_FIXTURES") and os.getenv("RTW_MAINTENANCE_FIXTURES"),
+                         "saved exact Guardian draft and named comparison portraits were not supplied")
+    def test_exact_guardian_quote_refuses_a_same_stock_herald_and_accepts_the_matching_receipt(self):
+        root = Path(os.environ["RTW_GUARDIAN_EXACT_FIXTURES"])
+        frames = [cv2.imread(str(root / f"frame-{n:02d}.jpg")) for n in (6, 7, 8, 9)]
+        self.assertTrue(all(frame is not None for frame in frames))
+        clear, maximum, guardian, second_quote = (recognition_frame(frame, 1920) for frame in frames)
+        herald_portrait = cv2.imread(str(Path(os.environ["RTW_MAINTENANCE_FIXTURES"]) / "heal_second.png"))
+        self.assertIsNotNone(herald_portrait)
+        herald = guardian.copy()
+        # Substitute the independently labelled Herald portrait without changing any OCR or queue evidence.
+        h, w = herald.shape[:2]
+        portrait = herald[round(588 * h / 720):round(622 * h / 720),
+                          round(50 * w / 1280):round(87 * w / 1280)]
+        portrait[:] = cv2.resize(herald_portrait[170:230, 584:635], (portrait.shape[1], portrait.shape[0]),
+                                 interpolation=cv2.INTER_AREA)
+        actual = Reader(inference_threads=2)
+        self.assertEqual(conscript_queue_troop(guardian, "upper_left"), "guardian")
+        self.assertEqual(conscript_queue_troop(second_quote, "upper_left"), "guardian")
+        self.assertIsNone(conscript_queue_troop(herald, "upper_left"))
+        tokens = actual.read(second_quote, 510, 631, 1225, 776)
+        self.assertEqual(training_quote(tokens, second_quote, pt, read_line=actual.read_fixed_line)[0],
+                         {"wood": 900, "ore": 1800, "grain": 2000})
+        wrong_icons = second_quote.copy()
+        wood = second_quote[298:314, 239:255]
+        ore = second_quote[298:314, 337:353]
+        wrong_icons[298:314, 239:255] = ore
+        wrong_icons[298:314, 337:353] = wood
+        self.assertIsNone(training_quote(tokens, wrong_icons, pt, read_line=actual.read_fixed_line))
+        for candidate in (herald, guardian):
+            with self.subTest(guardian=candidate is guardian), TemporaryDirectory() as directory:
+                plan = validate_plan({"session_id": "fixture", "training": {"enabled": True, "queues": ["upper_left"],
+                                      "quantities": {"Guardian": 50}, "max_units": 50,
+                                      "max_spend": {"wood": 900, "ore": 1800, "grain": 2000}}})
+                flow = MaintenanceFlow(Path(directory) / "maintenance_receipts.json", BINDING, lambda: 100)
+                reader = Mock(wraps=actual)
+                bot = Mock(r=reader, d=Mock(w=1920), plan=plan, maintenance=flow, frame_current=True, last_frame_at=100)
+                bot.now.return_value = 100
+                bot.wait_for.side_effect = lambda predicate, limit: bot.last_im if predicate(bot.last_im) else None
+                driver = GameMaintenance(bot, pt, (0, 0))
+                driver.open = Mock(return_value="barracks")
+                driver.find_training_card = Mock(return_value=("Guardian", {
+                    "position": (1040, 445), "stock": 4719, "training": None}))
+
+                def open_conscript(frame):
+                    driver.opened = "Conscript"
+                    bot.last_im = "running" if isinstance(frame, str) and frame == "receipt" else clear
+                    return bot.last_im
+
+                def status(frame, **kwargs):
+                    if isinstance(frame, str) and frame == "running":
+                        return {**IDLE, "running_slots": {"upper_left": {"remaining_seconds": 62}}}
+                    return actual.conscript_status(frame, **kwargs)
+
+                def read(frame, *box):
+                    if isinstance(frame, str):
+                        if frame == "receipt":
+                            return [("Guardian", 1040, 445), ("4,719 +0/50", 1070, 475)]
+                        if box == (95, 100, 1395, 573):
+                            return [("Reserves", 991, 456), ("4,719", 1101, 456)]
+                        return [("+0/50", 1000, 390), ("00:01:02", 1050, 414)]
+                    return actual.read(frame, *box)
+
+                driver.open_conscript = Mock(side_effect=open_conscript)
+                driver.title = Mock(side_effect=lambda frame, title: isinstance(frame, str) and frame == "receipt" and title == "Barracks")
+                reader.conscript_status.side_effect = status
+                reader.read.side_effect = read
+                bot.swipe.side_effect = lambda *args, verified_frame: setattr(
+                    bot, "last_im", maximum if verified_frame is clear else candidate)
+                bot.tap.side_effect = lambda *args, **kwargs: setattr(bot, "last_im", "receipt")
+                result = flow.step("training", plan, "revision", driver, lambda: None, subject="upper_left")
+                if candidate is guardian:
+                    self.assertEqual(result, "maintenance verified")
+                    self.assertEqual(flow.totals("fixture")["trained"], {"Guardian": 50})
+                    self.assertEqual(bot.tap.call_count, 1)
+                    self.assertIs(bot.tap.call_args.kwargs["verified_frame"], guardian)
+                else:
+                    self.assertIn("queue portrait could not verify Guardian", result)
+                    self.assertEqual(flow.totals("fixture")["trained"], {})
+                    bot.tap.assert_not_called()
+                self.assertEqual(bot.swipe.call_count, 2)
+
 
 @unittest.skipUnless(os.getenv("RTW_MAINTENANCE_FIXTURES"), "saved maintenance frames were not supplied")
 class CapturedScreens(unittest.TestCase):
@@ -717,12 +801,14 @@ class CapturedScreens(unittest.TestCase):
         exchanged[596:627, 674:706] = wood
         self.assertIsNone(training_quote(tokens, exchanged, pt))
         self.assertEqual(self.reader.conscript_status(image)["draft"]["quantity"], 300)
+        self.assertEqual(conscript_queue_troop(image, "upper_left"), "guardian")
         barracks = self.frame("train_after")
         card = barracks_card(self.reader.read(barracks, 55, 110, 1405, 615), "Guardian")
         self.assertEqual((card["stock"], card["training"]), (5482, 300))
         self.assertGreater(barracks_scroll_position(barracks), barracks_scroll_position(self.frame("barracks")))
         timer = self.frame("train_timer")
         self.assertEqual(self.reader.conscript_status(timer)["running_slots"], {"upper_left": ACTIVE_SLOT})
+        self.assertEqual(conscript_queue_troop(timer, "upper_left"), "guardian")
 
     def test_active_guardian_does_not_block_allowed_idle_troop(self):
         frame = self.frame("refill_stock")

@@ -190,6 +190,38 @@ TRAINING_COSTS = {
     "gold": ((575, 680, 729, 770), (568, 746), 0x70F4F6F2F4FCD4F8, (60, 112, 136)),
 }
 
+# Test 5 queue portrait verified from the 300-unit draft and the named Guardian Barracks receipt.
+TRAINING_QUEUE_PORTRAITS = {"guardian": (0x9B32B2749CFDA0C0, 0x33D2B2E267E7A3E3, (63, 129, 134))}
+TRAINING_COMPACT_ICONS = {
+    "wood": (0xBCFBF1E0C0C1C226, (81, 100, 111)),
+    "ore": (0xBCF8F9F1F1CB879D, (82, 85, 85)),
+    "grain": (0x3DF8B8F171C0D48A, (69, 83, 85)),
+    "gold": (0xF8E8F4F4F4F4FCF8, (69, 118, 141)),
+}
+TRAINING_QUOTE_SEPARATORS = str.maketrans("", "", " ,.")
+
+
+def conscript_queue_troop(frame, slot):
+    """Identify the current troop from the draft's own queue portrait."""
+    if slot not in POSITIONS or not isinstance(frame, np.ndarray):
+        return None
+    row, column = divmod(POSITIONS.index(slot), 2)
+    x, y = 50 + column * 198, 588 + row * 50
+    h, w = frame.shape[:2]
+    portrait = frame[round(y * h / 720):round((y + 34) * h / 720),
+                     round(x * w / 1280):round((x + 37) * w / 1280)]
+    if portrait.size == 0:
+        return None
+    gray = cv2.cvtColor(cv2.resize(portrait, (24, 24), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    frequencies = cv2.dct(gray.astype(np.float32))[:8, :8].ravel()[1:]
+    shape = int.from_bytes(np.packbits(frequencies > np.median(frequencies)).tobytes(), "big")
+    edges = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    structure = int.from_bytes(np.packbits(edges[:, 1:] > edges[:, :-1]).tobytes(), "big")
+    color = cv2.cvtColor(cv2.resize(portrait, (12, 12), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB).mean((0, 1))
+    return unique([name for name, (expected_shape, expected_structure, expected_color) in TRAINING_QUEUE_PORTRAITS.items()
+                   if (shape ^ expected_shape).bit_count() <= 10 and (structure ^ expected_structure).bit_count() <= 12
+                   and np.max(np.abs(color - expected_color)) <= 8])
+
 
 def cost_icon(frame, x, y, point):
     h, w = frame.shape[:2]
@@ -204,7 +236,7 @@ def cost_icon(frame, x, y, point):
     return int.from_bytes(bits.tobytes(), "big"), image.mean((0, 1))
 
 
-def training_quote(tokens, frame, point):
+def training_quote(tokens, frame, point, *, read_line=None):
     if not any(text.strip() == "Requires" and 540 <= x <= 635 and 627 <= y <= 665
                for text, x, y in tokens):
         return None
@@ -212,10 +244,22 @@ def training_quote(tokens, frame, point):
     for resource, (box, center, signature, color) in TRAINING_COSTS.items():
         left, right, top, bottom = box
         icon = cost_icon(frame, *center, point)
-        if icon is None or (icon[0] ^ signature).bit_count() > 10 or max(abs(icon[1] - color)) > 23:
+        if icon is None:
             return None
-        value = unique([result for text, x, y in tokens if left <= x <= right and top <= y <= bottom
-                        and (result := quote(text)) is not None])
+        compact_signature, compact_color = TRAINING_COMPACT_ICONS[resource]
+        if not ((icon[0] ^ signature).bit_count() <= 10 and max(abs(icon[1] - color)) <= 23
+                or (icon[0] ^ compact_signature).bit_count() <= 6 and max(abs(icon[1] - compact_color)) <= 12):
+            return None
+        text_in_slot = [text for text, x, y in tokens if left <= x <= right and top <= y <= bottom and "/" in text]
+        values = [result for text in text_in_slot if (result := quote(text)) is not None]
+        value = unique(values)
+        if not values and read_line is not None:
+            # The wide crop can turn a thousands comma into a period. Read that resource's line directly.
+            fixed_box = (center[0] + 7, top + 3, right + 20, bottom - 7)
+            fixed = read_line(frame, fixed_box, scale=2, minimum_score=.94) or ""
+            if not text_in_slot or (len(text_in_slot) == 1 and text_in_slot[0].translate(TRAINING_QUOTE_SEPARATORS)
+                                    == fixed.translate(TRAINING_QUOTE_SEPARATORS)):
+                value = quote(fixed)
         if value is None or (resource == "gold" and value[0] != 0):
             return None
         if value[0]:

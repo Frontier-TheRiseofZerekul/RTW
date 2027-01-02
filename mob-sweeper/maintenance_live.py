@@ -8,8 +8,8 @@ import numpy as np
 from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
-    APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
-    gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
+    APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
+    conscript_queue_troop, gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
     treatment_command_units, troop_label,
 )
 from policy import normalized, troop_key
@@ -615,6 +615,9 @@ class GameMaintenance:
                       and key not in excludes and (not includes or key in includes)]
         if not candidates:
             return self.defer("no eligible named training batch configured", 300)
+        candidates = [troop for troop in candidates if troop_key(troop) in TRAINING_QUEUE_PORTRAITS]
+        if not candidates:
+            return self.defer("no configured troop has a verified Conscript queue portrait", 300)
         remaining = settings["max_units"] - sum(trained.values())
         if remaining <= 0:
             return self.defer("training unit cap reached", 300)
@@ -651,11 +654,14 @@ class GameMaintenance:
         if anchor is None:
             return self.defer("Conscript selector could not be paired with the troop's exact Barracks stock")
         selected = self.select_batch(panel, subject, anchor, quantity)
-        state = self.reader.conscript_status(selected) if selected is not None else None
+        state = self.reader.conscript_status(selected, slider_anchor=anchor) if selected is not None else None
         draft = state.get("draft") if state else None
         if draft is None or (draft["position"], draft["quantity"]) != (subject, quantity):
             return self.defer("configured troop quantity and designated queue could not be verified in the draft")
-        price = training_quote(self.reader.read(selected, 510, 631, 1225, 776), selected, self.point)
+        if conscript_queue_troop(selected, subject) != troop_key(troop):
+            return self.defer(f"the selected Conscript queue portrait could not verify {troop}")
+        price = training_quote(self.reader.read(selected, 510, 631, 1225, 776), selected, self.point,
+                               read_line=self.reader.read_fixed_line)
         if price is None or not self.gold_confirm(selected):
             return self.defer("exact zero-gold training quote or confirmation button unreadable")
         costs, reserves = price

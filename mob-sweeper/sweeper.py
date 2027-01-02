@@ -886,10 +886,11 @@ class Reader:
             details = batch(row)
             if (details is None and isinstance(im, np.ndarray) and not any(label.startswith("+") for label in row)
                     and any(self.display_seconds(label) is not None for label in row)):
-                quantity_label = self.read_fixed_line(im, (center_x - 61, center_y - 26,
-                                                           center_x + 37, center_y - 2), minimum_score=.85, scale=2)
-                if quantity_label:
-                    details = batch([*row, quantity_label])
+                for box in ((center_x - 61, center_y - 26, center_x + 37, center_y - 2),
+                            (center_x - 62, center_y - 25, center_x + 31, center_y)):
+                    quantity_label = self.read_fixed_line(im, box, minimum_score=.85, scale=2)
+                    if quantity_label and (details := batch([*row, quantity_label])) is not None:
+                        break
             if details is not None:
                 drafts.append((position, details))
         if len(drafts) != 1:
@@ -899,13 +900,18 @@ class Reader:
             return None
         slider_tokens = self.read(im, 85, 110, 1395, 493)
         matching_sliders = []
+        quantity_labels = (f"+{quantity}", f"+{quantity:,}")
+        if slider_anchor is not None:
+            quantity_labels += (str(quantity), f"{quantity:,}")
+        prefix = r"\+?" if slider_anchor is not None else r"\+"
         for token, x, y in slider_tokens:
             label = token.strip()
-            joined = re.fullmatch(r"(\+[1-9]\d*(?:,\d{3})*)\s*(\d{2}:[0-5]\d:[0-5]\d)", label)
+            joined = re.fullmatch(rf"({prefix}[1-9]\d*(?:,\d{{3}})*)\s*(\d{{2}}:[0-5]\d:[0-5]\d)", label)
             if joined:
-                labels = joined.groups()
-            elif label in (f"+{quantity}", f"+{quantity:,}"):
-                labels = [text.strip() for text, tx, ty in slider_tokens if x <= tx <= x + 140 and abs(y - ty) <= 8]
+                labels = ["+" + joined[1].lstrip("+"), joined[2]]
+            elif label in quantity_labels:
+                labels = ["+" + label.lstrip("+"), *(text.strip() for text, tx, ty in slider_tokens
+                          if x < tx <= x + 140 and abs(y - ty) <= 8)]
             else:
                 continue
             if batch(labels) == (quantity, seconds):
