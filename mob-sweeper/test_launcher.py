@@ -264,7 +264,7 @@ class WidgetTests(unittest.TestCase):
             '{"state":"waiting","confirmed_concurrency":6,"requested_concurrency":null}', encoding="utf-8")
         self.gui.refresh()
         activity = self.gui.report_text.get("1.0", "end-1c")
-        self.assertIn("Active marches 6", activity)
+        self.assertIn("Last reported marches 6", activity)
         self.assertIn("Requested limit Unlimited", activity)
         self.assertFalse(self.gui.runner.running)
 

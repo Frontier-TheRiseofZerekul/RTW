@@ -5,7 +5,8 @@ from control import validate_plan
 from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
                          reconcile_training, troop_override, troop_policy)
 from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, encounter_allowed, historical_gate, metrics,
-                    occupied, record_metrics, reward_rates, reward_totals, roster_status, supported_win_floor, target_score)
+                    occupied, outbound_marches, record_metrics, reward_rates, reward_totals, roster_status,
+                    supported_win_floor, target_score)
 
 
 SAFETY = {"allowed_difficulties": ["Evenly matched"], "min_verified_battles": 4, "min_supported_win_percent": 55,
@@ -19,6 +20,14 @@ BATTLE = {"commander": "A", "commander_level": 43, "mob": "Marshal", "defender_p
 
 
 class CommanderPolicyTests(unittest.TestCase):
+    def test_expired_marches_do_not_inflate_outbound_status_or_lose_the_reservation(self):
+        outbound = {"commander": "A", "eta_at": 15}
+        expired = {"commander": "B", "eta_at": 10}
+        finished = {"commander": "C", "eta_at": 18, "report_checked_at": 10}
+        records = [outbound, expired, finished]
+        self.assertEqual(outbound_marches(records, 10), [outbound])
+        self.assertTrue(occupied(records, commander="B"))
+
     def test_explicit_unlimited_commander_caps_do_not_enable_duplicates_or_pending_actions(self):
         limits = {"max_concurrent": None, "max_total_commanders": None, "auto_fill": True, "exclude": ["B"]}
         plan = validate_plan({"session_id": "fixture", "selection": limits, "safety": SAFETY})

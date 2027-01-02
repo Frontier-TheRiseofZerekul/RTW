@@ -31,7 +31,8 @@ import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
 from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, encounter_allowed, exclusions, historical_gate,
-                    metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, reward_totals,
+                    metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
+                    reward_totals,
                     roster_status, selection_lists, target_score)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1610,6 +1611,7 @@ class Sweeper:
         run_minutes = max(0, (t - session.get("started_at", self.started)) / 60)
         completions = sum(totals["outcomes"].values())
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        outbound = outbound_marches(active, t)
         maintenance = self.maintenance.data
         _, unsupported_maintenance = self.maintenance_kinds()
         ledger = maintenance["sessions"].get(session_id, {})
@@ -1653,13 +1655,13 @@ class Sweeper:
                                     receipt.get("verified_ui") is True for receipt in maintenance["receipts"]
                                     if receipt.get("session_id") == session_id) else None},
                 "scheduler": {"phase": self.watch_phase["phase"] if self.watch_phase else None,
-                              "oldest_active_eta": min((march["eta_at"] for march in active), default=None),
+                              "oldest_active_eta": min((march["eta_at"] for march in outbound), default=None),
                               "next_report_check": self.next_report_at(),
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
                 "observer": self.observer.status() if self.observer else None,
                 "requested_concurrency": requested_concurrency,
-                "confirmed_concurrency": sum(march["eta_at"] > t for march in active),
+                "confirmed_concurrency": len(outbound),
                 "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
@@ -4064,7 +4066,7 @@ class Sweeper:
         sessions = deepcopy(self.journal["sessions"])
         if session_id in sessions:
             session = sessions[session_id]
-            live = sum(march.get("session_id") == session_id and march["eta_at"] > now for march in marches)
+            live = sum(march.get("session_id") == session_id for march in outbound_marches(marches, now))
             session["peak_concurrent"] = max(session.get("peak_concurrent", 0), live)
         self.save_journal(None, self.journal["receipts"], sessions, marches)
         self.observe_event("progress", verified=True, id=f"outbound:{pending['attempted_at']}",
@@ -4486,7 +4488,11 @@ def show_status(watch=False):
     previous = None
     while True:
         report = read_object(P("report.json"), {})
-        if report != previous:
+        now = time.time()
+        marches = report.get("confirmed_marches", [])
+        outbound = len(outbound_marches(marches, now))
+        snapshot = report, outbound
+        if snapshot != previous:
             print(f"{report.get('updated', '')}  {report.get('state', 'No local run recorded')}")
             if report.get("plan_error"):
                 print(f"Plan error: {report['plan_error']}")
@@ -4502,8 +4508,8 @@ def show_status(watch=False):
             if report.get("pending_dispatch"):
                 pending = report["pending_dispatch"]
                 print(f"Awaiting verification: {pending['commander']} at {pending['coordinates']}")
-            if report.get("confirmed_marches"):
-                print(f"Confirmed outbound marches: {report.get('confirmed_concurrency', 0)}")
+            if marches:
+                print(f"Outbound by last verified ETA: {outbound} | retained other orders: {len(marches) - outbound}")
             maintenance = report.get("maintenance", {})
             levy = maintenance.get("levy", {})
             if levy.get("status") and levy["status"] != "disabled":
@@ -4514,14 +4520,13 @@ def show_status(watch=False):
             if pending := maintenance.get("pending"):
                 subject = pending.get("commander") or pending.get("queue_id")
                 print(f"Maintenance awaiting verification: {pending['kind']} ({subject})")
-            now = time.time()
             for kind, checks in maintenance.get("scheduled_checks", {}).items():
                 for subject, check in checks.items():
                     remaining = max(0, check["at"] - now)
                     label = f"{kind} ({subject})" if subject else kind
                     print(f"Maintenance {label}: {check['reason']} | next check in {remaining:.0f}s")
             sys.stdout.flush()
-            previous = report
+            previous = snapshot
         if not watch:
             return 0
         time.sleep(1)

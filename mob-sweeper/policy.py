@@ -406,6 +406,13 @@ def available_commands(requested, marches, pending):
     return max(0, requested - len(marches))
 
 
+def outbound_marches(marches, now):
+    """Use confirmed, unexpired outbound timers without releasing journal reservations."""
+    return [march for march in marches if type(march.get("eta_at")) in (int, float)
+            and math.isfinite(march["eta_at"]) and march["eta_at"] > now
+            and march.get("report_checked_at") is None]
+
+
 def occupied(marches, commander=None, coordinates=None):
     return any(
         (commander is not None and normalized(march["commander"]) == normalized(commander))

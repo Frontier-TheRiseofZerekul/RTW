@@ -12,7 +12,7 @@ from control import DEFAULT_CONFIG, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
 from launcher_troops_model import troop_evidence, troop_preview
-from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized, troop_key
+from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized, outbound_marches, troop_key
 from troop_ratios import ratio_shares
 
 
@@ -577,6 +577,7 @@ class Launcher:
         self.pages, self.forms = {}, {}
         self.loading = self.advanced_dirty = self.form_dirty = False
         self.last_report = None
+        self.last_outbound_count = None
         self.outfit_observations = {}
         self.troop_forms = WeakSet()
         self.inspect_started = None
@@ -874,8 +875,11 @@ class Launcher:
         report = {}
         try:
             report = read_object(self.folder / "report.json", {})
-            if report != self.last_report:
+            marches = report.get("confirmed_marches")
+            outbound = len(outbound_marches(marches, time())) if isinstance(marches, list) else None
+            if report != self.last_report or outbound != self.last_outbound_count:
                 self.last_report = report
+                self.last_outbound_count = outbound
                 earnings = report.get("premium_from_sweeps", {})
                 self.mathom.configure(text=self.premium_label(earnings.get("mathom_coins")))
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
@@ -888,7 +892,12 @@ class Launcher:
                 if "requested_concurrency" in report and type(report.get("confirmed_concurrency")) is int:
                     requested = report["requested_concurrency"]
                     label = LIMIT_UNLIMITED if requested is None else str(requested)
-                    summary.append(f"Active marches {report['confirmed_concurrency']} · Requested limit {label}")
+                    if outbound is None:
+                        summary.append(f"Last reported marches {report['confirmed_concurrency']} · Requested limit {label}")
+                    else:
+                        summary.append(f"Outbound by last verified ETA {outbound} · Requested limit {label}")
+                        if len(marches) > outbound:
+                            summary.append(f"Retained other orders {len(marches) - outbound}")
                 levy = report.get("maintenance", {}).get("levy", {})
                 if levy.get("status") and levy["status"] != "disabled":
                     if levy.get("claims") is None:
