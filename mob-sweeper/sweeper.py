@@ -624,20 +624,31 @@ class Reader:
         blue, green, red = np.moveaxis(sample, -1, 0)
         marks = (green - blue > 17) & (green - red > 12) & (green > 115) & (blue > 50)
         _, _, boxes, centers = cv2.connectedComponentsWithStats(marks.astype(np.uint8))
-        points = np.array([point for (_, _, width, height, size), point in zip(boxes[1:], centers[1:])
-                           if 6 <= width <= 16 and 3 <= height <= 8 and 18 <= size <= 65])
+        points, compact = [], []
+        for (_, _, width, height, size), center in zip(boxes[1:], centers[1:]):
+            if 6 <= width <= 16 and 3 <= height <= 8 and 18 <= size <= 65:
+                points.append(center)
+                compact.append(True)
+            elif 7 <= width <= 13 and 9 <= height <= 14 and 24 <= size <= 80:
+                points.append(center)
+                compact.append(False)
         if len(points) < 4:
             return False
+        points, compact = np.array(points), np.array(compact)
         target = np.array([x - left, y - top])
-        for end in points[np.linalg.norm(points - target, axis=1) <= 64]:
+        for end_index in np.flatnonzero(np.linalg.norm(points - target, axis=1) <= 64):
+            end = points[end_index]
             to_target = target - end
             offsets = end - points
             distances = np.linalg.norm(offsets, axis=1)
             for direction in offsets[distances >= 45] / distances[distances >= 45, None]:
                 normal = np.array([-direction[1], direction[0]])
-                if to_target @ direction < -8 or abs(to_target @ normal) > 20:
+                steep = abs(direction[1]) >= .82
+                if (not (steep or compact[end_index]) or to_target @ direction < -8
+                        or abs(to_target @ normal) > 20):
                     continue
-                aligned = offsets[(np.abs(offsets @ normal) <= 3.5) & (offsets @ direction >= 0)] @ direction
+                aligned = offsets[(steep | compact) & (np.abs(offsets @ normal) <= 3.5)
+                                  & (offsets @ direction >= 0)] @ direction
                 gaps = np.diff(np.sort(aligned))
                 if np.count_nonzero((gaps >= 12) & (gaps <= 22)) >= 3:
                     return True

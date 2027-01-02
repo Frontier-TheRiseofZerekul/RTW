@@ -7154,6 +7154,24 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_steep_fort_route_uses_tall_chevrons_with_an_exact_endpoint(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        with ZipFile(directory / "rta-overnight-0427/0802-iron-isildur-move-preview.zip") as archive:
+            selected = s.cv2.imdecode(np.frombuffer(archive.read("frame-1798898385963061.png"), np.uint8),
+                                      s.cv2.IMREAD_COLOR)
+        identity = ("300 lron", (501, 1013))
+        for width in (960, 1920, 3840):
+            with self.subTest(width=width):
+                quote = reader.fort_move_quote(s.recognition_frame(selected, width), *identity)
+                self.assertIsNotNone(quote)
+                self.assertEqual((quote.seconds, quote.stamina_cost, quote.available_stamina), (1302, 20, 150))
+        self.assertIsNone(reader.fort_move_quote(selected, "300 Iron", (500, 1013)))
+        missing_route = selected.copy()
+        missing_route[1060:1795, 2448:2516] = (60, 100, 117)
+        self.assertIsNone(reader.fort_move_quote(missing_route, *identity))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_fort_iron_spelling_requires_the_same_native_owner_and_coordinate(self):
         root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"]).parent
         folder = root / "rta-integration-handoff/commander-roster/fort-staging"
