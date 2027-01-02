@@ -71,6 +71,10 @@ TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 INCOMING_MARCH = object()
 
 
+def march_shortcut_slot(y):
+    return min(MARCH_SHORTCUT_ROWS, key=lambda row: abs(row - y))
+
+
 class Reader:
     shared_order_ocr = False
     fast_report_ocr = False
@@ -998,6 +1002,12 @@ class Reader:
         return sorted((y for y, seconds in self.march_shortcut_countdowns(im)
                        if seconds <= latest_seconds), reverse=True)
 
+    def prioritized_march_shortcuts(self, im, latest_seconds, known_portraits):
+        """Look at unassigned rows first, keeping recognized older portraits as fallbacks."""
+        rows = self.active_march_shortcuts(im, latest_seconds)
+        known_rows = {self.matching_return_shortcut(im, portrait) for portrait in known_portraits}
+        return sorted(rows, key=lambda y: march_shortcut_slot(y) in known_rows)
+
     def march_shortcut_countdowns(self, im):
         tokens = self.read(im, 71, 345, 186, 705)
         return [(y, seconds) for text, x, y in tokens if 88 <= x <= 160
@@ -1014,7 +1024,7 @@ class Reader:
         return cv2.resize(crop, (5, 5), interpolation=cv2.INTER_AREA).flatten().tolist()
 
     def outbound_shortcut_portrait(self, im, remaining):
-        rows = {min(MARCH_SHORTCUT_ROWS, key=lambda row: abs(row - y))
+        rows = {march_shortcut_slot(y)
                 for y, seconds in self.march_shortcut_countdowns(im) if abs(seconds - remaining) <= 1}
         return self.march_shortcut_portrait(im, rows.pop()) if len(rows) == 1 else None
 
@@ -3955,35 +3965,58 @@ class Sweeper:
             return False
         recent_dispatch_frame = self.has_fresh_frame() and self.last_frame_at >= pending["attempted_at"]
         frame = self.last_im if recent_dispatch_frame else self.shot()
+        if not self.is_current_frame(frame):
+            return False
         observation = self.matching_active_march(frame, pending)
-        if observation is None and self.r.screen(frame) in ("reports", "search", "other search"):
+        scene = self.r.screen(frame) if observation is None else None
+        if scene in ("reports", "search", "other search"):
             frame = self.leave_known_screen(frame)
-            if frame is None:
+            if not self.is_current_frame(frame):
                 return False
             observation = self.matching_active_march(frame, pending)
-        if observation is None and self.r.screen(frame) == "map":
+            scene = self.r.screen(frame) if observation is None else None
+        if scene == "map":
             shortcuts = getattr(self.r, "active_march_shortcuts", None)
             if shortcuts is not None:
                 previous = self.r.focused_march(frame)
+                focused = previous
+                prioritized = getattr(self.r, "prioritized_march_shortcuts", None)
+                known_portraits = [march["shortcut_portrait"] for march in self.journal["marches"]
+                                   if march.get("binding") == self.binding and march.get("shortcut_portrait") is not None]
+
+                def is_expected(focus):
+                    return (focus is not None and normalized(focus["commander"]) == normalized(pending["commander"])
+                            and focus["coordinates"] == pending["coordinates"])
 
                 def changed_focus(view):
+                    nonlocal focused, observation
                     focused = self.r.focused_march(view)
                     if not focused:
                         return False
-                    if (normalized(focused["commander"]) == normalized(pending["commander"])
-                            and focused["coordinates"] == pending["coordinates"]):
-                        return self.matching_active_march(view, pending) is not None
+                    if is_expected(focused):
+                        observation = self.matching_active_march(view, pending)
+                        return observation is not None
                     return focused != previous
 
-                for y in shortcuts(frame, pending["march_seconds"] + 10):
-                    self.tap(pt(58, y))
+                tried_rows = set()
+                latest = pending["march_seconds"] + 10
+                for _ in MARCH_SHORTCUT_ROWS:
+                    rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
+                    y = next((candidate for candidate in rows if march_shortcut_slot(candidate) not in tried_rows),
+                             None)
+                    if y is None:
+                        break
+                    tried_rows.add(march_shortcut_slot(y))
+                    self.tap(pt(58, y), verified_frame=frame)
                     view = self.wait_for(changed_focus, limit=2.5)
-                    if view is not None:
-                        observation = self.matching_active_march(view, pending)
-                        if observation is not None:
-                            frame = view
-                            break
-                        previous = self.r.focused_march(view)
+                    frame = view if view is not None else self.last_im
+                    if not self.is_current_frame(frame):
+                        return False
+                    if observation is not None:
+                        break
+                    if is_expected(focused) or (view is None and self.r.screen(frame) != "map"):
+                        break
+                    previous = focused
         if observation is None:
             return False
         self.action_allowed()

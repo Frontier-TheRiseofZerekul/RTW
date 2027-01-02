@@ -2519,6 +2519,19 @@ class SweepTests(unittest.TestCase):
         self.assertEqual([reader.matching_return_shortcut(im, portrait) for im in images[:3]], [366, 445, 366])
         self.assertEqual([reader.report_badge(im) for im in images], [8, 8, 9, 10])
 
+    @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
+    def test_saved_outbound_shortcut_ranks_verified_balin_after_the_unassigned_army(self):
+        root = Path(os.environ["RTW_RETURN_SHORTCUT_FIXTURES"])
+        reader = s.Reader(2, shared_order_ocr=True)
+        balin = s.cv2.imread(str(root / "balin-outbound.jpg"))
+        two_marches = s.cv2.imread(str(root / "two-march-countdowns.jpg"))
+        portrait = reader.outbound_shortcut_portrait(balin, 94)
+        self.assertIsNotNone(portrait)
+        self.assertEqual(reader.matching_return_shortcut(two_marches, portrait), 445)
+        self.assertEqual(list(map(s.march_shortcut_slot, reader.active_march_shortcuts(two_marches, 80))), [445, 366])
+        ranked = reader.prioritized_march_shortcuts(two_marches, 80, [portrait])
+        self.assertEqual(list(map(s.march_shortcut_slot, ranked)), [366, 445])
+
     @unittest.skipUnless(os.getenv("RTW_DAIN_RETURN_FIXTURE"), "saved Dáin return was not supplied")
     def test_saved_dain_return_reads_eleven_and_binds_exact_route(self):
         reader = s.Reader(2, shared_order_ocr=True)
@@ -2618,20 +2631,71 @@ class SweepTests(unittest.TestCase):
         wrong = {"commander": "Gandalf the Grey", "coordinates": [901, 202]}
         own = {"commander": "Isildur", "coordinates": [120, 340]}
         self.device.frame = "map"
-        self.reader.active_march_shortcuts = lambda frame, latest: [470, 387]
+        self.reader.active_march_shortcuts = lambda frame, latest: {
+            "map": [470, 387], "wrong": [625, 470],
+        }[frame]
         self.reader.focused_march = lambda frame: {"map": None, "wrong": wrong, "own": own}[frame]
         self.reader.observed_sweeping_marches = lambda frame: (
             [{**own, "remaining_seconds": 82}] if frame == "own" else [])
         views = iter(("wrong", "own"))
 
         def wait_for(predicate, limit):
-            current = next(views)
+            self.device.frame = next(views)
+            current = self.bot.shot()
             self.assertTrue(predicate(current))
             return current
 
         self.bot.wait_for = wait_for
         self.assertTrue(self.bot.confirm_active_march(pending))
-        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 470), s.pt(58, 387)])
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 470), s.pt(58, 625)])
+
+    def test_outbound_prioritizes_fifth_march_without_reopening_four_verified_commanders(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        four = [{**pending, "commander": name, "coordinates": [301 + i, 400],
+                 "shortcut_portrait": [y] * 75}
+                for i, (name, y) in enumerate(zip(("Balin", "Dáin", "Faramir", "Gandalf"),
+                                                 s.MARCH_SHORTCUT_ROWS[1:]))]
+        self.bot.save_journal(pending, [], marches=four)
+        self.device.frame = "map"
+        self.reader.active_march_shortcuts = lambda frame, latest: list(reversed(s.MARCH_SHORTCUT_ROWS))
+        self.reader.matching_return_shortcut = lambda frame, portrait: portrait[0]
+        self.reader.prioritized_march_shortcuts = s.Reader.prioritized_march_shortcuts.__get__(self.reader)
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        self.reader.focused_march = lambda frame: exact if frame == "own" else None
+        self.reader.observed_sweeping_marches = lambda frame: (
+            [{**exact, "remaining_seconds": 82}] if frame == "own" else [])
+
+        def reveal_selected_shortcut(predicate, limit):
+            self.assertEqual(self.device.taps[-1], s.pt(58, s.MARCH_SHORTCUT_ROWS[0]))
+            self.device.frame = "own"
+            frame = self.bot.shot()
+            self.assertTrue(predicate(frame))
+            return frame
+
+        self.bot.wait_for = reveal_selected_shortcut
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, s.MARCH_SHORTCUT_ROWS[0])])
+        self.assertEqual(len(self.journal()["marches"]), 5)
+        self.assertIsNone(self.journal()["pending"])
+
+    def test_outbound_preserves_exact_focus_when_its_timer_is_not_yet_readable(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        self.reader.focused_march = lambda frame: exact if frame == "own" else None
+        self.reader.active_march_shortcuts = lambda frame, latest: [445, 366]
+
+        def unreadable_timer(predicate, limit):
+            self.device.frame = "own"
+            self.assertFalse(predicate(self.bot.shot()))
+            return None
+
+        self.bot.wait_for = unreadable_timer
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445)])
+        self.assertEqual(self.journal()["pending"], pending)
 
     def test_outbound_reuses_matching_current_post_send_frame(self):
         self.assertEqual(self.commit(), "pending")
