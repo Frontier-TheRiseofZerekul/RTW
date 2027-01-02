@@ -43,6 +43,7 @@ from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, REWARDS, VERIFI
                     comparable_reports, configured_sweep_rules, encounter_allowed, encounter_mode, exclusions, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals, roster_status, selection_lists, sweep_target_block, target_commander_allowed,
+                    target_commander_allowlist,
                     target_score, troop_key)
 from troop_catalog import COMMAND_UNITS_PER_POINT, TEST5_BUILD, load_test5_catalog
 
@@ -6493,20 +6494,24 @@ class Sweeper:
             return [], scope[3], "no sweeping policies available for this survey"
         old_anchor, old_remaining = self.anchor, self.search_remaining
         self.search_remaining = scope[3]
-        matches = []
+        general, restricted = [], []
+        excluded = exclusions(self.plan)
         candidates = self.search_candidates("fort", scope, set(), exact_origin=scope[1])
         try:
-            while len(matches) < minimum:
+            while len(general) < minimum:
                 try:
                     target = next(candidates)
                 except StopIteration as stopped:
-                    return matches, self.search_remaining, stopped.value
+                    return general + restricted, self.search_remaining, stopped.value
                 level, _, name = target
-                if any(not sweep_target_block(rule, level, name)
-                       and (not rule.get("commander") or target_commander_allowed(self.plan, name, rule["commander"]))
+                allowlist = target_commander_allowlist(self.plan, name)
+                automatic = (None,) if allowlist is None else allowlist - excluded
+                if any(not sweep_target_block(rule, level, name) and
+                       any(target_commander_allowed(self.plan, name, commander)
+                           for commander in ((rule["commander"],) if rule.get("commander") else automatic))
                        for rule in rules):
-                    matches.append(target)
-            return matches, self.search_remaining, None
+                    (general if allowlist is None else restricted).append(target)
+            return general + restricted, self.search_remaining, None
         finally:
             candidates.close()
             self.anchor, self.search_remaining = old_anchor, old_remaining

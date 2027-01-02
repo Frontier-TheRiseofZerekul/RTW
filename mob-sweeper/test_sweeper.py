@@ -830,6 +830,33 @@ class SweepTests(unittest.TestCase):
         self.now = survey["move_retry_at"] + 1
         self.assertFalse(self.bot.resume_owned_fort_preparation(catalog))
 
+    def test_fort_search_looks_past_a_single_commander_target_when_other_targets_remain(self):
+        base = (319, 480)
+        scope = (45, base, 1, 3)
+        restricted = (45, (324, 481), "M\u00fbmakil")
+        open_target = (45, (325, 482), "Eagles")
+        other = (45, (326, 482), "Ents")
+        self.bot.plan = {**self.bot.plan, "selection": {"mode": "auto", "exclude": ["Boromir"]},
+                         "safety": {"target_commanders": {"Mumakil": {"commanders": ["Aragorn", "Boromir"]}}}}
+        for visible, expected in (((restricted, open_target, other), [open_target, restricted]),
+                                  ((restricted,), [restricted])):
+            with self.subTest(visible=visible):
+                examined = []
+
+                def candidates(*args, **kwargs):
+                    for target in visible:
+                        examined.append(target)
+                        self.bot.search_remaining -= 1
+                        yield target
+
+                self.bot.search_candidates = candidates
+                targets, _, _ = self.bot.read_fort_targets(scope, 1)
+                self.assertEqual(targets, expected)
+                self.assertEqual(examined, list(visible[:2]))
+
+        self.bot.plan["selection"]["exclude"].append("Aragorn")
+        self.assertEqual(self.bot.read_fort_targets(scope, 1)[0], [])
+
     def test_fort_target_resume_requires_the_same_current_native_result_scope(self):
         base = (319, 480)
         scope = (45, base, 1, 6)

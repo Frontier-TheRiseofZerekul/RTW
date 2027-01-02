@@ -34,12 +34,19 @@ def mob_type_matches(mob, mob_type):
     return bool(words and f" {words} " in mob_words)
 
 
+def target_commander_allowlist(plan, mob):
+    matches = [{normalized(name) for name in rule["commanders"]}
+               for mob_type, rule in plan.get("safety", {}).get("target_commanders", {}).items()
+               if mob_type_matches(mob, mob_type)]
+    return set.intersection(*matches) if matches else None
+
+
 def target_commander_allowed(plan, mob, commander):
     """Every matching mob rule must permit the exact selected commander."""
-    name = normalized(commander)
-    for mob_type, rule in plan.get("safety", {}).get("target_commanders", {}).items():
-        if mob_type_matches(mob, mob_type) and name not in {normalized(item) for item in rule["commanders"]}:
-            return False
+    name = normalized(commander) if commander else ""
+    allowed_commanders = target_commander_allowlist(plan, mob)
+    if allowed_commanders is not None and name not in allowed_commanders:
+        return False
     auto = plan.get("selection", {}).get("auto", {})
     named = next((row for row in plan.get("sweep", []) if normalized(row["commander"]) == name), {})
     allowed = named.get("mob_include", auto.get("mob_include", []))
