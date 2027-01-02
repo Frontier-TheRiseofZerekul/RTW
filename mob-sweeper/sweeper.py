@@ -459,6 +459,21 @@ class Reader:
         return {"occupied_slots": occupied_slots, "capacity": capacity, "move": pt(*move[0])}
 
     @staticmethod
+    def centered_owned_tile(im):
+        """Locate the native green tile outline after an owned-land list focus."""
+        h, w = im.shape[:2]
+        for left, top, right, bottom in ((419, 247, 448, 297), (512, 253, 543, 295),
+                                          (450, 281, 480, 316), (486, 284, 515, 313)):
+            region = im[round(top * h / 540):round(bottom * h / 540),
+                        round(left * w / 960):round(right * w / 960)].astype(np.int16)
+            if not region.size:
+                return None
+            blue, green, red = np.moveaxis(region, -1, 0)
+            if np.mean((green > 175) & (green - red > 35) & (green - blue > 60)) < .12:
+                return None
+        return .5, .48
+
+    @staticmethod
     def land_overview_point(label):
         match = re.fullmatch(r"\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)", label.strip())
         return tuple(map(int, match.groups())) if match is not None else None
@@ -2642,7 +2657,7 @@ class Sweeper:
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "forts": {"enabled": self.plan.get("forts", {}).get("enabled", False),
                           "catalog": self.fort_catalog, "transfer_adapter": "unavailable",
-                          "transfer_reason": "native fort capacity, commander order and arrival are unverified"},
+                          "transfer_reason": "native commander transfer order and arrival are unverified"},
                 "requested_concurrency": requested_concurrency,
                 "confirmed_concurrency": len(outbound),
                 "peak_verified_outbound_concurrency": session.get("peak_concurrent", 0),
@@ -3596,7 +3611,7 @@ class Sweeper:
             return None
         return card
 
-    def search_candidates(self, anchor, first, visited):
+    def search_candidates(self, anchor, first, visited, *, exact_origin=None):
         level, origin, start, budget = first
         if not start or not budget or start > budget:
             return "search result count or cursor unreadable"
@@ -3606,7 +3621,9 @@ class Sweeper:
         count_changed = False
         while True:
             level, origin, index, count = observed
-            if not self.local_scope_allows(origin):
+            if exact_origin is not None and origin != exact_origin:
+                return "native search moved away from the verified fort origin"
+            if exact_origin is None and not self.local_scope_allows(origin):
                 return "native search moved outside the configured settlement radius"
             scope = (level, origin, count)
             if self.scheduled_work_due():
@@ -5754,7 +5771,8 @@ class Sweeper:
                     surveyed = self.survey_owned_fort_origin(page)
                 if surveyed:
                     state = self.fort_catalog["survey"]["state"]
-                    if state in {"native fort origin verified", "native fort search count verified"}:
+                    if state in {"native fort origin verified", "native fort search count verified",
+                                 "native fort Move screen observed"}:
                         self.report(state)
                         return True
                     page = self.last_im
@@ -5774,12 +5792,25 @@ class Sweeper:
         if len(entries) != 1:
             return None
         self.tap(entries[0]["point"], verified_frame=overview)
-        frame = self.wait_for(lambda view: self.r.overworld_modal(view) is None
-                              and not self.r.army_order_footer_visible(view)
-                              and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view), limit=5)
+        def settled(view):
+            return (self.r.overworld_modal(view) is None and not self.r.army_order_footer_visible(view)
+                    and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view))
+
+        frame = self.wait_for(settled, limit=5)
         if self.is_current_frame(frame):
             read_controls = getattr(self.r, "owned_fort_controls", None)
-            controls = read_controls(frame, entries[0]["name"], self.local_owner, base) if read_controls else None
+            identity = entries[0]["name"], self.local_owner, base
+            controls = read_controls(frame, *identity) if read_controls else None
+            locate_tile = getattr(self.r, "centered_owned_tile", None)
+            point = locate_tile(frame) if controls is None and read_controls and locate_tile else None
+            if point is not None:
+                self.tap(point, verified_frame=frame)
+                frame = self.wait_for(lambda view: settled(view) and read_controls(view, *identity), limit=4)
+                if frame is None:
+                    frame = self.last_im
+                if not self.is_current_frame(frame) or not settled(frame):
+                    return None
+                controls = read_controls(frame, *identity)
             self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"], controls=controls,
                                          keep_for_phase=True)
             self.observe_scene(frame, "map")
@@ -5836,8 +5867,64 @@ class Sweeper:
                         survey["result_count"] = count
                         state = "native fort search count verified"
                 survey.update(level=level, origin=origin, state=state)
-                self.annotate_decision_frame(panel, "fort_search", **survey)
+                self.annotate_decision_frame(panel, "fort_search", keep_for_phase=True, **survey)
+                minimum = self.plan["forts"].get("minimum_fort_targets", 1)
+                if (survey.get("result_count", 0) >= minimum and survey.get("capacity", 0) > survey.get("occupied_slots", 0)
+                        and self.deferred_maintenance_at(10) is None):
+                    survey["eligible_targets"] = self.read_fort_targets((level, origin, index, count), minimum)
+                    if len(survey["eligible_targets"]) >= minimum:
+                        self.mark_workflow_progress(("owned fort has eligible targets", origin))
+                        if self.survey_owned_fort_move(row, survey):
+                            survey["state"] = "native fort Move screen observed"
         self.retain_decision_evidence("fort-survey", survey["state"])
+        return True
+
+    def read_fort_targets(self, scope, minimum):
+        """Use the same native cursor and exclusions as sweeping, without issuing an order."""
+        rules = self.rules()
+        if not rules:
+            return []
+        old_anchor, old_remaining = self.anchor, self.search_remaining
+        matches = []
+        try:
+            for target in self.search_candidates("fort", scope, set(), exact_origin=scope[1]):
+                level, _, name = target
+                if any(not sweep_target_block(rule, level, name)
+                       and (not rule.get("commander") or target_commander_allowed(self.plan, name, rule["commander"]))
+                       for rule in rules):
+                    matches.append(target)
+                    if len(matches) == minimum:
+                        break
+        finally:
+            self.anchor, self.search_remaining = old_anchor, old_remaining
+        return matches
+
+    def survey_owned_fort_move(self, row, survey):
+        """Capture the native commander chooser through Move, without ordering a transfer."""
+        if (survey.get("origin") != row["base"] or not survey.get("eligible_targets")
+                or self.journal["pending"] is not None or self.maintenance.pending is not None
+                or self.deferred_maintenance_at(10) is not None):
+            return False
+        frame = self.to_map()
+        entry = self.r.land_overview_entry(frame) if self.is_current_frame(frame) else None
+        if entry is None:
+            return False
+        self.tap(entry, verified_frame=frame)
+        page = self.wait_for(self.r.land_overview_title, limit=4)
+        frame = self.focus_owned_fort(page, row["base"]) if self.is_current_frame(page) else None
+        identity = row["name"], self.local_owner, row["base"]
+        controls = self.r.owned_fort_controls(frame, *identity) if self.is_current_frame(frame) else None
+        if (controls is None or controls["occupied_slots"] >= controls["capacity"]
+                or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
+            return False
+        self.tap(controls["move"], verified_frame=frame)
+        preview = self.wait_for(lambda view: self.r.owned_fort_controls(view, *identity) is None, limit=4)
+        if not self.is_current_frame(preview):
+            return False
+        self.annotate_decision_frame(preview, "fort_move_preview", base=row["base"], keep_for_phase=True)
+        self.retain_decision_evidence("fort-move-preview", "observed the screen after the verified native Move control",
+                                      base=row["base"], current_only=True)
+        self.recover_native_map(preview)
         return True
 
     def nap_until_work(self, seconds):

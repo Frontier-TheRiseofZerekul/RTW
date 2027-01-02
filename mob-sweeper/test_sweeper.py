@@ -460,6 +460,58 @@ class SweepTests(unittest.TestCase):
         self.reader.owned_fort_catalog.assert_called_with(page, "Owner", FIXTURE_HOME)
         self.assertIsNone(self.bot.journal["pending"])
 
+    def test_owned_fort_catalog_focus_opens_the_centered_owned_tile_before_reading_slots(self):
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        base = (319, 480)
+        row = {"name": "Fort", "base": base, "point": (.64, .42), "access": "owned"}
+        self.bot.fort_catalog = {"survey": {"base": base}}
+        self.reader.owned_fort_catalog = Mock(return_value={"visible_forts": [row]})
+        self.reader.world_map_menu_visible = lambda frame: frame in ("focused", "fort card")
+        self.reader.screen = lambda frame, **kwargs: "map" if frame in ("focused", "fort card") else frame
+        self.reader.centered_owned_tile = lambda frame: (.5, .48) if frame == "focused" else None
+        self.reader.owned_fort_controls = lambda frame, *identity: (
+            {"occupied_slots": 0, "capacity": 2, "move": (.7, .57)} if frame == "fort card" else None)
+        self.device.frame = "owned forts"
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "focused" if (x, y) == row["point"] else "fort card"
+
+        self.device.tap = tap
+        self.assertEqual(self.bot.focus_owned_fort(self.bot.shot(), base), "fort card")
+        self.assertEqual(self.device.taps, [row["point"], (.5, .48)])
+        self.assertEqual(self.bot.fort_catalog["survey"]["capacity"], 2)
+        self.assertIsNone(self.bot.journal["pending"])
+
+    def test_fort_move_survey_only_opens_the_exact_owned_preview_without_submitting(self):
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        base = (319, 480)
+        row = {"name": "Fort", "base": base, "point": (.64, .42), "access": "owned"}
+        survey = {"base": base, "origin": base, "result_count": 6,
+                  "eligible_targets": [(40, (320, 481), "Marshal")]}
+        self.bot.to_map = lambda: self.bot.shot()
+        self.reader.land_overview_entry = lambda frame: (.9, .4) if frame == "map" else None
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+        self.bot.focus_owned_fort = Mock(side_effect=lambda page, coordinates: self.bot.shot())
+        controls = {"occupied_slots": 2, "capacity": 2, "move": (.7, .57)}
+        self.reader.owned_fort_controls = lambda frame, *identity: None if frame == "movement preview" else controls
+        self.bot.retain_decision_evidence = Mock()
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "owned forts" if (x, y) == (.9, .4) else "movement preview"
+
+        self.device.tap = tap
+        for occupied_slots in (2, 0):
+            self.device.frame = "map"
+            self.device.taps.clear()
+            controls["occupied_slots"] = occupied_slots
+            self.assertEqual(self.bot.survey_owned_fort_move(row, survey), occupied_slots == 0)
+            self.assertEqual(self.device.taps, [(.9, .4)] + ([(.7, .57)] if occupied_slots == 0 else []))
+            self.assertIsNone(self.bot.journal["pending"])
+        self.assertEqual(self.bot.last_im, "movement preview")
+        self.bot.retain_decision_evidence.assert_called_once()
+
     def test_wrong_fort_search_origin_recovers_without_recording_progress(self):
         self.bot.observer = Mock()
         self.bot.report = Mock()
@@ -5550,6 +5602,17 @@ class OcrTests(unittest.TestCase):
         self.assertTrue(any(row["base"] == (565, 938) and row["access"] == "owned" for row in catalog["visible_forts"]))
         self.assertIsNone(reader.owned_fort_catalog(frame, "different player", (566, 930)))
         self.assertIsNone(reader.owned_fort_catalog(frame, "777slayer", (566, 931)))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_catalog_focus_highlights_the_owned_tile_before_the_card_opens(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(root / "shire-overnight-c682c6d/fort-ruins-0628/fort-survey.zip") as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            for row in manifest["frames"]:
+                raw = np.frombuffer(archive.read(row["file"]), dtype=np.uint8)
+                frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
+                expected = (.5, .48) if "fort_focus" in row["observations"] else None
+                self.assertEqual(s.Reader.centered_owned_tile(frame), expected)
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_owned_fort_card_binds_capacity_to_the_exact_name_coordinates_and_owner(self):
