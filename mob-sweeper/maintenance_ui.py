@@ -172,6 +172,31 @@ def gold_slider_thumb(frame, point, left, right, y):
     return unique(candidates)
 
 
+def treatment_plus_button(frame, point, y):
+    """Locate the plus cross next to the verified treatment slider."""
+    height, width = frame.shape[:2]
+    center_x, center_y = point(1363, y)
+    left, top = round((center_x - 7 / 640) * width), round((center_y - 7 / 360) * height)
+    right, bottom = round((center_x + 8 / 640) * width), round((center_y + 8 / 360) * height)
+    if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+        return None
+    patch = cv2.resize(frame[top:bottom, left:right], (15, 15), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    best = None
+    contrast = 24
+    for col in range(5, 10):
+        for row in range(4, 11):
+            square = gray[row - 4:row + 5, col - 4:col + 5]
+            arms = (square[4, :3], square[4, 6:], square[:3, 4], square[6:, 4])
+            corners = np.concatenate([square[r:r + 3, c:c + 3].ravel() for r in (0, 6) for c in (0, 6)])
+            score = min(float(square[4, 4]), *(np.median(arm) for arm in arms)) - np.median(corners)
+            if score > contrast:
+                contrast = score
+                best = ((left + (col + .5) * (right - left) / 15) / width,
+                        (top + (row + .5) * (bottom - top) / 15) / height)
+    return best
+
+
 def training_progress(tokens, total):
     matches = [parts for text, _, _ in tokens
                if (parts := re.fullmatch(rf"\+({NUMBER})/({NUMBER})", text.strip()))]

@@ -6,11 +6,11 @@ import cv2
 import numpy as np
 
 from control import InputNotInvoked
-from maintenance import apothecary_due, eligible_treatment
+from maintenance import apothecary_due, eligible_treatment, treatment_grain_budget
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
-    treatment_command_units, treatment_row_geometry, troop_label,
+    treatment_command_units, treatment_plus_button, treatment_row_geometry, troop_label,
 )
 from policy import normalized, troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
@@ -481,7 +481,7 @@ class GameMaintenance:
             return self.defer("configured troop selection has no wounded troops", 180)
         footer = self.reader.treatment_footer(frame)
         draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
-        if not draft or price is None or price[0] != draft["grain_cost"] or action is None:
+        if not draft or price is None or price[0] != draft["grain_cost"]:
             return self.defer("exact treatment price, duration or Treat button unreadable")
         if not restricted and draft != start_draft:
             return self.defer("Select all quote changed while checking the roster")
@@ -490,16 +490,83 @@ class GameMaintenance:
         if accepted_by_selection:
             self.bot.observe_event("treatment_native_select_all_verified",
                                    named_command_units=observed_weight, displayed_command_points=capacity["used"])
+        unaffordable = {}
+        if "grain" in settings.get("max_resource_spend", {}):
+            spent = self.bot.maintenance.totals(self.bot.plan["session_id"])["heal_spend"]
+            budget = treatment_grain_budget(settings, price[1], spent)
+            if budget == 0:
+                return self.defer("no grain available for treatment within the reserve and session limits", 180)
+            if budget < price[0]:
+                full_grain = price[0]
+                fitted = self.fit_affordable_treatment(frame, rows, selected, budget, full_grain)
+                if isinstance(fitted, str):
+                    return self.defer(fitted, 180)
+                frame, selected, draft, price, action = fitted
+                if self.reader.apothecary_capacity(frame) != capacity:
+                    return self.defer("Apothecary occupancy changed during affordable selection", 180)
+                unaffordable["unaffordable_full_grain"] = full_grain
+        if action is None:
+            return self.defer("verified Treat action unavailable")
         units = sum(selected.values())
         spend = {"grain": price[0]}
         proof = {"selection": selected, "units": units, "spend": spend,
-                 "duration_seconds": draft["duration_seconds"], "queue_id": APOTHECARY}
+                 "duration_seconds": draft["duration_seconds"], "queue_id": APOTHECARY, **unaffordable}
         self.prepared = "heal", proof, self.point(*action), frame
         return self.observation(ready=True, job={"id": APOTHECARY, "state": "free"}, **capacity,
                                 selection=selected, wounded={name: total for name, (_, total) in rows.items()},
                                 heal_cost=spend,
                                 duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
-                                verified_ui=True)
+                                verified_ui=True, **unaffordable)
+
+    def fit_affordable_treatment(self, frame, rows, selected, budget, full_grain):
+        wounded = {name: total for name, (_, total) in rows.items()}
+        prices = {}
+
+        def record_rate(before, after, troop, previous, wanted):
+            if troop not in selected or previous != selected[troop] or wanted != 0:
+                return False
+            prior = self.reader.treatment_preview_grain(before)
+            remaining = self.reader.treatment_preview_grain(after)
+            if type(prior) is not int or type(remaining) is not int or prior <= remaining:
+                return False
+            per_unit, remainder = divmod(prior - remaining, previous)
+            if remainder or not per_unit:
+                return False
+            prices[troop] = per_unit
+            return True
+
+        def exact_roster(counts, allocation):
+            return (wounded == {name: total for name, (_, total) in counts.items()}
+                    and allocation == {name: chosen for name, (chosen, _) in counts.items() if chosen})
+
+        zero = self.scan_treatment(frame, draft=True, complete=lambda counts: exact_roster(counts, {}),
+                                   desired=lambda troop, total: 0, changed_row=record_rate)
+        if (zero is None or prices.keys() != selected.keys()
+                or self.reader.treatment_preview_grain(zero[0]) != 0
+                or sum(selected[name] * prices[name] for name in selected) != full_grain):
+            return "could not verify individual treatment prices and the empty draft"
+        remaining = budget
+        affordable = {}
+        # With one resource, cheaper wounded troops give the largest affordable headcount.
+        for name in sorted(prices, key=lambda troop: (prices[troop], troop)):
+            count = min(selected[name], remaining // prices[name])
+            if count:
+                affordable[name] = count
+                remaining -= count * prices[name]
+        if not affordable:
+            return "no wounded troops affordable within the reserve and session limits"
+        result = self.scan_treatment(
+            zero[0], draft=True, complete=lambda counts: exact_roster(counts, affordable),
+            desired=lambda troop, total: affordable.get(troop, 0))
+        if result is None:
+            return "could not verify the affordable quantities in the treatment draft"
+        frame, _ = result
+        footer = self.reader.treatment_footer(frame)
+        draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
+        if (not draft or not price or draft["grain_cost"] != price[0] or price[0] != budget - remaining
+                or not action or footer["active"]):
+            return "affordable treatment quote changed or could not be verified"
+        return frame, affordable, draft, price, action
 
     def treatment_geometry(self, frame, *, draft):
         if frame is not self.treatment_frame:
@@ -551,7 +618,7 @@ class GameMaintenance:
         geometry = self.treatment_geometry(frame, draft=draft)
         return {name: counts for name, (counts, _) in geometry.items()} if geometry else None
 
-    def select_treatment_rows(self, frame, rows, desired):
+    def select_treatment_rows(self, frame, rows, desired, changed_row=None):
         for troop, (_, total) in rows.items():
             wanted = desired(troop, total)
             current = self.treatment_geometry(frame, draft=True)
@@ -562,19 +629,70 @@ class GameMaintenance:
                 return None
             if selected == wanted:
                 continue
-            y = slider_label_y + 32
-            left, right = 853, 1331
-            thumb = gold_slider_thumb(frame, self.point, left, right, y)
-            if thumb is None:
-                return None
-            self.bot.swipe(thumb, self.point(right if wanted else left, y), 280)
-            frame = self.bot.wait_for(lambda im: (read := self.read_treatment_rows(im, draft=True))
-                                      and read.get(troop) == (wanted, total), limit=3)
-            if frame is None:
+            before = frame
+            frame = self.adjust_treatment_quantity(frame, current, troop, wanted, slider_label_y)
+            if frame is None or (changed_row and not changed_row(before, frame, troop, selected, wanted)):
                 return None
         return frame
 
-    def scan_treatment(self, frame, *, draft, complete, desired=None, complete_at_end=None):
+    def adjust_treatment_quantity(self, frame, geometry, troop, wanted, slider_y):
+        current, maximum = geometry[troop][0]
+        if not 0 <= wanted <= maximum:
+            return None
+        y = slider_y + 32
+        left, right = 853, 1331
+        low, high = (left, 0), (right, maximum)
+        other_rows = {name: counts for name, (counts, _) in geometry.items() if name != troop}
+
+        def changed(image, previous):
+            rows = self.read_treatment_rows(image, draft=True)
+            return (rows and rows.get(troop) is not None and rows[troop][1] == maximum
+                    and rows[troop][0] != previous
+                    and {name: counts for name, counts in rows.items() if name != troop} == other_rows)
+
+        attempted = set()
+        for _ in range(4):
+            thumb = gold_slider_thumb(frame, self.point, left, right, y)
+            if thumb is None or high[0] <= low[0]:
+                return None
+            x = round(low[0] + (high[0] - low[0]) * (wanted - low[1]) / (high[1] - low[1]))
+            if x in attempted:
+                break
+            attempted.add(x)
+            self.bot.swipe(thumb, self.point(x, y), 280, verified_frame=frame)
+            next_frame = self.bot.wait_for(lambda image: changed(image, current), limit=3)
+            if next_frame is None:
+                frame = self.frame()
+                rows = self.read_treatment_rows(frame, draft=True)
+                if rows != {**other_rows, troop: (current, maximum)}:
+                    return None
+                break
+            frame = next_frame
+            current = self.read_treatment_rows(frame, draft=True)[troop][0]
+            if current == wanted:
+                return frame
+            if not low[1] < current < high[1] or not low[0] < x < high[0]:
+                return None
+            if current < wanted:
+                low = (x, current)
+            else:
+                high = (x, current)
+        # A long roster can have more soldiers than slider positions. Use the
+        # verified plus control only for a small residual, reading every step.
+        if not 0 < wanted - current <= 6:
+            return None
+        while current < wanted:
+            plus = treatment_plus_button(frame, self.point, y)
+            if plus is None:
+                return None
+            self.bot.tap(plus, verified_frame=frame)
+            frame = self.bot.wait_for(lambda image: changed(image, current), limit=3)
+            if frame is None or self.read_treatment_rows(frame, draft=True)[troop][0] != current + 1:
+                return None
+            current += 1
+        return frame
+
+    def scan_treatment(self, frame, *, draft, complete, desired=None, complete_at_end=None, changed_row=None):
         seen = {}
         visited_pages = []
         toward_bottom = True
@@ -589,7 +707,7 @@ class GameMaintenance:
                 return None
             if desired is not None:
                 rows = {name: counts for name, (counts, _) in geometry.items()}
-                frame = self.select_treatment_rows(frame, rows, desired)
+                frame = self.select_treatment_rows(frame, rows, desired, changed_row=changed_row)
                 if frame is None:
                     return None
                 geometry = self.treatment_geometry(frame, draft=True)

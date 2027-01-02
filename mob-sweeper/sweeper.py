@@ -1052,6 +1052,20 @@ class Reader:
             return None
         return {"grain_cost": cost[0], "duration_seconds": durations[0]}
 
+    def treatment_preview_grain(self, im):
+        footer = self.treatment_footer(im)
+        if footer["draft"] and footer["quote"] and footer["draft"]["grain_cost"] == footer["quote"][0]:
+            return footer["quote"][0]
+        if footer["active"] or "Select all" not in footer["buttons"]:
+            return None
+        # At zero selection the game removes Treat but still displays the exact zero quote and timer.
+        tokens = self.read(im, 570, 601, 1380, 779)
+        draft = self.treatment_draft_tokens(tokens)
+        selection = self.treatment_selector_capacity(im) if draft and draft["grain_cost"] == 0 else None
+        if selection and re.fullmatch(r"0(?:\.0{1,2})?", selection["selected"]):
+            return 0
+        return None
+
     def treatment_selector_capacity(self, im):
         """Read the selected command amount from the draft capacity display."""
         from maintenance_ui import NUMBER, count
@@ -1071,14 +1085,17 @@ class Reader:
         tokens = self.read(im, 570, 601, 1380, 779)
         buttons = self.treatment_buttons(tokens)
         active = self.active_treatment_tokens(tokens)
-        draft = self.treatment_draft_tokens(tokens) if "Treat" in buttons and active is None else None
-        if draft is None and "Treat" in buttons and active is None:
+        draft_panel = active is None and ("Treat" in buttons or "Select all" in buttons)
+        draft = self.treatment_draft_tokens(tokens) if draft_panel else None
+        if draft is None and draft_panel:
             # The combined footer can misread the price's comma or slash. Read both fields
             # in their own exact regions and keep the same grammar and frame for the quote.
             grain = self.read_fixed_line(im, (1007, 619, 1164, 666), scale=2, minimum_score=.88)
             duration = self.read_fixed_line(im, (1228, 620, 1360, 662), scale=2, minimum_score=.88)
             tokens = [(grain or "", 1080, 643), (duration or "", 1270, 643)]
             draft = self.treatment_draft_tokens(tokens)
+        if draft is not None and not draft["grain_cost"] and "Treat" not in buttons:
+            draft = None
         quote = treatment_quote(tokens) if draft is not None else None
         return {"active": active, "draft": draft, "quote": quote, "buttons": buttons}
 

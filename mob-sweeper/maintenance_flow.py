@@ -5,7 +5,7 @@ from math import isfinite
 from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
-    eligible_treatment, recall_rules, reconcile_training, troop_override,
+    eligible_treatment, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -168,9 +168,16 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
             return None
         if any(units <= 0 or wounded.get(troop, 0) < units for troop, units in selected.items()):
             return None
-        if observed.get("verified_ui") is True and selected != {
-                troop: units for troop, units in wounded.items() if units and eligible_treatment(settings, troop)}:
-            return None
+        full_grain = observed.get("unaffordable_full_grain")
+        if observed.get("verified_ui") is True:
+            eligible = {troop: units for troop, units in wounded.items() if units and eligible_treatment(settings, troop)}
+            if not selected.keys() <= eligible.keys():
+                return None
+            if selected != eligible:
+                budget = treatment_grain_budget(settings, resources.get("grain"), totals["heal_spend"])
+                if (set(costs) != {"grain"} or type(full_grain) is not int or budget is None
+                        or not 0 < costs["grain"] <= budget < full_grain):
+                    return None
         duration = observed.get("duration_seconds")
         if type(duration) is not int or duration <= 0:
             return None
@@ -180,6 +187,8 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
                        "units": choice["units"], "spend": choice["spend"], "duration_seconds": duration}
             if observed.get("verified_ui") is True:
                 details["verified_ui"] = True
+                if selected != eligible:
+                    details["unaffordable_full_grain"] = full_grain
             return details
     return None
 

@@ -365,6 +365,15 @@ def eligible_treatment(config, name):
     return not includes or key in includes
 
 
+def treatment_grain_budget(config, balance, spent):
+    """Return the spendable grain under both the resource and session limits."""
+    cap = config.get("max_resource_spend", {}).get("grain")
+    if type(balance) is not int or type(cap) is not int:
+        return None
+    return max(0, min(balance - config.get("reserves", {}).get("grain", 0),
+                      cap - spent.get("grain", 0)))
+
+
 def choose_healing(config, observation, spent, used_speedups):
     """Plan healing and owned speedups only with an exact verified observation."""
     if not apothecary_due(config, observation.get("used"), observation.get("capacity")):

@@ -13,7 +13,7 @@ from maintenance_flow import MaintenanceFlow
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
     balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb, quote, training_progress,
-    training_quote, treatment_quote, treatment_rows, treatment_slider,
+    training_quote, treatment_plus_button, treatment_quote, treatment_rows, treatment_slider,
 )
 from sweeper import Reader, pt, recognition_frame
 
@@ -283,7 +283,7 @@ class MaintenanceReplay(unittest.TestCase):
         only_herald = [(t.replace("1/1", "0/1").replace("4/4", "0/4"), x, y) for t, x, y in HEAL_DRAFT]
         self.reader.read.side_effect = lambda frame, *box: (
             only_herald if frame == "draft" and box == ROSTER_BOX else initial_read(frame, *box))
-        self.bot.swipe.side_effect = lambda *args: self.scene("draft")
+        self.bot.swipe.side_effect = lambda *args, **kwargs: self.scene("draft")
         with patch("maintenance_live.gold_slider_thumb", return_value=(853, 282)):
             observed = self.driver.observe("heal", None)
         self.assertEqual(observed["selection"], {"herald": 16})
@@ -359,6 +359,7 @@ class MaintenanceReplay(unittest.TestCase):
 
     def test_select_all_reconciles_weighted_occupancy_and_records_actual_troop_count(self):
         self.simulate_heal("receipt")
+        self.plan["apothecary"]["max_resource_spend"]["grain"] = 3000
         self.scene("first page")
         self.reader.apothecary_capacity.return_value = {"used": 2.23, "capacity": 200}
         head = [("Treat wounded soldiers 9/9", 971, 137), ("III Guard of..", 667, 182)]
@@ -391,6 +392,128 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.apothecary_capacity.return_value = {"used": 2.24, "capacity": 200}
         self.scene("first page")
         self.assertNotIn("selection", self.driver.observe("heal", None))
+
+    def test_affordable_healing_uses_exact_live_quotes_and_preserves_troop_rules(self):
+        types = ("guard of the tower", "herald", "dunedain")
+        wounded = (1, 16, 4)
+        prices = (10, 10, 12)
+        total_cost = lambda units: sum(count * price for count, price in zip(units, prices))
+        for cap, allowed, broken_quote, expected, reason in (
+            (100, (), None, {"guard of the tower": 1, "herald": 9}, "maintenance verified"),
+            (9, (), None, None, "no wounded troops affordable within the reserve and session limits"),
+            (100, (), "calibration", None, "could not verify individual treatment prices and the empty draft"),
+            (100, (), "final", None, "affordable treatment quote changed or could not be verified"),
+            (50, ("Herald",), None, {"herald": 5}, "maintenance verified"),
+            (0, (), None, None, "no grain available for treatment within the reserve and session limits"),
+        ):
+            with self.subTest(cap=cap, allowed=allowed, broken_quote=broken_quote):
+                self.setUp()
+                config = self.plan["apothecary"]
+                config["max_resource_spend"]["grain"] = cap
+                config["include"] = list(allowed)
+                states = {}
+
+                def show(units):
+                    label = f"draft-{len(states)}"
+                    states[label] = tuple(units)
+                    self.scene(label)
+
+                def footer(frame):
+                    selected = states[frame]
+                    grain = total_cost(selected)
+                    buttons = {"Select all": (820, 740)}
+                    if 0 < grain <= cap:
+                        buttons["Treat"] = (1130, 740)
+                    if broken_quote == "final" and selected == (1, 9, 0):
+                        grain += 1
+                    return {"active": None, "draft": {"grain_cost": grain, "duration_seconds": grain // 4}
+                            if grain else None, "quote": (grain, 100_000) if grain else None, "buttons": buttons}
+
+                def read(frame, *box):
+                    if box != ROSTER_BOX:
+                        return []
+                    counts = iter(zip(states[frame], wounded))
+                    return [(f"Treat wounded soldiers {selected}/{total}", x, y)
+                            if text.startswith("Treat") else (text, x, y)
+                            for text, x, y in HEAL_DRAFT
+                            for selected, total in (next(counts) if text.startswith("Treat") else (0, 0),)]
+
+                def drag(_, end, _duration, *, verified_frame):
+                    self.assertEqual(verified_frame, self.bot.last_im)
+                    x, y = end
+                    index = (169, 282, 393).index(y)
+                    counts = list(states[verified_frame])
+                    counts[index] = round((x - 853) * wounded[index] / (1331 - 853))
+                    show(counts)
+
+                def tap(point, **kwargs):
+                    if point == (820, 740):
+                        show(wounded)
+                    else:
+                        self.assertIsNotNone(expected)
+                        self.assertEqual(point, (1130, 740))
+                        self.assertTrue(kwargs["mutation"])
+                        self.assertEqual(self.flow.pending["selection"], expected)
+                        self.assertEqual(total_cost(states[self.bot.last_im]), cap)
+
+                show((0, 0, 0))
+                self.reader.apothecary_capacity.return_value = {"used": .21, "capacity": 200}
+                self.reader.treatment_footer.side_effect = footer
+                self.reader.treatment_preview_grain.side_effect = lambda frame: (
+                    None if broken_quote == "calibration" and states[frame] == (0, 16, 4)
+                    else total_cost(states[frame]))
+                self.reader.find_text.side_effect = lambda frame, label, box: (
+                    (250, 48) if label == "^Apothecary$" else None)
+                self.reader.read.side_effect = read
+                self.bot.swipe.side_effect = drag
+                self.bot.tap.side_effect = tap
+
+                def verified_receipt(intent):
+                    return self.driver.observation(
+                        job={"id": "apothecary", "state": "busy", "job_id": "fixture",
+                             "remaining_seconds": intent["duration_seconds"], "selection": expected},
+                        accepted_quote=True)
+
+                with patch("maintenance_live.gold_slider_thumb", return_value=(900, 300)), patch.object(
+                    self.driver, "heal_receipt", side_effect=verified_receipt,
+                ):
+                    outcome = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
+
+                self.assertEqual(outcome, reason)
+                paid = [call for call in self.bot.tap.call_args_list if call.kwargs.get("mutation")]
+                self.assertEqual(len(paid), int(expected is not None))
+                if expected:
+                    self.assertEqual(self.flow.totals("fixture")["heal_units"], sum(expected.values()))
+                    self.assertEqual(self.flow.totals("fixture")["heal_spend"], {"grain": cap})
+
+    def test_partial_quantity_nudges_only_the_verified_plus_control(self):
+        for increment, accepted in ((1, True), (2, False)):
+            with self.subTest(increment=increment):
+                self.setUp()
+                before = "row-0"
+                self.scene(before)
+                quantities = {before: 0}
+                self.reader.read.side_effect = lambda frame, *box: [
+                    (f"Treat wounded soldiers {quantities[frame]}/1000", 970, 137),
+                    ("Herald", 644, 182),
+                ]
+
+                def tap(point, *, verified_frame):
+                    self.assertEqual(verified_frame, self.bot.last_im)
+                    units = quantities[verified_frame] + increment
+                    self.scene(f"row-{units}")
+                    quantities[self.bot.last_im] = units
+
+                self.bot.tap.side_effect = tap
+                self.bot.swipe.side_effect = lambda *args, **kwargs: None
+                geometry = {"herald": ((0, 1000), 137)}
+                with patch("maintenance_live.gold_slider_thumb", return_value=(853, 169)), patch(
+                    "maintenance_live.treatment_plus_button", return_value=(1363, 169),
+                ):
+                    result = self.driver.adjust_treatment_quantity(before, geometry, "herald", 3, 137)
+
+                self.assertEqual(result, "row-3" if accepted else None)
+                self.assertEqual(self.bot.tap.call_count, 3 if accepted else 1)
 
     def test_heal_checks_the_current_occupancy_after_select_all(self):
         self.simulate_heal("receipt")
@@ -1101,6 +1224,10 @@ class CapturedScreens(unittest.TestCase):
         frames = [cv2.imread(str(folder / f"trace-frame-{i:02d}.jpg")) for i in range(9, 13)]
         self.assertTrue(all(frame is not None for frame in frames))
         all_rows, bottom, bottom_repeat, faded = frames
+        knobs = self.reader.read(all_rows, *ROSTER_BOX)
+        for token, _, y in knobs:
+            if token.startswith("Treat wounded soldiers"):
+                self.assertIsNotNone(treatment_plus_button(all_rows, pt, y + 32))
         bot = Mock(r=self.reader, last_im=all_rows, frame_current=True, last_frame_at=100,
                    plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
         # The recorded visit ended after its first reverse scroll. Repeat the
