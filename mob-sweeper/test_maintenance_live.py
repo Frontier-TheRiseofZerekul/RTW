@@ -5,15 +5,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import cv2
+import numpy as np
 
 from control import InputNotInvoked, read_object, validate_plan
 from maintenance_flow import MaintenanceFlow
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
-    balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb, quote, training_progress,
-    training_quote, treatment_plus_button, treatment_quote, treatment_rows, treatment_slider,
+    TRAINING_COSTS, balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb,
+    quote, training_progress, training_quote, treatment_plus_button, treatment_quote, treatment_rows, treatment_slider,
 )
 from sweeper import Reader, pt, recognition_frame
 
@@ -774,6 +776,78 @@ class MaintenanceReplay(unittest.TestCase):
 
 
 class CapturedGuardianCalibration(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_NATIVE_CONSCRIPT_ARCHIVE"), "saved native Conscript sequence was not supplied")
+    def test_native_guardian_refusal_replays_through_guarded_training(self):
+        with ZipFile(os.environ["RTW_NATIVE_CONSCRIPT_ARCHIVE"]) as archive:
+            frames = [cv2.imdecode(np.frombuffer(archive.read(name), dtype=np.uint8), cv2.IMREAD_COLOR)
+                      for name in sorted(archive.namelist()) if name.endswith(".png")]
+        self.assertEqual([frame.shape for frame in frames], [(2160, 3840, 3)] * 3)
+        clear, maximum, exact = (recognition_frame(frame, 1920) for frame in frames)
+        reader = Reader(inference_threads=2, shared_order_ocr=True)
+        costs = {"wood": 900, "ore": 1800, "grain": 2000}
+
+        def read_quote(frame, tokens=None):
+            if tokens is None:
+                tokens = reader.read(frame, 510, 631, 1225, 776)
+            return training_quote(tokens, frame, pt, read_line=reader.read_fixed_line)
+
+        self.assertIsNone(read_quote(clear))
+        self.assertIsNone(read_quote(maximum))
+        self.assertEqual(read_quote(exact), (costs, {"wood": 2_100_000, "ore": 2_100_000, "grain": 2_000_000}))
+
+        def icon(frame, resource):
+            x, y = TRAINING_COSTS[resource][1]
+            left, top = pt(x - 14, y - 14)
+            right, bottom = pt(x + 14, y + 14)
+            h, w = frame.shape[:2]
+            return frame[round(top * h):round(bottom * h), round(left * w):round(right * w)]
+
+        tokens = reader.read(exact, 510, 631, 1225, 776)
+        for first, second in (("wood", "ore"), ("grain", "wood"), ("ore", "gold")):
+            with self.subTest(swapped=(first, second)):
+                exchanged = exact.copy()
+                for destination, source in ((first, second), (second, first)):
+                    target = icon(exchanged, destination)
+                    target[:] = cv2.resize(icon(exact, source), target.shape[1::-1], interpolation=cv2.INTER_AREA)
+                self.assertIsNone(read_quote(exchanged, tokens))
+        nonzero_gold = [("1/117.7k" if 729 <= y <= 770 and "/" in text else text, x, y) for text, x, y in tokens]
+        self.assertIsNone(read_quote(exact, nonzero_gold))
+
+        with TemporaryDirectory() as directory:
+            plan = validate_plan({"session_id": "fixture", "training": {"enabled": True, "queues": ["upper_left"],
+                                  "quantities": {"Guardian": 50}, "max_units": 50, "max_spend": costs}})
+            path = Path(directory) / "receipts.json"
+            flow = MaintenanceFlow(path, BINDING, lambda: 100)
+            bot = Mock(r=reader, d=Mock(w=3840), plan=plan, maintenance=flow, frame_current=True,
+                       last_frame_at=100, last_im=clear)
+            bot.now.return_value = 100
+            driver = GameMaintenance(bot, pt, (0, 0))
+            driver.open = Mock(return_value="barracks")
+            driver.find_training_card = Mock(return_value=("Guardian", {
+                "position": (1040, 445), "stock": 4719, "training": None}))
+            driver.open_conscript = Mock(return_value=clear)
+            driver.observe_receipt = Mock(return_value=None)
+            bot.wait_for.side_effect = lambda predicate, limit: bot.last_im if predicate(bot.last_im) else None
+
+            def swipe(start, end, duration, *, verified_frame):
+                self.assertIs(verified_frame, bot.last_im)
+                bot.last_im = maximum if verified_frame is clear else exact
+
+            def confirm(position, *, mutation, verified_frame):
+                self.assertTrue(mutation)
+                self.assertIs(verified_frame, exact)
+                pending = read_object(path, {})["pending"]
+                self.assertEqual((pending["troop"], pending["quantity"], pending["queue_id"], pending["spend"]),
+                                 ("Guardian", 50, "upper_left", costs))
+
+            bot.swipe.side_effect = swipe
+            bot.tap.side_effect = confirm
+            result = flow.step("training", plan, "revision", driver, lambda: None, subject="upper_left")
+            self.assertIn("no exact receipt", result)
+            self.assertEqual(bot.swipe.call_count, 2)
+            self.assertEqual(bot.tap.call_count, 1)
+            self.assertEqual(flow.totals("fixture")["trained"], {})
+
     @unittest.skipUnless(os.getenv("RTW_GUARDIAN_TRAINING_FIXTURES"), "saved Guardian slider draft was not supplied")
     def test_saved_guardian_maximum_keeps_queue_duration_and_selected_slider_bound(self):
         root = Path(os.environ["RTW_GUARDIAN_TRAINING_FIXTURES"])

@@ -232,6 +232,13 @@ TRAINING_COMPACT_ICONS = {
     "grain": (0x3DF8B8F171C0D48A, (69, 83, 85)),
     "gold": (0xF8E8F4F4F4F4FCF8, (69, 118, 141)),
 }
+# Identical icon shapes in the native 4K 50-Guardian quote and preceding maximum draft.
+TRAINING_NATIVE_ICONS = {
+    "wood": (0x6C7B71E0C4C1C64C, (79, 100, 110)),
+    "ore": (0x987879F1F38BC698, (85, 86, 86)),
+    "grain": (0x7CD8B0F9D0E38838, (69, 83, 89)),
+    "gold": (0x70F4F4F6F4E8D4F8, (61, 113, 136)),
+}
 TRAINING_COST_SEPARATORS = str.maketrans("", "", " ,.")
 
 
@@ -280,9 +287,10 @@ def training_quote(tokens, frame, point, *, read_line=None):
         icon = cost_icon(frame, *center, point)
         if icon is None:
             return None
-        compact_signature, compact_color = TRAINING_COMPACT_ICONS[resource]
+        alternatives = (TRAINING_COMPACT_ICONS[resource], TRAINING_NATIVE_ICONS[resource])
         if not ((icon[0] ^ signature).bit_count() <= 10 and max(abs(icon[1] - color)) <= 23
-                or (icon[0] ^ compact_signature).bit_count() <= 6 and max(abs(icon[1] - compact_color)) <= 12):
+                or any((icon[0] ^ shape).bit_count() <= 6 and max(abs(icon[1] - tint)) <= 12
+                       for shape, tint in alternatives)):
             return None
         text_in_slot = [text for text, x, y in tokens if left <= x <= right and top <= y <= bottom and "/" in text]
         if len(text_in_slot) > 1:
