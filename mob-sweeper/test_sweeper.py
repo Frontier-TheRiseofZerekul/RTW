@@ -297,6 +297,49 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.wait_for(lambda frame: frame >= 1.5), 1.5)
         self.assertEqual(sleeps, [])
 
+    def test_readiness_does_not_start_capture_at_deadline(self):
+        self.device.shot = Mock(return_value="transition")
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.assertIsNone(self.bot.wait_for(lambda frame: frame == "map", limit=0.015))
+        self.device.shot.assert_called_once_with()
+        self.assertEqual(len(self.bot.readiness_timeout_ms), 1)
+
+    def test_readiness_cancels_before_next_capture_when_plan_pauses_during_wait(self):
+        self.device.shot = Mock(return_value="transition")
+
+        def pause_during_wait(seconds):
+            self.now += seconds
+            s.write_json("plan.json", {**PLAN, "paused": True})
+
+        self.bot._sleep = pause_during_wait
+        with self.assertRaisesRegex(ControlChanged, "Plan paused or changed"):
+            self.bot.wait_for(lambda frame: frame == "map", limit=0.1)
+        self.device.shot.assert_called_once_with()
+        self.assertEqual(self.device.taps, [])
+
+    def test_failed_raw_capture_cannot_republish_expired_jpeg_quote(self):
+        first, jpeg, raw, _, routes = self.prepare_jpeg_order_capture()
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            selected = self.bot.select_order(first, ROW["name"], MOB)
+        self.assertIs(selected, jpeg)
+        self.assertTrue(self.bot.is_current_frame(selected))
+        self.now += 1.6
+        self.device.shot.side_effect = OSError("capture interrupted")
+
+        with self.assertRaisesRegex(OSError, "capture interrupted"):
+            self.bot.shot()
+        self.assertFalse(self.bot.is_current_frame(selected))
+        with self.assertRaisesRegex(ControlChanged, "frame is missing or stale"):
+            self.bot.tap(s.SEND, mutation=True, verified_frame=selected)
+        self.assertNotIn(s.SEND, self.device.taps)
+        self.assertNotIn("pending", self.journal())
+
+        self.device.shot.side_effect = None
+        self.device.shot.return_value = raw
+        captured = self.bot.shot()
+        self.assertIs(captured, raw)
+        self.assertTrue(self.bot.is_current_frame(captured))
+
     def test_search_level_decrement_waits_for_a_new_authoritative_read(self):
         frames = iter([("search", 40), ("other", 39), ("search", 39)])
         self.bot.shot = lambda: next(frames)
@@ -2443,6 +2486,45 @@ class SweepTests(unittest.TestCase):
         self.bot.wait_for = wait_for
         self.assertTrue(self.bot.confirm_active_march(pending))
         self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 470), s.pt(58, 387)])
+
+    def test_outbound_reuses_matching_current_post_send_frame(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        own = {"commander": pending["commander"], "coordinates": pending["coordinates"], "remaining_seconds": 82}
+        self.now += 0.25
+        self.device.frame = "observed outbound"
+        current = self.bot.shot()
+        self.device.shot = Mock(side_effect=AssertionError("current outbound needs no new capture"))
+        self.reader.observed_sweeping_marches = Mock(return_value=[own])
+        self.reader.report_badge = Mock(return_value=10)
+
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.device.shot.assert_not_called()
+        self.reader.observed_sweeping_marches.assert_called_once_with(current)
+        self.reader.report_badge.assert_called_once_with(current)
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.journal()["marches"][0]["report_badge_before"], 10)
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_outbound_refreshes_after_input_or_expiry_and_keeps_unmatched_intent(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        own = {"commander": pending["commander"], "coordinates": pending["coordinates"], "remaining_seconds": 82}
+        self.reader.observed_sweeping_marches = lambda frame: [own] if frame == "old match" else []
+        self.device.shot = Mock(return_value="unknown")
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.device.shot.assert_called_once_with()
+
+        self.device.shot.reset_mock(return_value=True)
+        self.device.shot.return_value = "old match"
+        self.bot.shot()
+        self.now += 1.6
+        self.device.shot.return_value = "unknown"
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.journal()["marches"], [])
+        self.assertEqual(self.device.taps, [s.SEND])
 
     def test_search_cache_restores_scoped_observations_and_expires(self):
         s.write_json("plan.json", {**PLAN, "session_id": "cache"})

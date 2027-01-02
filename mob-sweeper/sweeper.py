@@ -1518,6 +1518,7 @@ class Sweeper:
                 "max_ms": round(ordered[-1], 3), "over_50_ms": sum(value > 50 for value in ordered)}
 
     def shot(self):
+        self.frame_current = False
         self.check_dwell()
         start = self.monotonic()
         self.order_frame_binding = None
@@ -1530,7 +1531,6 @@ class Sweeper:
         self.selected_army_rows = ()
         self.last_im = recognition_frame(image, self.cfg.get("ocr_width"))
         self.last_frame_at = self.now()
-        self.frame_current = True
         self.capture_seconds += self.monotonic() - start
         self.capture_count += 1
         if transport_ms is not None:
@@ -1540,7 +1540,8 @@ class Sweeper:
             self.observer.capture(self.trace_epoch + self.capture_count, self.last_im,
                                   at=self.last_frame_at, after_input=self.input_awaiting_capture,
                                   phase=self.watch_phase["phase"] if self.watch_phase else None)
-            self.observe_event("timing", stage="capture", elapsed_ms=(self.monotonic() - start) * 1000)
+            self.observe_event("timing", stage="capture", frame=self.trace_epoch + self.capture_count,
+                               elapsed_ms=(self.monotonic() - start) * 1000)
         self.input_awaiting_capture = None
         phase = self.watch_phase
         if phase is not None and isinstance(self.last_im, np.ndarray):
@@ -1549,6 +1550,7 @@ class Sweeper:
             if fingerprint != phase["fingerprint"]:
                 phase.update(fingerprint=fingerprint, unchanged_since=self.monotonic())
         self.check_dwell()
+        self.frame_current = True
         return self.last_im
 
     def save_state(self):
@@ -2770,6 +2772,7 @@ class Sweeper:
             if not self.d.raw_supported or self.order_device_binding() != binding:
                 raise ControlChanged("Army selection capture source or input generation changed")
 
+        self.frame_current = False
         check_binding()
         start = self.monotonic()
         request, decode = live_screenshot_routes(self.d)["jpeg"]
@@ -2798,6 +2801,7 @@ class Sweeper:
                                elapsed_ms=(self.monotonic() - start) * 1000)
 
         # Raw gets its own full validation. Fields from the first image are never carried forward.
+        self.frame_current = False
         check_binding()
         frame = self.shot()
         self.order_frame_binding = (binding, self.monotonic())
@@ -3085,20 +3089,24 @@ class Sweeper:
 
     def wait_for(self, predicate, limit=5):
         started = time.perf_counter_ns()
-        deadline = self.monotonic() + limit
+        attempted = self.monotonic()
+        deadline = attempted + limit
         while True:
-            attempted = self.monotonic()
             im = self.shot()
             if predicate(im):
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return im
-            if self.monotonic() >= deadline:
-                self.readiness_timeout_ms.append((time.perf_counter_ns() - started) / 1_000_000)
-                return None
-            self.action_allowed()
             interval = min(deadline, attempted + 0.025) - self.monotonic()
             if interval > 0:
                 self._sleep(interval)
+            if self.monotonic() >= deadline:
+                break
+            self.action_allowed()
+            attempted = self.monotonic()
+            if attempted >= deadline:
+                break
+        self.readiness_timeout_ms.append((time.perf_counter_ns() - started) / 1_000_000)
+        return None
 
     @classmethod
     def highlighted(cls, im, y):
@@ -3613,7 +3621,7 @@ class Sweeper:
         due = min((self.report_due_at(order) for order in orders), default=float("inf"))
         return due if due != float("inf") else None
 
-    def completion_frame_is_fresh(self):
+    def has_fresh_frame(self):
         return self.is_current_frame(self.last_im) and 0 <= self.now() - self.last_frame_at <= 1.5
 
     def focus_due_return(self, frame, order):
@@ -3621,7 +3629,7 @@ class Sweeper:
         portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
         before, key = order.get("report_badge_before"), order["attempted_at"]
         if (portrait is None or eta is None or type(before) is not int or key in self.focused_return_orders
-                or not -2 <= self.now() - eta <= 18 or not self.completion_frame_is_fresh()):
+                or not -2 <= self.now() - eta <= 18 or not self.has_fresh_frame()):
             return None
         badge = self.r.report_badge(frame)
         if badge is None or badge <= before or self.search_scene(frame) != "map":
@@ -3648,7 +3656,7 @@ class Sweeper:
         read_completion = getattr(self.r, "current_sweep_finished", None)
         if not read_completion:
             return False
-        frame = self.last_im if self.completion_frame_is_fresh() else self.shot()
+        frame = self.last_im if self.has_fresh_frame() else self.shot()
         if not read_completion(frame, order):
             frame = self.focus_due_return(frame, order)
             if frame is None:
@@ -3674,7 +3682,7 @@ class Sweeper:
     def scheduled_work_due(self):
         now = self.now()
         read_completion = getattr(self.r, "current_sweep_finished", None)
-        if read_completion and self.completion_frame_is_fresh() and any(
+        if read_completion and self.has_fresh_frame() and any(
                 self.report_due_at(march) <= now and read_completion(self.last_im, march)
                 for march in self.journal["marches"]):
             return True
@@ -3877,7 +3885,8 @@ class Sweeper:
         if (pending != self.journal["pending"] or pending["binding"] != self.binding
                 or occupied(self.journal["marches"], pending["commander"], pending["coordinates"])):
             return False
-        frame = self.shot()
+        recent_dispatch_frame = self.has_fresh_frame() and self.last_frame_at >= pending["attempted_at"]
+        frame = self.last_im if recent_dispatch_frame else self.shot()
         observation = self.matching_active_march(frame, pending)
         if observation is None and self.r.screen(frame) in ("reports", "search", "other search"):
             frame = self.leave_known_screen(frame)
@@ -3904,6 +3913,7 @@ class Sweeper:
                     if view is not None:
                         observation = self.matching_active_march(view, pending)
                         if observation is not None:
+                            frame = view
                             break
                         previous = self.r.focused_march(view)
         if observation is None:
@@ -3913,12 +3923,12 @@ class Sweeper:
         march = {**pending, "eta_at": now + observation["remaining_seconds"]}
         read_badge = getattr(self.r, "report_badge", None)
         if march.get("report_badge_before") is None and read_badge:
-            badge = read_badge(self.last_im)
+            badge = read_badge(frame)
             if badge is not None:
                 march["report_badge_before"] = badge
         identify = getattr(self.r, "outbound_shortcut_portrait", None)
         if identify:
-            portrait = identify(self.last_im, observation["remaining_seconds"])
+            portrait = identify(frame, observation["remaining_seconds"])
             if portrait is not None:
                 march["shortcut_portrait"] = portrait
         marches = [*self.journal["marches"], march]
