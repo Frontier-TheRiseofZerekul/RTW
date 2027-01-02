@@ -6386,10 +6386,23 @@ class OcrTests(unittest.TestCase):
                 for entry in rows.values()}
         chooser = frames[rows["fort_move_arrival"]["frame"]]
         source = frames[rows["fort_focus"]["frame"]]
-        self.assertTrue(reader.fort_move_destination(chooser, "No passing", (1023, 1221)))
+        expected = ("No passing", (1023, 1221))
+        with patch.object(reader, "read", wraps=reader.read) as detected_text:
+            self.assertFalse(reader.fort_move_destination(source, *expected))
+            detected_text.assert_not_called()
+            previous_calls = reader.ocr_calls
+            self.assertFalse(reader.fort_move_destination(source.copy(), *expected))
+            self.assertEqual(reader.ocr_calls, previous_calls)
+            self.assertTrue(reader.fort_move_destination(chooser, *expected))
+            detected_text.assert_called_once_with(chooser, 770, 245, 1145, 394)
         self.assertFalse(reader.fort_move_destination(chooser, "No passing", (1023, 1222)))
         self.assertFalse(reader.fort_move_destination(chooser, "Another Fort", (1023, 1221)))
-        self.assertFalse(reader.fort_move_destination(source, "No passing", (1023, 1221)))
+        self.assertFalse(reader.shared_order_header(chooser))
+
+        exact_line = reader.read_fixed_line
+        with patch.object(reader, "read_fixed_line", side_effect=lambda frame, box, **settings:
+                          None if box == s.MOVE_HEADING_BOX else exact_line(frame, box, **settings)):
+            self.assertTrue(reader.fort_move_destination(chooser, *expected))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_selected_fort_move_has_a_distinct_native_travel_and_stamina_quote(self):
@@ -6596,6 +6609,11 @@ class OcrTests(unittest.TestCase):
         self.assertIsNotNone(closing)
         self.assertIsNotNone(settled)
         self.assertTrue(reader.army_order_footer_visible(closing))
+        with patch.object(reader, "read", wraps=reader.read) as detected_text:
+            self.assertTrue(reader.navigation_still_closing(closing, "armies"))
+            self.assertFalse(reader.navigation_still_closing(settled, "armies"))
+            self.assertFalse(reader.navigation_still_closing(closing, "reports"))
+            detected_text.assert_not_called()
         self.assertEqual(reader.screen(closing), "other")
         self.assertFalse(reader.world_map_menu_visible(closing))
         self.assertFalse(reader.army_order_footer_visible(settled))

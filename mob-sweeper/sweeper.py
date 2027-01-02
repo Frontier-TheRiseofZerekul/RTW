@@ -109,6 +109,7 @@ ARMY_TROOP_NUMBER = r"0|[1-9][0-9]*(?:[,.][0-9]{3})*"
 ARMY_GROUPED_TROOP_NUMBER = r"[1-9][0-9]{0,2}[,.][0-9]{3}"
 ARMY_THREE_TROOP_SLOTS = ((190, 266), (270, 351), (353, 436))
 SWEEP_HEADING_BOX = (880, 35, 1040, 84)
+MOVE_HEADING_BOX = (840, 24, 1080, 67)
 MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
 INCOMING_MARCH = object()
 BACK_ICON_GOLD_ROWS = (
@@ -308,6 +309,8 @@ class Reader:
         """A surviving source heading can keep an issued Back or Close pending."""
         if source == "conscript exit":
             return self.native_tip_visible(im)
+        if source == "armies":
+            return self.army_order_footer_visible(im) or self.local_page_title(im) == "Choose Army"
         if (source not in LOCAL_BACK_SCENES or self.visible_back_control(im) is not None
                 or self.overworld_modal_close(im) is not None):
             return False
@@ -400,8 +403,11 @@ class Reader:
         return {"Choose Army": "armies", "Notification": "reports",
                 "Apothecary": "other", "Barracks": "other"}.get(title)
 
+    def fixed_map_toolbar_visible(self, im):
+        return self.read_fixed_line(im, (1065, 790, 1290, 819)) == "Commander Mathom"
+
     def world_map_menu_visible(self, im):
-        if self.read_fixed_line(im, (1065, 790, 1290, 819)) == "Commander Mathom":
+        if self.fixed_map_toolbar_visible(im):
             return True
         menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
         return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
@@ -499,10 +505,19 @@ class Reader:
 
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""
+        heading = self.read_fixed_line(im, MOVE_HEADING_BOX)
+        if heading != "Move":
+            # The native map toolbar is conclusive only while the Army controls are absent.
+            if heading == "Sweep" or (
+                self.visible_back_control(im) is None
+                and self.fixed_map_toolbar_visible(im)
+                and self.local_page_title(im) != "Choose Army"
+            ):
+                return False
+            labels = [label.strip() for label, _, _ in self.read(im, 840, 1, 1080, 67)]
+            if labels != ["Move"]:
+                return False
         if not self.army_screen(im):
-            return False
-        heading = [label.strip() for label, _, _ in self.read(im, 840, 1, 1080, 67)]
-        if heading != ["Move"]:
             return False
         marker = self.read(im, 770, 245, 1145, 394)
         titles = [(x, y) for label, x, y in marker if self.fort_name_matches(label, name)]
@@ -663,6 +678,8 @@ class Reader:
         return army == 1 and sweep == 1
 
     def army_screen(self, im):
+        if self.local_page_title(im) == "Choose Army":
+            return True
         if self.shared_order_ocr and self.shared_order_header(im):
             return True
         heading = " ".join(text for text, _, _ in self.read(im, 95, 28, 450, 88, scene=self.scene_ocr is not None))
