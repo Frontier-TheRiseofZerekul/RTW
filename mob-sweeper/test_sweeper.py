@@ -2223,6 +2223,30 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.observe_forts_when_idle())
         self.bot.to_map.assert_called_once()
 
+    def test_due_optional_poll_does_not_delay_the_first_owned_fort_survey(self):
+        plan = {**PLAN, "session_id": "fort-home-empty", "forts": {"enabled": True}, "levy": {"enabled": True}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.observer = Mock()
+        driver = RoutingMaintenanceDriver(self, {("levy", None): None}, {})
+        self.bot.maintenance_driver = driver
+        self.bot.open_owned_fort_list = Mock(return_value=None)
+        self.bot.retain_decision_evidence = Mock()
+
+        schedule = self.bot.maintenance.updated_schedule(
+            plan["session_id"], self.bot.revision, "levy", None, TIME - 5, "retry after unreadable menu")
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.assertTrue(self.bot.due_scheduled_maintenance())
+        self.bot.observe_forts_when_idle()
+        self.bot.open_owned_fort_list.assert_called_once()
+
+        self.bot.open_owned_fort_list.reset_mock()
+        schedule = self.bot.maintenance.updated_schedule(
+            plan["session_id"], self.bot.revision, "levy", None, TIME - 5, "levy available", native_deadline=True)
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.assertFalse(self.bot.observe_forts_when_idle())
+        self.bot.open_owned_fort_list.assert_not_called()
+
     def test_empty_search_rechecks_an_unsurveyed_owned_fort_at_the_workflow_wake(self):
         self.bot.plan["forts"] = {"enabled": True}
         self.bot.observer = Mock()

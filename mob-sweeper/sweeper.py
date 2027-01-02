@@ -6359,15 +6359,16 @@ class Sweeper:
             return True
         return False
 
-    def due_scheduled_maintenance(self):
-        """Identify elapsed maintenance timers and bounded retries without inspecting another screen."""
+    def due_scheduled_maintenance(self, *, native_only=False):
+        """Identify elapsed maintenance timers and optionally ignore local retry schedules."""
         session = self.plan.get("session_id")
         if not session or not self.maintenance_driver:
             return False
         kinds, _ = self.maintenance_kinds()
         roster, tasks = self.maintenance_tasks(kinds)
         now = self.now()
-        return any(0 < entry.get("at", 0) <= now for _, entry in self.runnable_maintenance_tasks(roster, tasks))
+        return any(0 < entry.get("at", 0) <= now and (not native_only or entry.get("native_deadline") is True)
+                   for _, entry in self.runnable_maintenance_tasks(roster, tasks))
 
     def observe_forts_when_idle(self, *, continue_only=False):
         """Resume verified fort work before starting another optional idle visit."""
@@ -6383,7 +6384,8 @@ class Sweeper:
             if not self.unsurveyed_owned_forts(catalog):
                 return False
             surveys = catalog.get("surveys", [])
-        if continue_only or self.due_scheduled_maintenance() or self.deferred_maintenance_at(12) is not None:
+        if (continue_only or self.due_scheduled_maintenance(native_only=True)
+                or self.deferred_maintenance_at(12) is not None):
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             page = self.open_owned_fort_list(self.last_im)
