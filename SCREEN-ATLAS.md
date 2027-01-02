@@ -1,0 +1,34 @@
+# RTA screen atlas
+
+RTA recognizes screens from the current BlueStacks frame. Text crops are in the reader's reference coordinates and are scaled to the actual frame. An action that can spend, train, equip, heal or march also needs the current action frame and a durable intent. Re-read the resulting screen before any further action. The same frame can supply several observations until an input invalidates it.
+
+| Screen or state | Visible evidence and reader | Navigation to the overworld |
+| --- | --- | --- |
+| Neutral world map | World toolbar with at least two recognized labels, no open land card, Search or lingering army footer. `world_map_menu_visible`, `map_selection`, `search_scene` | Already on the map. For settlement-centered work, verify the owner and coordinate through `go_anchor("home")`. |
+| Own settlement selected | Centered settlement owner, matching coordinate and settlement card. `map_selection`, `centered_land_details`, `go_anchor` | Stay on the map. Enter only for a task that needs the settlement interior. |
+| Other settlement or land selected | Land, power, owner or March card without a verified sweep identity. `map_selection` | Treat as a map variant. Select the verified home control for settlement work or the visible Search control for mob work. |
+| Mob result focused | Mobs panel, search origin and level, current index and displayed count, visible target focus. `panel`, `search_focus_ready` | Keep the native cursor while searching. For map-only work, dismiss the positively recognized Search panel and verify the map. |
+| Mob search configuration or empty result | Mobs tab, starting point, level slider and Search. Native no-result message or verified zero count records scope exhaustion. `mob_search_panel_ready`, `panel` | Use the Search panel only from the currently verified scope. No lower retry follows an empty upper-bound search in that scope. |
+| Other native Search tab | Map toolbar and positive non-Mobs Search classification. `map_screen` | Switch to Mobs when searching. Dismiss the verified panel for map-only work. |
+| Mob tile card | Named mob, level and coordinates with native Sweep card. `card` | Use the map route for settlement work. Open Choose Army only for an eligible unreserved target. |
+| Choose Army | Exact title, visible roster, current selected highlight, target identity and live order quote. `fixed_screen_heading`, `visible_army_rows`, `sweep_target`, `order` | One Back, then wait for Search or map and the disappearance of the order footer. Preserve Search when another candidate is due. |
+| Army order closing | Map background or lost title with an order footer still visible. `army_order_footer_visible` | Wait for a settled map or Search. Avoid another Back or a map tap while the footer remains. |
+| Outside commander rail | Portrait and native timer visible together. Status mark distinguishes outbound, victory return, defeat return and draw when recognized. `march_rail`, `march_shortcut_status` | Map is usable. Process due commanders without watching each detail panel. |
+| Bound march detail or return | Exact commander, target, destination and timer. `observed_sweeping_marches`, `observed_return` | Close detail using the verified route or leave the map available for other commanders. |
+| Notifications and battle report | Notification header and exact current sweep completion cue. Battle detail ties outcome to commander, tile and time. `battle_detail`, `check_reports` | Use verified Back to the map. Enter only for a matching fresh completion. |
+| Battle chart | Exact battle details and chart control. `battle_chart`, chart reader and close transition | Close the chart to its parent report, then use the verified map route. |
+| Settlement interior | Main Hall label in the known town region. `GameMaintenance.settlement` | Back once, then verify map or restored Search. |
+| Settlement Army | Army heading, exact selected commander, native command gauge and Outfit. `outfit_commander`, `army_refill_state`, `GameMaintenance.open` | Back to the verified settlement interior. |
+| Outfit draft | Exact selected commander and positioned troops, reserve labels and native save or exit control. `outfit_reserve_status`, `leave_outfit` | Use the known Outfit exit route. Receipt handling owns any submitted change. |
+| Native Auto refill prompt | Distinct native Auto prompt body, Cancel and OK in expected positions. `army_auto_confirmation` | Cancel a verified unsubmitted prompt for navigation, then return Army → settlement → map. OK belongs to the exact refill intent. |
+| Apothecary idle or draft | Apothecary heading, capacity, Select All or Treat and the native grain/time quote. `apothecary_capacity`, `treatment_footer` | Back to the settlement, then map. A native draft is separate from an active queue. |
+| Apothecary active | Active treatment and countdown tied to the newly accepted draft. `active_treatment`, `heal_receipt` | Leave the timer running and recover to the map. |
+| Treatment Speed+ | Positive menu recognition and item inventory. `treatment_speed_inventory`, `close_speedup` | Close to Apothecary, then settlement and map. |
+| Barracks | Barracks heading and current training card. `GameMaintenance.open`, `barracks_card` | Back to the settlement and then map. |
+| Conscript | Conscript heading, native queue, named troop and proposed quantity/cost. `conscript_status` | Back once. Verify Barracks or the exact unsent-draft discard modal. |
+| Unsubmitted Conscript exit modal | Exact Tip body asking to exit with units about to be conscripted, paired Cancel and OK. `conscript_exit_button` | Choose the exact discard control only when no submission is pending. Verify Barracks, settlement and map. |
+| Gold Levy and return speedup offer | Positive native offer and quote recognition. Capability depends on the live adapter and effective plan. | Close only the recognized offer or use verified Back. A discovered offer is separate from a qualified payment action. |
+| Unknown or nested screen | No supported scene anchor. A visually verified top-left Back with a changed header can establish navigation progress. `visible_back_control`, `recover_with_visible_back` | Check pending intents first. Use one verified Back per changed header. A repeated header or missing Back keeps the evidence and ends that route. |
+
+`leave_known_screen`, `to_map` and the maintenance adapter share the verified return surfaces. `recover_stalled_workflow` can instead advance the current native Search result and hand the new cursor to the scheduler. This keeps target search useful after a ten-second interruption. The known order-footer transition, nested Back path, native cursor advance, current battle cue and exact Conscript discard are covered in `test_sweeper.py` and `test_maintenance_live.py`. Live-only image artifacts are kept locally and can be supplied to the corresponding replay fixtures.
+

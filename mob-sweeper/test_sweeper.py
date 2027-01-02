@@ -1758,7 +1758,7 @@ class SweepTests(unittest.TestCase):
         self.bot.select_order = lambda frame, commander, mob, **quote_limits: frame
         self.bot.commit_dispatch = Mock(return_value="error")
         self.bot.leave_army_search = Mock()
-        self.assertEqual(self.bot.try_send(MOB), "error")
+        self.assertEqual(self.bot.try_send(MOB), "unreadable")
         self.bot.leave_army_search.assert_called_once_with("armies")
         self.assertEqual(self.device.taps, [s.SWEEP])
         self.assertNotIn("pending", self.journal())

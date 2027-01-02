@@ -514,7 +514,11 @@ class MaintenanceFlow:
         self.path, self.binding, self.now = path, binding, now
         self.data = read_object(path, {"pending": None, "receipts": [], "sessions": {}})
         self.data.setdefault("schedule", None)
-        if (set(self.data) != {"pending", "receipts", "sessions", "schedule"} or not isinstance(self.data["receipts"], list)
+        self.data.setdefault("unresolved", [])
+        if (set(self.data) != {"pending", "receipts", "sessions", "schedule", "unresolved"}
+                or not isinstance(self.data["unresolved"], list)
+                or any(not valid_intent(row) or row["binding"] != self.binding for row in self.data["unresolved"])
+                or not isinstance(self.data["receipts"], list)
                 or not isinstance(self.data["sessions"], dict)
                 or any(not valid_session(row) for row in self.data["sessions"].values())
                 or any(not valid_intent(row) or not isinstance(row.get("proof"), dict) for row in self.data["receipts"])
@@ -533,8 +537,46 @@ class MaintenanceFlow:
         return {**empty_totals(), **session.get("totals", {})}
 
     def save(self, data):
+        data.setdefault("unresolved", self.data["unresolved"])
         atomic_json(self.path, data)
         self.data = data
+
+    def unresolved_for(self, kind, subject):
+        for intent in self.data["unresolved"]:
+            pending_kind = intent["kind"]
+            if kind in ("refill", "recall_speedup") and pending_kind in ("refill", "recall_speedup"):
+                if normalized(intent["commander"]) == normalized(subject or ""):
+                    return intent
+            elif kind in ("heal", "owned_speedup") and pending_kind in ("heal", "owned_speedup"):
+                return intent
+            elif kind == pending_kind and (kind != "training" or intent["queue_id"] == subject):
+                return intent
+        return None
+
+    def isolate_pending(self):
+        """Reserve the affected action while permitting independent maintenance."""
+        intent = self.pending
+        if (intent is None or intent["binding"] != self.binding or intent.get("receipt_misses", 0) < 2):
+            return False
+        self.save({**self.data, "pending": None, "unresolved": [*self.data["unresolved"], intent]})
+        return True
+
+    def budget_totals(self, session_id):
+        totals = deepcopy(self.totals(session_id))
+        for intent in self.data["unresolved"]:
+            if intent["session_id"] != session_id:
+                continue
+            if intent["kind"] == "training":
+                add_counts(totals["training_spend"], intent["spend"])
+                add_counts(totals["trained"], {intent["troop"]: intent["quantity"]})
+            elif intent["kind"] == "recall_speedup":
+                if intent.get("payment") == "gems":
+                    totals["recall_gems"] += intent["gem_cost"]
+                else:
+                    totals["recall_speedups"] += 1
+            elif intent["kind"] == "refill":
+                totals["refill_units"] += intent["max_gain"] if intent.get("native") else sum(intent["allocation"].values())
+        return totals
 
     def schedule(self, session, revision):
         scope = {"binding": self.binding, "session_id": session, "revision": revision}
@@ -593,7 +635,9 @@ class MaintenanceFlow:
         session = plan.get("session_id")
         if driver is None or kind not in driver.kinds or not name(session):
             return "adapter or session unavailable"
-        totals = self.totals(session)
+        if self.unresolved_for(kind, subject) is not None:
+            return "earlier submission for this action still needs an exact receipt"
+        totals = self.budget_totals(session)
         levy = plan.get("levy", {})
         if kind == "levy":
             if not levy.get("enabled"):

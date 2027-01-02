@@ -85,6 +85,33 @@ class FlowTests(unittest.TestCase):
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
 
+    def test_unverified_training_holds_only_its_queue_and_allows_heal_after_restart(self):
+        driver = FixtureDriver(self, "training", TRAINING, None)
+        original = self.journal()
+        self.assertEqual(original.step("training", PLAN, "revision-a", driver, lambda: None,
+                                       subject="upper_left"), "pending maintenance has no exact receipt")
+        self.assertFalse(original.isolate_pending())
+        self.clock += 45
+        self.assertEqual(original.reconcile(driver), "pending maintenance has no exact receipt")
+        attempted = original.pending
+        self.assertTrue(original.isolate_pending())
+
+        restarted = self.journal()
+        self.assertIsNone(restarted.pending)
+        self.assertEqual(restarted.unresolved_for("training", "upper_left"), attempted)
+        self.assertIsNone(restarted.unresolved_for("training", "upper_right"))
+        self.assertEqual(restarted.totals("test")["training_spend"], {})
+        self.assertEqual(restarted.budget_totals("test")["training_spend"], {"grain": 12})
+        self.assertEqual(restarted.step("training", PLAN, "revision-a", driver, lambda: None,
+                                        subject="upper_left"),
+                         "earlier submission for this action still needs an exact receipt")
+        self.assertEqual(driver.inputs, ["training"])
+
+        healer = FixtureDriver(self, "heal", HEAL, HEAL_PROOF)
+        self.assertEqual(restarted.step("heal", PLAN, "revision-a", healer, lambda: None), "maintenance verified")
+        self.assertEqual(healer.inputs, ["heal"])
+        self.assertEqual(self.journal().data["unresolved"], [attempted])
+
     def test_guardian_alias_cannot_bypass_refill_floors_or_split_stock(self):
         config = {"session_id": "test", "selection": {"include": ["Dáin Ironfoot"]},
                   "troops": {"manual": {"Guardians": 6600}},

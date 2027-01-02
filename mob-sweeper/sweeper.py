@@ -2085,7 +2085,8 @@ class Sweeper:
                 "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
                 "maintenance": {"status": "pending verification" if self.maintenance.pending else
                                 "adapter available" if self.maintenance_driver else "live adapter unavailable",
-                                "pending": self.maintenance.pending, "receipts": maintenance_receipts[-20:],
+                                "pending": self.maintenance.pending, "unresolved": maintenance["unresolved"],
+                                "receipts": maintenance_receipts[-20:],
                                 "unsupported_kinds": sorted(unsupported_maintenance),
                                 "scheduled_checks": maintenance_schedule,
                                 "recent_visits": list(self.maintenance_visits),
@@ -2220,13 +2221,25 @@ class Sweeper:
         return False
 
     def leave_known_screen(self, frame):
-        screen = self.r.screen(frame)
+        if not self.is_current_frame(frame):
+            return None
+        screen = self.search_scene(frame)
+        if screen == "map" and self.r.army_order_footer_visible(frame):
+            frame = self.wait_for_search_surface()
+            if frame is None:
+                return None
+            screen = self.search_scene(frame)
+        if screen == "armies":
+            frame = self.leave_army_search(frame)
+            if frame is None:
+                return None
+            screen = self.search_scene(frame)
         if screen == "map":
             return frame
         if screen in ("search", "other search"):
-            self.tap(pt(900, 560))
-        elif screen in ("armies", "reports"):
-            self.tap(BACK)
+            self.tap(pt(900, 560), verified_frame=frame)
+        elif screen == "reports":
+            self.tap(BACK, verified_frame=frame)
         else:
             return None
         return self.wait_for_screen("map", limit=3)
@@ -2301,11 +2314,16 @@ class Sweeper:
         for n in range(8):
             current = n == 0 and self.frame_current and self.now() - self.last_frame_at <= 1.5
             im = self.last_im if current else self.shot()
-            s = self.r.screen(im)
+            s = self.search_scene(im)
             if s == "map":
-                self.observe_scene(im, s)
-                self.stuck = 0
-                return im
+                ready = self.leave_known_screen(im)
+                if ready is not None and self.search_scene(ready) == "map":
+                    self.observe_scene(ready, s)
+                    self.stuck = 0
+                    return ready
+                if ready is not None:
+                    continue
+                break
             if s in ("search", "other search", "armies", "reports"):
                 ready = self.leave_known_screen(im)
                 if ready is not None:
@@ -2337,23 +2355,11 @@ class Sweeper:
                         self.stuck = 0
                         return ready
                     break
-                if self.last_im is not im:
-                    break
-                txt = self.r.read(im)
-                allt = " ".join(t for t, _, _ in txt).lower()
-                if re.search(r"network|connection|disconnected|reconnect", allt):
-                    b = [(x, y) for t, x, y in txt if t.strip().lower() in ("ok", "confirm", "retry", "reconnect")]
-                    if b:
-                        self.log("Connection message: reconnecting")
-                        self.tap(pt(*b[0]), 10)
-                        continue
-                # Unknown screens never license blind back taps.
                 break
         self.stuck += 1
-        cv2.imwrite(P("stuck.jpg"), self.last_im)
-        self.log("Unknown screen, saved as stuck.jpg. Waiting before trying again.")
-        self.report("stuck: unknown screen, see stuck.jpg")
-        self.wait(min(120, 20 * self.stuck))
+        self.retain_decision_evidence("navigation-refused", "no verified route to the map")
+        self.log("No verified route from the current screen to the world map")
+        self.report("world map recovery unverified")
         return None
 
     # -- one-off commands
@@ -4552,14 +4558,19 @@ class Sweeper:
         if self.status_tasks is None:
             return "Awaiting observation", "Waiting for the scheduler to check this action", {}
         subjects = [subject or "" for action, subject in self.status_tasks if action == kind]
+        blocked = {subject or "Last check": "Earlier submission has no exact receipt"
+                   for subject in subjects if self.maintenance.unresolved_for(kind, subject)}
+        if subjects and len(blocked) == len(subjects):
+            return "Pending verification", "Earlier submission reserved this action", blocked
+        subjects = [subject for subject in subjects if (subject or "Last check") not in blocked]
         if not subjects:
             reason = {"refill": "No named or verified automatic commander is eligible for a refill check",
                       "recall_speedup": "No verified return route is eligible for a speedup check"}
             return "Waiting", reason.get(kind, "No eligible subject for the current plan"), {}
         checks = schedule.get(kind, {})
         outcomes = {subject: checks.get(subject, {}) for subject in subjects}
-        details = {subject or "Last check": entry.get("reason", "No observation yet")
-                   for subject, entry in outcomes.items() if subject or entry}
+        details = {**blocked, **{subject or "Last check": entry.get("reason", "No observation yet")
+                                for subject, entry in outcomes.items() if subject or entry}}
         if all(entry.get("at", 0) > now for entry in outcomes.values()):
             return "Waiting", "Scheduled after the last observed check", details
         return "Inspection due", "Needs a current screen observation and policy check", details
@@ -4586,14 +4597,14 @@ class Sweeper:
                 self.action_allowed()
                 self.maintenance.defer_pending_receipt()
                 reason = f"maintenance receipt check deferred: {error}"
+            if self.maintenance.isolate_pending():
+                reason = f"{reason}; affected action reserved, independent maintenance can continue"
             if self.maintenance.pending:
                 self.next_maintenance_check = self.maintenance.pending["receipt_retry_at"]
             self.observe_maintenance(kind, subject, reason)
             self.report(reason)
             if not self.leave_maintenance(driver):
-                self.report("maintenance screen did not return to the map")
-                self.finished_once, self.exit_code = True, 1
-                return True
+                raise ScreenStalled("maintenance receipt check did not return to the map")
             return False
 
         kinds, unsupported = self.maintenance_kinds()
@@ -4619,6 +4630,7 @@ class Sweeper:
                     "recall_speedup": sorted(roster["return_routes"]), "levy": (None,)}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
         self.status_tasks = tasks
+        tasks = [task for task in tasks if self.maintenance.unresolved_for(*task) is None]
 
         def due(task):
             return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
@@ -4666,9 +4678,7 @@ class Sweeper:
                                             "ocr_calls": getattr(self.r, "ocr_calls", 0) - initial_ocr_calls,
                                             "checks": visited, "map_restored": recovered})
             if not recovered:
-                self.report("maintenance check stopped; sweep screen not verified")
-                self.finished_once, self.exit_code = True, 1
-                return True
+                raise ScreenStalled("maintenance check did not return to a verified sweep screen")
         pending = self.maintenance.pending
         self.next_maintenance_check = (pending.get("receipt_retry_at") if pending
                                        else min((due(task) for task in tasks), default=None))
@@ -5690,7 +5700,11 @@ class Sweeper:
                 try:
                     with self.watch_screen("workflow recovery", 16):
                         recovered = self.recover_stalled_workflow()
-                except ScreenStalled:
+                except ObserverUnavailable as error:
+                    self.log(str(error))
+                    self.report("stopped: observer evidence incomplete")
+                    return 1
+                except (ScreenStalled, InputNotInvoked):
                     recovered = False
                 except ControlChanged:
                     continue
