@@ -3023,6 +3023,10 @@ class Sweeper:
                 else:
                     self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
                     power = self.r.target_power(im)
+                    if defense_limit is not None and type(power) is int and power > defense_limit:
+                        self.log(f"Sweep skipped at {mob[1]}: defender power {power:,} exceeds {defense_limit:,}")
+                        self.leave_army_search(im)
+                        return "skip"
                     difficulty = self.r.encounter_difficulty(im)
                     why, score = self.matchup(row, mob, power, cost, secs, difficulty)
                     if why:

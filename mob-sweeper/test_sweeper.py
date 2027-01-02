@@ -1078,6 +1078,21 @@ class SweepTests(unittest.TestCase):
         self.bot.select_order.assert_not_called()
         self.assertIsNone(self.journal().get("pending"))
 
+    def test_defender_revealed_after_one_selection_rejects_the_target_for_all_armies(self):
+        s.write_json("plan.json", {**PLAN, "safety": {"max_defender_power": 59_381,
+                                                     "allowed_difficulties": ["Evenly matched"]}})
+        self.bot.reload()
+        self.device.frame = "map"
+        self.reader.target_power = Mock(side_effect=[None, 89_800])
+        self.bot.select_order = Mock(return_value="armies")
+        self.bot.leave_army_search = Mock()
+
+        self.assertEqual(self.bot.try_send(MOB), "skip")
+        self.assertEqual(self.device.taps, [s.SWEEP])
+        self.bot.select_order.assert_called_once()
+        self.bot.leave_army_search.assert_called_once_with("armies")
+        self.assertIsNone(self.journal().get("pending"))
+
     def test_disabled_difficulty_filter_accepts_only_an_otherwise_exact_safe_quote(self):
         safety = {"difficulty_filter_enabled": False, "max_defender_power": 60_000,
                   "min_power_percent_of_defender": 105}
