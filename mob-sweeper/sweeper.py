@@ -3697,6 +3697,8 @@ class Sweeper:
             moved = (self.scroll_armies(names, up=scroll_up, needed_counts=clipped_counts)
                      if clipped_counts else self.scroll_armies(names, up=scroll_up))
             if moved is None:
+                # A scroll may settle without another row, but its final frame supersedes the old page.
+                im = self.last_im
                 break
             im = moved
             page += 1

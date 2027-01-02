@@ -2436,6 +2436,35 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(s.Reader.army_troop_count(tokens, 685))
         self.assertIsNone(s.Reader.army_troop_count([*tokens, ("3,159", 389, 260)], 128))
 
+    def test_army_scroll_endpoint_leaves_from_the_current_frame_and_preserves_search(self):
+        s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"],
+                                                   {"commander": "Balin"}, {"commander": "Gimli"}]})
+        self.bot.reload()
+        self.device.frame = "map"
+        self.reader.screen = lambda frame, fast=True: "armies" if frame == "scroll endpoint" else frame
+        self.reader.armies = lambda _: [{**ROW, "stamina": 0},
+                                       {**ROW, "name": "Balin", "y": 302, "stamina": 0}]
+        tap = self.device.tap
+
+        def return_to_search(x, y):
+            tap(x, y)
+            if (x, y) == s.BACK:
+                self.device.frame = "search"
+
+        def reach_endpoint(*_args, **_kwargs):
+            self.device.frame = "scroll endpoint"
+            self.bot.shot()
+            return None
+
+        self.device.tap = return_to_search
+        self.bot.scroll_armies = Mock(side_effect=reach_endpoint)
+
+        self.assertEqual(self.bot.try_send(MOB), "busy")
+        self.bot.scroll_armies.assert_called_once()
+        self.assertEqual(self.device.taps, [s.SWEEP, s.BACK])
+        self.assertEqual(self.bot.last_im, "search")
+        self.assertIsNone(self.journal().get("pending"))
+
     def test_clipped_troop_count_allows_one_scroll_before_commander_evaluation(self):
         s.write_json("plan.json", {**PLAN, "sweep": [{**PLAN["sweep"][0], "min_troops": 6000}]})
         self.bot.reload()
