@@ -88,7 +88,7 @@
   "training": {
     "enabled": false,
     "queues": [
-      "barracks-1"
+      "upper_left"
     ],
     "include": [
       "Militia",

@@ -94,7 +94,7 @@ class GameMaintenance:
         check_control()
         frame = self.frame()
         if self.opened is None:
-            return self.reader.screen(frame) == "map"
+            return self.accept_already_on_map(frame)
         if self.opened == "Treatment Speed+":
             frame = self.close_speedup(frame)
             if frame is None:
@@ -119,7 +119,7 @@ class GameMaintenance:
             if not self.settlement(frame):
                 return self.accept_already_on_map(frame)
             self.bot.tap(self.back)
-            if self.bot.wait_for_screen("map", limit=5) is None:
+            if self.bot.wait_for_search_surface() is None:
                 return False
         self.opened = None
         return True
@@ -139,7 +139,7 @@ class GameMaintenance:
         return self.return_to_sweep(self.bot.action_allowed)
 
     def accept_already_on_map(self, frame):
-        if self.reader.screen(frame) != "map":
+        if self.bot.search_scene(frame) not in ("map", "search") or self.reader.army_order_footer_visible(frame):
             return False
         self.opened = None
         return True

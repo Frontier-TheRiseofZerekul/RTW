@@ -65,6 +65,15 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.last_im = frame
         self.bot.last_frame_at = self.clock
 
+    def test_maintenance_deferral_preserves_a_verified_native_search_panel(self):
+        self.scene("Mobs search")
+        self.bot.search_scene.return_value = "search"
+        self.reader.army_order_footer_visible.return_value = False
+        self.assertTrue(self.driver.return_to_sweep(self.bot.action_allowed))
+        self.reader.army_order_footer_visible.return_value = True
+        self.assertFalse(self.driver.return_to_sweep(self.bot.action_allowed))
+        self.bot.tap.assert_not_called()
+
     def simulate_heal(self, next_frame, occupancy=0.22):
         self.scene("idle")
         self.driver.open = Mock(side_effect=lambda _: self.bot.last_im)

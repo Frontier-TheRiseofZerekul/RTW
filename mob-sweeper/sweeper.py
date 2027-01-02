@@ -369,6 +369,18 @@ class Reader:
         """Match the exact settlement label over the center of the world map."""
         return self.centered_settlement_label(im, owner) is not None
 
+    def centered_land_details(self, im):
+        """Identify the map's centered Power Land card and its close affordance."""
+        tokens = self.read(im, 520, 310, 915, 740)
+        if not any(re.fullmatch(r"(?:\d+\s+)?Power Land", text.strip()) for text, _, _ in tokens):
+            return None
+        points = [(x, y) for text, x, y in tokens if text.strip() in {"X", "×"}
+                  and 785 <= x <= 900 and 345 <= y <= 435]
+        coordinates = [tuple(map(int, match.groups())) for text, _, y in tokens if 625 <= y <= 735
+                       and (match := re.fullmatch(r"\((\d{1,4})\s*,\s*(\d{1,4})\)", text.strip()))]
+        return (coordinates[0] if len(coordinates) == 1 else None,
+                points[0] if len(points) == 1 else None)
+
     def centered_settlement_label(self, im, owner):
         labels = self.read(im, 620, 154, 1000, 230)
         expected = owner.strip().casefold()
@@ -1624,7 +1636,8 @@ class Sweeper:
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
                 "observer": self.observer.status() if self.observer else None,
-                "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
+                "requested_concurrency": requested_concurrency,
+                "confirmed_concurrency": sum(march["eta_at"] > t for march in active),
                 "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
@@ -2123,6 +2136,17 @@ class Sweeper:
         frame = self.leave_known_screen(frame)
         if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
             return None
+        land = self.r.centered_land_details(frame)
+        if land is not None:
+            coordinates, close = land
+            if close is None or not self.local_scope_allows(coordinates):
+                return None
+            self.tap(pt(*close), verified_frame=frame)
+            frame = self.wait_for(lambda image: self.search_scene(image) == "map"
+                                  and self.r.world_map_menu_visible(image)
+                                  and self.r.centered_land_details(image) is None, limit=4)
+            if frame is None:
+                return None
         self.input(self.d.swipe, pt(955, 407), pt(685, 489), 300, verified_frame=frame)
         self.map_pans += 1
         frame = self.wait_for_search_surface()
@@ -4384,7 +4408,7 @@ def show_status(watch=False):
                 pending = report["pending_dispatch"]
                 print(f"Awaiting verification: {pending['commander']} at {pending['coordinates']}")
             if report.get("confirmed_marches"):
-                print(f"Confirmed active marches: {len(report['confirmed_marches'])}")
+                print(f"Confirmed outbound marches: {report.get('confirmed_concurrency', 0)}")
             maintenance = report.get("maintenance", {})
             levy = maintenance.get("levy", {})
             if levy.get("status") and levy["status"] != "disabled":

@@ -76,6 +76,9 @@ class Reader:
     def map_selection(self, frame):
         return "neutral", None
 
+    def centered_land_details(self, frame):
+        return None
+
     def castle_icon(self, frame):
         return False
 
@@ -1084,6 +1087,30 @@ class SweepTests(unittest.TestCase):
                     self.bot.probe.assert_called_once_with("current", 40)
                 else:
                     self.bot.probe.assert_not_called()
+
+    def test_empty_search_recovery_closes_the_exact_land_card_before_dragging(self):
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.device.frame = "search"
+        self.bot.shot()
+        self.reader.panel = lambda frame: (40, FIXTURE_HOME, None, None)
+        self.reader.world_map_menu_visible = lambda frame: True
+        self.reader.centered_land_details = lambda frame: ((316, 480), (834, 392)) if frame == "land card" else None
+        self.device.swipe = Mock(side_effect=lambda *args: self.assertEqual(self.device.taps, [s.pt(834, 392)]))
+
+        def capture(frame):
+            self.device.frame = frame
+            return self.bot.shot()
+
+        self.bot.leave_known_screen = lambda frame: capture("land card")
+        self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := capture("map")) else None
+        self.bot.wait_for_search_surface = lambda: capture("map")
+        self.bot.open_search = Mock(return_value=None)
+
+        self.assertIsNone(self.bot.probe_nearby_after_empty(40))
+        self.assertEqual(self.device.taps, [s.pt(834, 392)])
+        self.device.swipe.assert_called_once()
+        self.bot.open_search.assert_called_once_with(40, frame="map")
 
     def test_local_session_resume_uses_verified_nearby_selection_without_reentering_castle(self):
         s.write_json("plan.json", {**PLAN, "session_id": "resuming", "local_search_radius": 15})
@@ -2680,6 +2707,16 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_CENTERED_LAND_FIXTURE"), "saved centered land card was not supplied")
+    def test_power_land_close_is_exact_on_retained_search_transition(self):
+        frame = s.cv2.imread(os.environ["RTW_CENTERED_LAND_FIXTURE"])
+        self.assertIsNotNone(frame)
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+        coordinates, (x, y) = reader.centered_land_details(frame)
+        self.assertEqual(coordinates, (568, 930))
+        self.assertAlmostEqual(x, 834, delta=4)
+        self.assertAlmostEqual(y, 392, delta=4)
+
     @unittest.skipUnless(os.getenv("RTW_ARMY_EXIT_FIXTURES"), "saved army exit and search frames were not supplied")
     def test_live_back_transition_footer_disappears_only_on_settled_scene(self):
         root = Path(os.environ["RTW_ARMY_EXIT_FIXTURES"])
