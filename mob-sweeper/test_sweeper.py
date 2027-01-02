@@ -1749,17 +1749,10 @@ class SweepTests(unittest.TestCase):
         self.reader.panel = lambda frame: (
             39 if frame == "initial search" else 40, FIXTURE_HOME, None, None
         )
-        self.reader.mob_search_panel_ready = lambda frame: frame == "adjusted search"
-        self.bot.wait_for_screen = Mock(return_value="initial search")
-        observations = iter(("mob menu", "adjusted search"))
-
-        def observe(predicate, limit=5):
-            frame = next(observations)
-            return frame if predicate(frame) else None
-
-        self.bot.wait_for = Mock(side_effect=observe)
+        self.reader.mob_search_panel_ready = lambda frame: frame in ("initial search", "adjusted search")
+        self.device.shot = Mock(side_effect=("mob menu", "initial search", "adjusted search"))
         self.assertEqual(self.bot.open_search(40), 40)
-        self.assertEqual(self.bot.wait_for.call_count, 2)
+        self.assertEqual(self.device.shot.call_count, 3)
         self.assertEqual(self.device.taps, [s.SEARCH, s.MOBS, s.PLUS])
 
     def test_search_ceiling_accepts_fresh_unchanged_native_level_at_same_origin(self):
