@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, validate_plan
+from maintenance import fort_reinforcement_plan
 from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, confirmation, empty_totals, proposal
 
 
@@ -222,6 +223,50 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(flow.data["receipts"][-1]["proof"]["estimated_max_gain"], 0)
         self.assertEqual(driver.inputs, ["refill"])
 
+
+    def test_fort_refill_keeps_an_empty_original_slot_with_two_replacements(self):
+        army = {"A": 0, "B": 20, "C": 30}
+        stock = {"A": 0, "B": 0, "C": 0, "D": 100, "E": 100}
+        costs = {"A": 1, "B": 1, "C": 1, "D": 2, "E": 1}
+        policy = {"include": ["D", "E"], "auto_fill": True}
+        draft = fort_reinforcement_plan(policy, 300, army, stock, costs, ["D", "E"], None, 3)
+        self.assertEqual(draft, {"anchor": "a", "remove": {"b": 20, "c": 30},
+                                 "allocation": {"d": 100, "e": 100}, "formation": {"a": 0, "d": 100, "e": 100}})
+        plan = validate_plan({"session_id": "test", "troops": policy, "selection": {"include": ["Balin"]}})
+        # The displayed draft and accepted formation govern when the native fill is partial.
+        observed = {"native_fort": True, "ready": True, "in_town": False, "commander": "Balin", "fort": [100, 200],
+                    "complete_roster": True, "reinforce_enabled": True, "capacity": 300, "formation_slots": 3,
+                    "army": army, "stock": stock, "command_cost": {}, "eligible": ["D", "E"],
+                    "selection": {"D": 75, "E": 80}, "retained_slot": "A", "formation_draft": {"A": 0, "D": 75, "E": 80}}
+        proof = {"native_saved": True, "commander": "Balin", "fort": [100, 200], "army": observed["formation_draft"]}
+        driver = FixtureDriver(self, "refill", observed, {**proof, "fort": [100, 201]})
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="balin"),
+                         "pending maintenance has no exact receipt")
+        self.assertEqual(flow.pending["anchor"], "a")
+        driver.frame = proof
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        self.assertEqual(self.journal().totals("test")["refill_units"], 155)
+        self.assertEqual(driver.inputs, ["refill"])
+        for bad in ({"retained_slot": "D"}, {"formation_draft": {"D": 75, "E": 80}},
+                    {"stock": {**stock, "B": 1}}, {"stock": {name: count for name, count in stock.items() if name != "B"}},
+                    {"reinforce_enabled": False}, {"complete_roster": False}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
+
+    def test_fort_draft_preserves_stocked_slots_and_can_use_a_partial_native_fill(self):
+        base = {"A": 10, "B": 20, "C": 30}
+        costs = dict.fromkeys("ABCDE", 1)
+        for stock, removed in (({"A": 2, "B": 3, "C": 0, "D": 7, "E": 0}, {"c"}),
+                               ({"A": 2, "B": 0, "C": 0, "D": 7, "E": 6}, {"b", "c"})):
+            with self.subTest(removed=removed):
+                draft = fort_reinforcement_plan({"auto_fill": True}, 100, base, stock, costs, ["D", "E"], None, 3)
+                self.assertEqual(set(draft["remove"]), removed)
+                self.assertEqual(draft["anchor"], "a")
+                self.assertEqual(draft["formation"]["a"], 10)
+                self.assertEqual(draft["allocation"]["d"], 7)
+        with self.assertRaisesRegex(ValueError, "required stock"):
+            fort_reinforcement_plan({"manual": {"D": 30}}, 100, base, stock, costs, ["D", "E"], None, 3)
 
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},

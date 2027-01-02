@@ -928,6 +928,11 @@ class Reader:
                     "individual_queue_state": None}
         if self.find_text(im, r"^Conscript$", (115, 23, 550, 102)):
             return self.conscript_status(im)
+        if self.find_text(im, r"^Reinforce$", (115, 23, 550, 102)):
+            # Retain the native menu layout for qualification. A title alone cannot bind an army or a draft.
+            return {"panel": "fort_reinforce", "draft_verified": False,
+                    "visible_fields": [{"text": text, "position": [round(x), round(y)]}
+                                       for text, x, y in self.read(im, 95, 100, 1395, 814)]}
         outfit = self.outfit_reserve_status(im)
         if outfit is not None:
             return {**outfit, "draft_allocation": None, "outfit_field_text": self.outfit_field_evidence(im)}
@@ -6295,7 +6300,8 @@ def main(argv=None):
                         help="Start an observed sweep in the configured radius around this settlement")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
-    modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
+    modes.add_argument("--inspect-maintenance", action="store_true",
+                       help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, Outfit or Reinforce screen")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     parser.add_argument("--live-maintenance", action="store_true",
@@ -6411,7 +6417,7 @@ def main(argv=None):
             reader = Reader()
             observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
             if observed is None:
-                print("Open the Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen inside Android first. No input was sent.")
+                print("Open Barracks, Conscript, Apothecary, Treatment Speed+, Outfit or Reinforce first. No input was sent.")
                 return 1
             print(json.dumps(observed, indent=2))
             return 0

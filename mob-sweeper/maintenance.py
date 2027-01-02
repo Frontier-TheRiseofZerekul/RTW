@@ -263,7 +263,7 @@ def choose_owned_recall_item(rules, inventory, remaining_seconds):
                default=None)
 
 
-def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):
+def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining, *, allow_partial=False):
     """Plan increments using verified inventory, capacity, and an exact refill budget."""
     shares = troop_policy(policy)
     integer(capacity, 1, 100_000, "verified army command capacity")
@@ -315,7 +315,12 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
         if not remainder and needed <= available_units:
             increments[name] = increments.get(name, 0) + needed
             return increments
+        if allow_partial:
+            increments[name] = increments.get(name, 0) + available_units
+            return increments
     if len(candidates) <= 1:
+        if allow_partial:
+            return increments
         raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
 
     # Within each command-cost residue, keep the best prior state in the window
@@ -344,7 +349,9 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
                     chosen[slot] = units - options[0][0]
         best = updated
         steps.append((name, cost, chosen))
-    if left >= len(best) or best[left] == unreachable:
+    if allow_partial:
+        left = next(index for index in range(len(best) - 1, -1, -1) if best[index] < unreachable)
+    elif left >= len(best) or best[left] == unreachable:
         raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
     for name, cost, chosen in reversed(steps):
         taken = chosen[left]
@@ -352,6 +359,49 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
             increments[name] = increments.get(name, 0) + taken
             left -= taken * cost
     return increments
+
+
+def fort_reinforcement_plan(policy, capacity, original, stock, costs, eligible, unit_limit, slots):
+    """Build a fort draft while preserving one original type entry, including an empty entry."""
+    original = troop_counts(original, "fort formation")
+    stock = troop_counts(stock, "fort reserves")
+    costs = troop_counts(costs, "fort command costs")
+    troop_policy(policy)
+    integer(capacity, 1, 100_000, "fort command capacity")
+    integer(slots, len(original), 1_000_000, "observed fort formation slots")
+    if not original:
+        raise ValueError("no original fort slot is available to retain")
+    eligible = {troop_key(troop) for troop in eligible}
+    excludes = {troop_key(troop) for troop in policy.get("exclude", ())}
+    required = ({troop_key(troop) for troop in policy.get("include", ())}
+                | {troop for troop, count in troop_counts(policy.get("manual", {}), "troop targets").items() if count}
+                | {troop_key(troop) for troop in policy.get("ratios", {})})
+    retained = {troop: count for troop, count in original.items()
+                if troop not in excludes and (stock.get(troop) != 0 or troop in required)}
+    available_anchors = set(retained) or {troop for troop, count in original.items()
+                                        if troop not in excludes or count == 0}
+    if not available_anchors:
+        raise ValueError("no original fort slot satisfies the troop exclusions")
+    anchor = min(available_anchors, key=lambda troop: (stock.get(troop, 0) == 0, original[troop] != 0, troop))
+    retained[anchor] = original[anchor]
+    removable = {troop: count for troop, count in original.items() if troop not in retained}
+    floors = troop_counts(policy.get("reserves", {}), "fort troop reserve floors")
+    available = {troop: number - floors.get(troop, 0) for troop, number in stock.items()
+                 if troop in eligible - excludes and costs.get(troop, 0) > 0 and number > floors.get(troop, 0)}
+    new_required = required - retained.keys()
+    if len(retained) + len(new_required) > slots:
+        raise ValueError("configured troop types exceed the observed fort slots")
+    candidates = set(retained) | new_required
+    optional = sorted(available.keys() - candidates, key=lambda troop: (-available[troop] * costs[troop], troop))
+    open_slots = slots - len(candidates)
+    candidates.update(optional[:open_slots])
+    remaining = min(capacity, sum(available.values())) if unit_limit is None else min(capacity, unit_limit)
+    allocation = allocate_troops(policy, capacity, retained, stock, costs, eligible & candidates,
+                                 remaining, allow_partial=True)
+    if not allocation:
+        return {"anchor": anchor, "remove": {}, "allocation": {}, "formation": original}
+    final = {**retained, **{troop: retained.get(troop, 0) + amount for troop, amount in allocation.items()}}
+    return {"anchor": anchor, "remove": removable, "allocation": allocation, "formation": final}
 
 
 def due_training_slot(queue, now, pending_ids):
