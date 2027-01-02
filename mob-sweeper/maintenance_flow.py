@@ -6,7 +6,7 @@ from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
     eligible_treatment, fort_reinforcement_plan, levy_limit, recall_rules, reconcile_training, required_levy_mode,
-    required_troop_types, training_units_remaining, treatment_grain_budget, troop_override,
+    required_troop_types, training_resource_available, training_units_remaining, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -320,11 +320,9 @@ def native_training_preview(settings, observed, totals):
     remaining = training_units_remaining(settings, totals["trained"])
     if quantity != (target if remaining is None else min(target, remaining)):
         return None
-    available, reserves = observed["resources"], settings.get("resource_reserves", {})
-    spent, budget = totals["training_spend"], settings["max_spend"]
-    if any(value <= 0 or resource not in available or resource not in budget
-           or value > available[resource] - reserves.get(resource, 0)
-           or value > budget[resource] - spent.get(resource, 0) for resource, value in cost.items()):
+    resources, spent = observed["resources"], totals["training_spend"]
+    if any(value <= 0 or value > training_resource_available(settings, resource, resources, spent)
+           for resource, value in cost.items()):
         return None
     return preview
 

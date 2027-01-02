@@ -86,6 +86,28 @@ class FlowTests(unittest.TestCase):
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
 
+    def test_training_spend_caps_are_optional_and_independent_of_resource_reserves(self):
+        plan = deepcopy(PLAN)
+        plan["training"].pop("max_spend")
+        plan = validate_plan(plan)
+        quote = {"troop": "Militia", "quantity": 4, "spend": {"grain": 12, "ore": 8}}
+        observed = {**TRAINING, "resources": {"grain": 59, "ore": 8}, "preview": quote,
+                    "recipes": {"Militia": {"grain": 3, "ore": 2}}}
+        native = {**observed, "verified_ui": True, "training_duration_seconds": 60,
+                  "training_stock_before": 7, "training_position": [.25, .4]}
+        totals = empty_totals()
+        totals["training_spend"] = {"grain": 20_000, "ore": 20_000}
+        for candidate in (observed, native):
+            with self.subTest(native=candidate.get("verified_ui", False)):
+                self.assertEqual(proposal("training", plan, candidate, totals)["spend"], quote["spend"])
+                limited = deepcopy(plan)
+                limited["training"]["max_spend"] = {"grain": 20_011}
+                self.assertIsNone(proposal("training", limited, candidate, totals))
+                limited["training"]["max_spend"]["grain"] += 1
+                self.assertEqual(proposal("training", limited, candidate, totals)["spend"], quote["spend"])
+                self.assertIsNone(proposal("training", plan, {**candidate, "resources": {"grain": 58, "ore": 8}}, totals))
+                self.assertIsNone(proposal("training", plan, {**candidate, "resources": {"grain": 59}}, totals))
+
     def test_isolated_receipt_recovers_native_evidence_without_changing_an_unrelated_pending_action(self):
         trainer = FixtureDriver(self, "training", TRAINING, None)
         flow = self.journal()

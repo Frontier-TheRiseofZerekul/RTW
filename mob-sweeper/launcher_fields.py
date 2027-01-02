@@ -146,7 +146,7 @@ PAGES = {
             "auto_fill": ("Fill roster demand automatically", "bool"),
             "unit_reserves": ("Desired unit reserves", "counts"),
             "resource_reserves": ("Resource reserve floors", "counts"),
-            "max_spend": ("Session resource spend limits", "counts"),
+            "max_spend": ("Optional session resource spend limits", "counts"),
             "max_units": ("Optional session training unit limit", "session_limit"),
         },
     },

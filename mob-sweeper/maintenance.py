@@ -133,8 +133,8 @@ def validate_maintenance(plan):
         text(plan.get("session_id"), "training requires a session_id")
         if any(queue not in TRAINING_POSITIONS for queue in queues):
             raise ValueError("training.queues must use these Barracks positions: " + ", ".join(TRAINING_POSITIONS))
-        if not queues or not training.get("max_spend"):
-            raise ValueError("training needs designated queues and per-session resource limits")
+        if not queues:
+            raise ValueError("training needs designated queues")
 
     levy = plan.get("levy", {})
     budgets = ("max_gems_per_claim", "max_gems_per_session", "gem_reserve")
@@ -463,6 +463,14 @@ def training_units_remaining(config, trained):
     return None if limit is None else max(0, limit - sum(trained.values()))
 
 
+def training_resource_available(config, resource, resources, spent):
+    if resource not in resources:
+        return 0
+    available = resources[resource] - config.get("resource_reserves", {}).get(resource, 0)
+    limit = config.get("max_spend", {}).get(resource)
+    return available if limit is None else min(available, limit - spent.get(resource, 0))
+
+
 def choose_training(config, stock, resources, spent, trained, demand, recipes, *, minimum_batches=None):
     """Return a batch only when costs and reserves for every resource are known."""
     minimum_batches = minimum_batches or {}
@@ -482,13 +490,11 @@ def choose_training(config, stock, resources, spent, trained, demand, recipes, *
             continue
         quantity = need if remaining is None else min(need, remaining)
         cost = recipes[name]
-        if not cost or any(type(amount) is not int or amount <= 0 or resource not in resources
-                           or resource not in config["max_spend"] for resource, amount in cost.items()):
+        if not cost or any(type(amount) is not int or amount <= 0 for amount in cost.values()):
             continue
         for resource, amount in cost.items():
-            pocket = resources[resource] - config.get("resource_reserves", {}).get(resource, 0)
-            allowance = config["max_spend"][resource] - spent.get(resource, 0)
-            quantity = min(quantity, max(0, min(pocket, allowance) // amount))
+            available = training_resource_available(config, resource, resources, spent)
+            quantity = min(quantity, max(0, available // amount))
         if quantity >= minimum_batches.get(name, 1):
             return {"troop": name, "quantity": quantity, "spend": {key: quantity * value for key, value in cost.items()}}
     return None
