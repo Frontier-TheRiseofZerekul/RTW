@@ -376,7 +376,9 @@ class MaintenanceFlow:
             return "pending maintenance has no exact receipt"
         session = intent["session_id"]
         if kind != "refill" and any(row.get("kind") == kind and row.get("binding") == self.binding
-                                    and row.get("queue_id") == intent["queue_id"] and row.get("proof") == proof
+                                    and row.get("queue_id") == intent["queue_id"]
+                                    and (row["proof"] == proof or
+                                         (kind == "recall_speedup" and row["proof"].get("application_id") == proof["application_id"]))
                                     for row in self.data["receipts"]):
             return "pending maintenance receipt was already recorded"
         totals = deepcopy(self.totals(session))

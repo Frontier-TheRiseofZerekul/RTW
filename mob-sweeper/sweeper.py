@@ -554,12 +554,19 @@ class Reader:
                 result[label] = {"selected": nearby[0][0], "wounded": nearby[0][1]}
         return result
 
+    @staticmethod
+    def commander_label(text):
+        label = re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", text.strip())
+        if normalized(label) == "dain lronfoot":
+            return "Dáin Ironfoot"
+        return label
+
     def observed_sweeping_marches(self, im):
         """Bind the focused army's movement card to its named on-map countdown."""
         if self.screen(im) != "map":
             return ()
         card = self.read(im, 1010, 114, 1390, 328)
-        names = [re.sub(r"^[0-9]{1,2}\s*", "", text.strip()) for text, x, y in card
+        names = [self.commander_label(text) for text, x, y in card
                  if 1030 <= x <= 1235 and 136 <= y <= 167
                  and re.fullmatch(r"(?:[0-9]{1,2}\s*)?[^\W\d_][^\d]{1,60}", text.strip())]
         places = []
@@ -572,7 +579,7 @@ class Reader:
         if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination:
             return ()
         overlay = self.read(im, 490, 145, 1000, 620)
-        markers = [(x, y) for text, x, y in overlay if normalized(text) == normalized(names[0])]
+        markers = [(x, y) for text, x, y in overlay if normalized(self.commander_label(text)) == normalized(names[0])]
         if len(markers) != 1:
             return ()
         x, y = markers[0]
@@ -689,8 +696,7 @@ class Reader:
         coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", header)
         names = self.read(im, 532, 341, 853, 388)
         levels = self.read(im, 1070, 341, 1220, 396)
-        commanders = [re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", t.strip())
-                      for t, _, _ in names if re.search(r"[^\W\d_]", t)]
+        commanders = [self.commander_label(t) for t, _, _ in names if re.search(r"[^\W\d_]", t)]
         numeric = [int(match[1]) for t, _, _ in levels if (match := re.match(r"^(\d{1,2})(?:\s|$)", t.strip()))]
         if not (stamp and coords and len(commanders) == 1 and len(numeric) == 1):
             return None
@@ -734,8 +740,7 @@ class Reader:
         if summary is not None:
             ally = self.read(im, 443, 312, 790, 358)
             enemy = self.read(im, 1030, 312, 1250, 363)
-            if not any(normalized(re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", t.strip())) == normalized(summary["commander"])
-                       for t, _, _ in ally):
+            if not any(normalized(self.commander_label(t)) == normalized(summary["commander"]) for t, _, _ in ally):
                 return None
             level = re.compile(rf"^{summary['level']}(?:\s|$)")
             if not any(level.match(t.strip()) for t, _, _ in enemy):
@@ -2297,6 +2302,11 @@ class Sweeper:
             return False
         frame = self.shot()
         observation = self.matching_active_march(frame, pending)
+        if observation is None and self.r.screen(frame) in ("reports", "search", "other search"):
+            frame = self.leave_known_screen(frame)
+            if frame is None:
+                return False
+            observation = self.matching_active_march(frame, pending)
         if observation is None and self.r.screen(frame) == "map":
             shortcuts = getattr(self.r, "active_march_shortcuts", None)
             if shortcuts is not None:
@@ -2329,7 +2339,7 @@ class Sweeper:
                 self.nap(15)
             return
         age = self.now() - pending["attempted_at"]
-        if self.concurrency() > 1 and age < 30:
+        if self.concurrency() > 1 and age < min(120, pending["march_seconds"]):
             with self.watch_screen("outbound confirmation", 12):
                 if self.confirm_active_march(pending):
                     self.report("march independently verified")
@@ -2338,7 +2348,9 @@ class Sweeper:
         if age < first_check:
             self.nap(min(10, first_check - age))
             return
-        if self.check_reports():
+        quick = not self.once and self.concurrency() > 1 and age < min(120, pending["march_seconds"])
+        matched = self.check_reports(quick=True) if quick else self.check_reports()
+        if matched:
             self.report("battle verified")
             return
         stale = age > pending["march_seconds"] + 120

@@ -110,6 +110,27 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "remaining_seconds": 98}}))
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [5, 6]}}))
         self.assertIsNone(confirmation(intent, {**proof, "owned_speedups": 4}))
+        plan["recall_speedups"] = config
+        self.clock = 1000
+        driver = FixtureDriver(self, "recall_speedup", seen, proof)
+        submit = driver.submit
+
+        def submit_then_wait(kind, intent):
+            submit(kind, intent)
+            self.clock = 1003
+
+        driver.submit = submit_then_wait
+        flow = self.journal()
+        self.assertEqual(flow.step("recall_speedup", plan, "revision-a", driver, lambda: None,
+                                   subject="isildur"), "maintenance verified")
+        receipt = flow.data["receipts"][0]
+        pending = {key: value for key, value in receipt.items() if key not in {"proof", "verified_at"}}
+        flow.save({**flow.data, "pending": pending})
+        driver.frame = {**proof, "observed_at": 1005, "job": {**proof["job"], "remaining_seconds": 35}}
+        self.clock = 1005
+        self.assertEqual(self.journal().reconcile(driver), "pending maintenance receipt was already recorded")
+        self.assertEqual(self.journal().totals("test")["recall_speedups"], 1)
+        self.assertEqual(driver.inputs, ["recall_speedup"])
         with self.assertRaises(ValueError):
             validate_plan({**PLAN, "recall_speedups": {"enabled": True}})
 

@@ -867,6 +867,17 @@ class OcrTests(unittest.TestCase):
         card[3] = ("620,700", 1285, 307)
         self.assertEqual(reader.observed_sweeping_marches("map"), ())
 
+    def test_dain_route_normalizes_only_the_observed_letter_variant(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.screen = lambda frame: "map"
+        card = [("Dáin lronfoot", 1130, 149), ("620,700", 1115, 308), ("632,714", 1285, 307)]
+        overlay = [("Dáin Ironfoot", 733, 281), ("00:00:45", 734, 298)]
+        reader.read = lambda frame, *box: card if box == (1010, 114, 1390, 328) else overlay
+        self.assertEqual(reader.observed_sweeping_marches(None),
+                         ({"commander": "Dáin Ironfoot", "coordinates": [632, 714], "remaining_seconds": 45},))
+        overlay[0] = ("Dáin Irofoot", 733, 281)
+        self.assertEqual(reader.observed_sweeping_marches(None), ())
+
     def test_battle_detail_handles_level_joined_to_commander_name(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {
