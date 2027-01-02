@@ -234,6 +234,23 @@ def read_object(path, default):
         raise ValueError(f"{os.path.basename(path)} must contain a JSON object")
     return value
 
+
+ACTION_LABELS = {
+    "sweep": "Sweep", "outfit": "Legacy equip", "refill": "Automatic equip / refill",
+    "heal": "Apothecary", "training": "Barracks", "levy": "Gold Levy",
+    "owned_speedup": "Treatment speedups", "recall_speedup": "Return speedups",
+}
+
+
+def action_status_lines(report):
+    actions = report.get("actions", {})
+    for kind, label in ACTION_LABELS.items():
+        if entry := actions.get(kind):
+            yield f"{label} · {entry['state']} · {entry['reason']}"
+            for subject, reason in entry.get("subjects", {}).items():
+                yield f"  {subject} · {reason}"
+
+
 def validate_config(config):
     bounds = {"search_rings": (0, 3), "spots_to_compare": (1, 100),
               "empty_spot_retry_minutes": (1, 1440), "report_check_minutes": (1, 1440),

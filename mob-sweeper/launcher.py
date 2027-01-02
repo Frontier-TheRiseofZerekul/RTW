@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 from time import time
 from weakref import WeakSet
 
-from control import DEFAULT_CONFIG, read_object
+from control import DEFAULT_CONFIG, action_status_lines, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
 from launcher_troops_model import troop_evidence, troop_preview
@@ -920,6 +920,8 @@ class Launcher:
                         summary.append(f"Outbound by last verified ETA {outbound} · Requested limit {label}")
                         if len(marches) > outbound:
                             summary.append(f"Retained other orders {len(marches) - outbound}")
+                if report.get("actions"):
+                    summary.extend(("", "Action status", *action_status_lines(report), ""))
                 levy = report.get("maintenance", {}).get("levy", {})
                 if levy.get("status") and levy["status"] != "disabled":
                     if levy.get("claims") is None:
@@ -928,7 +930,7 @@ class Launcher:
                         summary.append(f"Gold Levy   {levy['claims']:,} claims · {levy['gold']:,} gold · "
                                        f"{levy['gems_spent']:,} gems spent")
                 for name, stats in report.get("sweeping", {}).items():
-                    summary.append(f"{name}   {stats.get('waiting_for') or 'Eligible in last check'}")
+                    summary.append(f"{name}   {stats.get('waiting_for') or 'No block recorded in the last army check'}")
                 for key in ("run_context", "effective_plan", "verified_session", "pending_dispatch",
                             "confirmed_marches", "maintenance", "timings"):
                     if key in report:

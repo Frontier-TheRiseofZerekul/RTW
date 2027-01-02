@@ -41,6 +41,8 @@ The top of the window shows Mathom coins, gems, and verified sweeps. **Add**, **
 
 The Troops, Apothecary, and Barracks tabs save the same settings used by the headless runner. The experimental Apothecary and Barracks inputs require the explicit continuous-mode flag described below. Refill and return speedups still need their own live adapters. Legacy explicit outfit jobs remain separately available.
 
+**Action status** in Activity and `--status` uses the runner's effective plan. It shows each configured action, the availability of its live adapter, and the reason it is blocked or waiting. An inspection due still requires a current game observation and policy check. Earlier receipts and scheduled retries appear separately.
+
 ## Headless commands
 
 Run these from the sweeper folder. None opens the settings window.

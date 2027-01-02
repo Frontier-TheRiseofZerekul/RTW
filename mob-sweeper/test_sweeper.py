@@ -2270,7 +2270,39 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [slot], report.get("state"))
         self.assertEqual(report["maintenance"]["unsupported_kinds"], ["levy", "recall_speedup", "refill"])
         self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})
+        actions = report["actions"]
+        for kind in ("refill", "levy", "recall_speedup"):
+            self.assertEqual(actions[kind]["state"], "Unavailable")
+            self.assertTrue(actions[kind]["configured"])
+            self.assertFalse(actions[kind]["supported"])
+        self.assertEqual(actions["training"]["subjects"]["upper_left"], "maintenance verified")
+        self.assertEqual(actions["heal"]["state"], "Disabled")
+        self.assertEqual(actions["outfit"]["state"], "Disabled")
+        self.assertEqual(actions["sweep"]["state"], "Blocked")
+        self.assertIn("verified automatic refill", actions["sweep"]["reason"])
         self.bot.candidates.assert_not_called()
+
+    def test_status_reports_loaded_adapter_and_effective_outfit_exclusions(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN
+
+        plan = {**PLAN, "plan_id": "equip-qa", "session_id": "features",
+                "selection": {"exclude": ["Balin"]},
+                "outfit": [{"commander": "Balin", "units": {"Militia": 4}}],
+                "apothecary": MAINTENANCE_PLAN["apothecary"]}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.report("fixture")
+        actions = read_object(s.P("report.json"), {})["actions"]
+        self.assertEqual(actions["outfit"]["subjects"], {"Balin": "Excluded by the effective plan"})
+        self.assertEqual(actions["outfit"]["state"], "No queued job")
+        for kind in ("heal", "owned_speedup"):
+            self.assertEqual(actions[kind]["reason"], "No live maintenance adapter loaded for this run")
+        self.assertEqual(actions["sweep"]["state"], "Awaiting observation")
+        with contextlib.redirect_stdout(io.StringIO()) as console:
+            self.assertEqual(s.show_status(), 0)
+        self.assertIn("Apothecary · Unavailable · No live maintenance adapter loaded for this run",
+                      console.getvalue())
+        self.assertEqual(self.device.taps, [])
 
     def test_train_once_verifies_one_barracks_job_without_a_sweep(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
@@ -2304,6 +2336,9 @@ class SweepTests(unittest.TestCase):
         pending = self.bot.maintenance.pending
         self.assertIsNotNone(pending)
         self.assertEqual(driver.inputs, [slot])
+        status = read_object(s.P("report.json"), {})["actions"]["training"]
+        self.assertEqual(status["state"], "Pending verification")
+        self.assertEqual(status["subjects"], {"upper_left": "Unresolved"})
 
         restarted = self.make_bot()
         restarted.maintenance_driver = driver
@@ -2376,6 +2411,11 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(restarted.state.startswith("waiting for confirmed marches; next completion observation in "))
         with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(s.time, "time", return_value=self.now):
             self.assertEqual(s.show_status(), 0)
+        actions = read_object(s.P("report.json"), {})["actions"]
+        self.assertEqual(actions["sweep"]["state"], "Waiting")
+        self.assertEqual(actions["training"]["state"], "Waiting")
+        self.assertEqual(actions["training"]["subjects"]["upper_left"], "verified job active")
+        self.assertIn("Barracks · Waiting · Scheduled after the last observed check", output.getvalue())
         self.assertIn("Maintenance training (upper_left): verified job active | next check in 55s", output.getvalue())
 
     def test_maintenance_view_must_restore_safe_sweep_boundary(self):
@@ -2855,7 +2895,7 @@ class SweepTests(unittest.TestCase):
         s.write_json("plan.json", {**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
         self.bot.journal["receipts"] = [{"commander": "Isildur", "loss_review_pending": True,
                                         "binding": self.bot.binding}]
-        self.bot.report = lambda state: setattr(self.bot, "state", state)
+        self.bot.report = lambda state, **_: setattr(self.bot, "state", state)
         self.bot.candidates = lambda rules: iter(())
         self.bot.nap_until_work = lambda seconds: None
         self.bot.cycle()

@@ -287,6 +287,23 @@ class WidgetTests(unittest.TestCase):
         self.assertIn("Requested limit Unlimited", activity)
         self.assertFalse(self.gui.runner.running)
 
+    def test_activity_shows_the_runner_action_states_and_reasons(self):
+        atomic_json(self.path / "report.json", {
+            "state": "waiting",
+            "actions": {
+                "refill": {"state": "Unavailable", "reason": "No live maintenance adapter loaded for this run"},
+                "training": {"state": "Waiting", "reason": "Scheduled after the last observed check",
+                             "subjects": {"upper_left": "verified job active"}},
+                "recall_speedup": {"state": "Waiting", "reason": "No verified return route is eligible for a speedup check"},
+            },
+        })
+        self.gui.refresh()
+        activity = self.gui.report_text.get("1.0", "end-1c")
+        self.assertIn("Automatic equip / refill · Unavailable · No live maintenance adapter loaded for this run", activity)
+        self.assertIn("Barracks · Waiting · Scheduled after the last observed check", activity)
+        self.assertIn("upper_left · verified job active", activity)
+        self.assertIn("Return speedups · Waiting · No verified return route is eligible for a speedup check", activity)
+
     def test_activity_waits_for_the_new_process_even_when_session_is_unchanged(self):
         runner = self.gui.runner
         path = self.path / "report.json"

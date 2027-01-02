@@ -22,8 +22,9 @@ import json, logging, os, re, sys, time, traceback
 from pathlib import Path
 from uuid import uuid4
 from control import DEFAULT_CONFIG as CONFIG
-from control import (ControlChanged, InputNotInvoked, ObserverUnavailable, atomic_json, launch_identity, read_object, runner_lock, runner_source,
-                     runner_source_times, validate_config, validate_plan)
+from control import (ControlChanged, InputNotInvoked, ObserverUnavailable, action_status_lines, atomic_json,
+                     launch_identity, read_object, runner_lock, runner_source, runner_source_times,
+                     validate_config, validate_plan)
 
 SOURCE_FOLDER = Path(__file__).resolve().parent
 SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
@@ -1452,6 +1453,7 @@ class Sweeper:
         self.maintenance_driver = maintenance_driver
         self.next_maintenance_check = None
         self.maintenance_yield = False
+        self.status_tasks = None
         self.finished_once = False
         self.exit_code = 0
         for receipt in self.journal["receipts"]:
@@ -1670,7 +1672,7 @@ class Sweeper:
     def save_state(self):
         write_json("state.json", self.st)
 
-    def report(self, state=None):
+    def report(self, state=None, *, sweep_block=None):
         """Facts only: what was done and what the armies look like. Decisions are made elsewhere."""
         self.state = state or self.state
         t = self.now()
@@ -1694,7 +1696,7 @@ class Sweeper:
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         outbound = outbound_marches(active, t)
         maintenance = self.maintenance.data
-        _, unsupported_maintenance = self.maintenance_kinds()
+        supported_maintenance, unsupported_maintenance = self.maintenance_kinds()
         ledger = maintenance["sessions"].get(session_id, {})
         maintenance_totals = ledger.get("totals", {}) if ledger.get("binding") == self.binding else {}
         maintenance_receipts = [row for row in maintenance["receipts"]
@@ -1702,6 +1704,8 @@ class Sweeper:
         maintenance_schedule = self.maintenance.schedule(session_id, self.revision)["entries"]
         data = {"session_id": session_id, "verified_session": totals, "runner_source": self.source,
                 "effective_plan_revision": self.revision,
+                "actions": self.action_status(supported_maintenance | unsupported_maintenance,
+                                              maintenance_schedule, t, sweep_block),
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
                 "unverified_past_sweeps": [entry for session in self.journal["sessions"].values()
                                            for entry in session.get("unverified_battles", [])
@@ -1799,12 +1803,15 @@ class Sweeper:
             return True
 
     def reload(self):
+        previous_revision = self.revision
         try:
             plan = load_plan(self.plan_path)
         except (ValueError, OSError) as error:
             self.plan, self.revision, self.plan_error = {}, None, str(error)
         else:
             self.plan, self.revision, self.plan_error = plan, plan_revision(plan), None
+        if self.revision != previous_revision:
+            self.status_tasks = None
 
     def stop_requested(self):
         return bool(self.stop_file and os.path.isfile(self.stop_file))
@@ -3750,8 +3757,126 @@ class Sweeper:
             supported = supported - {"refill"}
         return requested & supported, requested - supported
 
+    def action_status(self, requested, schedule, now, sweep_block):
+        """Summarize the live runner's controls and its last verified observations."""
+        mode = (self.run_context or {}).get("mode", "continuous")
+        pending, dispatch = self.maintenance.pending, self.journal["pending"]
+        driver = self.maintenance_driver
+        adapters = driver.kinds if driver else set()
+        supported = {"sweep", "outfit"} | adapters
+        configured = {kind: kind in requested for kind in KINDS}
+        rules = self.rules()
+        selection = self.plan.get("selection", {})
+        configured["sweep"] = bool(rules or self.plan.get("sweep") or selection.get("include"))
+        outfit = self.plan.get("outfit", ())
+        configured["outfit"] = bool(outfit)
+
+        run_block = ""
+        if self.plan_error:
+            run_block = "Effective plan is unreadable or invalid"
+        elif self.plan.get("paused"):
+            run_block = "Plan paused"
+        elif self.finished_once or self.stop_requested() or self.state.startswith("stopped"):
+            run_block = "Runner stopped or stopping"
+        elif mode == "casualty recovery":
+            run_block = "Run is limited to casualty recovery"
+
+        block = run_block
+        if not block and dispatch:
+            block = "Earlier dispatch still needs a matching receipt"
+        if not block and any(order["binding"] != self.binding for order in self.journal["marches"]):
+            block = "An unresolved march belongs to another emulator"
+        if not block and mode not in ("heal", "training"):
+            block = self.cap_reason()
+        composition_block = self.plan.get("troops") and (
+            "refill" not in adapters or not self.plan.get("refill", {}).get("enabled"))
+
+        result = {}
+        for kind, enabled in configured.items():
+            subject_status = {}
+            available = kind in supported
+            if self.plan_error:
+                enabled = None
+            if pending and kind == pending["kind"]:
+                state, reason = "Pending verification", "Awaiting the exact maintenance receipt"
+                if not available or self.once:
+                    reason = "The pending receipt needs its qualified adapter and run mode"
+                elif pending["binding"] != self.binding:
+                    reason = "The pending receipt belongs to another emulator"
+                elif run_block:
+                    reason = run_block
+                elif pending.get("receipt_retry_at", 0) > now:
+                    reason = "Waiting for the next exact receipt check"
+                subject = pending.get("commander") or pending.get("queue_id")
+                if subject:
+                    subject_status[subject] = "Unresolved"
+            elif enabled is None:
+                state, reason = "Blocked", "Effective plan is unreadable or invalid"
+            elif not enabled:
+                state, reason = "Disabled", "No matching action in the effective plan"
+            elif not available:
+                state = "Unavailable"
+                reason = ("No live maintenance adapter loaded for this run" if driver is None
+                          else "The loaded maintenance adapter does not implement this action")
+            elif block:
+                state, reason = "Blocked", block
+            elif mode in ("heal", "training") and mode != kind:
+                state, reason = "Blocked", f"This run is limited to one {mode} visit"
+            elif self.once and kind != "sweep":
+                state, reason = "Blocked", "One sweep mode skips this action"
+            elif kind in KINDS:
+                state, reason, subject_status = self.maintenance_action_status(kind, schedule, now, pending)
+            elif composition_block:
+                state, reason = "Blocked", "The configured troop composition requires verified automatic refill"
+            elif kind == "outfit":
+                done = self.st["outfit"].get(str(self.plan.get("plan_id")), {})
+                excluded = exclusions(self.plan)
+                for job in outfit:
+                    name = job["commander"]
+                    subject_status[name] = ("Excluded by the effective plan" if normalized(name) in excluded
+                                            else f"Last result: {done[name]}" if name in done
+                                            else "Waiting for an exact in-town army check")
+                queued = any(job["commander"] not in done and normalized(job["commander"]) not in excluded
+                             for job in outfit)
+                state, reason = (("Awaiting observation", "A configured outfit job is queued") if queued
+                                 else ("No queued job", "Each outfit job is excluded or already recorded"))
+            elif not rules:
+                state, reason = "Blocked", "No sweep commander remains after the plan exclusions"
+            elif self.once and requested:
+                state, reason = "Blocked", "Configured maintenance requires a continuous or dedicated run"
+            elif sweep_block:
+                state, reason = "Waiting", sweep_block
+            else:
+                state, reason = "Awaiting observation", "Needs a current eligible target and exact army quote"
+            result[kind] = {"configured": enabled, "supported": available, "state": state,
+                            "reason": reason, "subjects": subject_status}
+        return result
+
+    def maintenance_action_status(self, kind, schedule, now, pending):
+        if kind == "refill" and not self.plan.get("refill", {}).get("enabled"):
+            return "Blocked", "Enable automatic refill to apply the configured troop composition", {}
+        if not self.plan.get("session_id"):
+            return "Blocked", "Maintenance needs a session ID for durable budgets", {}
+        if pending:
+            return "Blocked", "Earlier maintenance still needs an exact receipt", {}
+        if self.status_tasks is None:
+            return "Awaiting observation", "Waiting for the scheduler to check this action", {}
+        subjects = [subject or "" for action, subject in self.status_tasks if action == kind]
+        if not subjects:
+            reason = {"refill": "No named or verified automatic commander is eligible for a refill check",
+                      "recall_speedup": "No verified return route is eligible for a speedup check"}
+            return "Waiting", reason.get(kind, "No eligible subject for the current plan"), {}
+        checks = schedule.get(kind, {})
+        outcomes = {subject: checks.get(subject, {}) for subject in subjects}
+        details = {subject or "Last check": entry.get("reason", "No observation yet")
+                   for subject, entry in outcomes.items() if subject or entry}
+        if all(entry.get("at", 0) > now for entry in outcomes.values()):
+            return "Waiting", "Scheduled after the last observed check", details
+        return "Inspection due", "Needs a current screen observation and policy check", details
+
     def handle_maintenance(self):
         self.next_maintenance_check = None
+        self.status_tasks = None
         if self.maintenance.pending is not None:
             driver = self.maintenance_driver
             if (driver is None or self.once or self.maintenance.pending["kind"] not in driver.kinds
@@ -3792,6 +3917,7 @@ class Sweeper:
                     "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
                     "recall_speedup": sorted(roster["return_routes"]), "levy": (None,)}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
+        self.status_tasks = tasks
 
         def due(task):
             return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
@@ -3971,7 +4097,7 @@ class Sweeper:
             wait_seconds = max(0, next_check - self.now()) if next_check is not None else 30
             state = limit or "waiting for confirmed marches"
             self.report(f"{state}; next completion observation in {wait_seconds:.0f}s" if next_check is not None else
-                        f"{state}; exact battle receipt unavailable")
+                        f"{state}; exact battle receipt unavailable", sweep_block=state)
             if next_check is None or ((self.once or limit) and self.now() > next_order["eta_at"] + 120):
                 self.finished_once, self.exit_code = True, 1
             else:
@@ -4014,7 +4140,8 @@ class Sweeper:
                     opened = self.open_local_search(upper, home=self.local_home, owner=self.local_owner)
                     issue = self.local_search_issue
                 if opened is None:
-                    self.report(issue or "home search origin could not be verified")
+                    reason = issue or "home search origin could not be verified"
+                    self.report(reason, sweep_block=reason)
                     self.nap_until_work(15)
                     return
         self.search_issue = None
@@ -4096,7 +4223,7 @@ class Sweeper:
         if self.search_remaining:
             status = f"{status}. {self.search_remaining} search results unexamined"
         self.log(status)
-        self.report(status)
+        self.report(status, sweep_block=status)
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
@@ -4291,7 +4418,8 @@ class Sweeper:
         now = self.now()
         next_report = min((self.report_due_at(march) for march in marches), default=now + 10)
         seconds = max(0, min(10, next_report - now))
-        self.report(f"target ready; no eligible army, next check in {seconds:.0f}s")
+        self.report(f"target ready; no eligible army, next check in {seconds:.0f}s",
+                    sweep_block="No eligible army on the last confirmed target check")
         self.nap_until_work(seconds)
 
     def heal_once(self):
@@ -4676,6 +4804,11 @@ def show_status(watch=False):
                 print("Run context", json.dumps(context, ensure_ascii=False))
             if "effective_plan" in report:
                 print("Effective plan", json.dumps(report["effective_plan"], ensure_ascii=False))
+            if report.get("actions"):
+                print()
+                print("Action status")
+                for line in action_status_lines(report):
+                    print(line)
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
             for name, value in report.get("premium_from_sweeps", {}).items():
@@ -4881,6 +5014,8 @@ def main(argv=None):
             bot.run_id = os.environ.get("RTA_RUN_ID") or uuid4().hex
             bot.plan, bot.revision = plan, plan_revision(plan)
             bot.run_context = {"checkout": source.get("checkout"), "python": source.get("python"),
+                               "mode": maintenance_once or ("casualty recovery" if recovery_targets else
+                                                            "one sweep" if args.once else "continuous"),
                                "plan_file": os.path.realpath(args.plan_file or P("plan.json")),
                                "config_file": os.path.realpath(P("config.json")),
                                "config_sha256": plan_revision(cfg), "config": cfg}
