@@ -17,6 +17,11 @@ def normalized(name):
     return "".join(char for char in decomposed if unicodedata.category(char) != "Mn").casefold().strip()
 
 
+def troop_key(name):
+    key = normalized(name)
+    return "guardian" if key == "guardians" else key
+
+
 def enabled(value, label):
     if type(value) is not bool:
         raise ValueError(f"{label} must be true or false")
@@ -130,10 +135,24 @@ def check_policy(plan, check_sweep_rule):
         raise ValueError("automatic refill requires explicit reserves and a session refill cap")
 
     apothecary = plan.get("apothecary", {})
-    fields(apothecary, {"enabled", "threshold_percent", "reserves", "max_resource_spend", "speedups"}, "apothecary")
+    fields(apothecary, {"enabled", "threshold_percent", "reserves", "max_resource_spend", "speedups",
+                        "include", "exclude"}, "apothecary")
     enabled(apothecary.get("enabled", False), "apothecary.enabled")
     counts(apothecary.get("reserves", {}), "healing reserve resource")
     counts(apothecary.get("max_resource_spend", {}), "healing resource cap")
+    treatment_names = []
+    for key in ("include", "exclude"):
+        names = apothecary.get(key, [])
+        if not isinstance(names, list):
+            raise ValueError(f"apothecary.{key} must be an array")
+        for name in names:
+            text(name, f"apothecary.{key}")
+        troops = {troop_key(name) for name in names}
+        if len(troops) != len(names):
+            raise ValueError(f"apothecary.{key} repeats a troop type")
+        treatment_names.append(troops)
+    if treatment_names[0] & treatment_names[1]:
+        raise ValueError("apothecary includes and excludes the same troop type")
     if apothecary.get("enabled") and not apothecary.get("max_resource_spend"):
         raise ValueError("automatic healing requires explicit resource spend caps")
     if "threshold_percent" in apothecary:

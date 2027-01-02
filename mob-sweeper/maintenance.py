@@ -3,7 +3,7 @@ from decimal import Decimal
 from math import isfinite
 
 from control import fields, integer, text
-from policy import counts, enabled, normalized
+from policy import counts, enabled, normalized, troop_key
 
 
 TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "reserves", "global_reserve"}
@@ -96,6 +96,13 @@ def validate_maintenance(plan):
                  | {"manual": training.get("quantities", {})})
     for key in ("quantities", "unit_reserves", "resource_reserves", "max_spend"):
         counts(training.get(key, {}), f"training.{key}")
+    for key in ("include", "exclude", "quantities", "unit_reserves"):
+        values = training.get(key, [])
+        if len({troop_key(value) for value in values}) != len(values):
+            raise ValueError(f"training.{key} repeats a troop type")
+    if ({troop_key(value) for value in training.get("include", [])}
+            & {troop_key(value) for value in training.get("exclude", [])}):
+        raise ValueError("training includes and excludes the same troop type")
     queues = training.get("queues", [])
     priorities = training.get("priorities", [])
     for key, values in (("queues", queues), ("priorities", priorities)):
@@ -103,7 +110,8 @@ def validate_maintenance(plan):
             raise ValueError(f"training.{key} must be an array")
         for value in values:
             text(value, f"training.{key}")
-        if len(set(values)) != len(values):
+        unique = {troop_key(value) if key == "priorities" else value for value in values}
+        if len(unique) != len(values):
             raise ValueError(f"training.{key} repeats a name")
     if "max_units" in training:
         integer(training["max_units"], 0, 1_000_000, "training.max_units")
@@ -238,12 +246,12 @@ def due_training_slot(queue, now, pending_ids):
 def choose_training(config, stock, resources, spent, trained, demand, recipes, *, minimum_batches=None):
     """Return a batch only when costs and reserves for every resource are known."""
     minimum_batches = minimum_batches or {}
-    excluded = {normalized(name) for name in config.get("exclude", [])}
+    excluded = {troop_key(name) for name in config.get("exclude", [])}
     declared = config.get("quantities", {})
-    included = {normalized(name) for name in config.get("include", [])}
+    included = {troop_key(name) for name in config.get("include", [])}
     allowed = list(dict.fromkeys([*config.get("priorities", []), *declared, *sorted(demand)]))
     for name in allowed:
-        key = normalized(name)
+        key = troop_key(name)
         if key in excluded or (included and key not in included) or name not in recipes or name not in stock:
             continue
         need = declared.get(name)
@@ -270,6 +278,17 @@ def apothecary_due(config, used, capacity):
             or type(capacity) is not int or not 0 <= used <= capacity or not capacity):
         return False
     return Decimal(str(used)) * 100 >= capacity * config["threshold_percent"]
+
+
+def eligible_treatment(config, name):
+    key = troop_key(name)
+    includes = {troop_key(troop) for troop in config.get("include", [])}
+    excludes = {troop_key(troop) for troop in config.get("exclude", [])}
+    prefix = key.rstrip(".…")
+    truncated = prefix != key
+    if key in excludes or (truncated and any(troop.startswith(prefix) for troop in excludes)):
+        return False
+    return not includes or key in includes
 
 
 def choose_healing(config, observation, spent, used_speedups):

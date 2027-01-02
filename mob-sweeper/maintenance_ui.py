@@ -6,7 +6,7 @@ import re
 import cv2
 import numpy as np
 
-from policy import normalized
+from policy import troop_key
 
 
 NUMBER = r"(?:\d+|\d{1,3}(?:,\d{3})+)"
@@ -46,7 +46,7 @@ def unique(rows):
 
 def troop_label(text):
     text = re.sub(r"^(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*(?=[A-ZÀ-Ö])", "", text.strip())
-    return normalized(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
+    return troop_key(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
 
 
 def treatment_rows(tokens, *, draft, clipped_bottom=False):
@@ -190,7 +190,7 @@ def reserve_near(tokens, position, expected):
 
 
 def barracks_card(tokens, troop):
-    name = unique([(x, y) for text, x, y in tokens if troop_label(text) == normalized(troop)])
+    name = unique([(x, y) for text, x, y in tokens if troop_label(text) == troop_key(troop)])
     if name is None:
         return None
     x, y = name

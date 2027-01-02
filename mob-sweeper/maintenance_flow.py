@@ -3,7 +3,10 @@ from copy import deepcopy
 from math import isfinite
 
 from control import ControlChanged, atomic_json, read_object
-from maintenance import allocate_troops, choose_healing, choose_training, due_training_slot, recall_rules, reconcile_training, troop_override
+from maintenance import (
+    allocate_troops, choose_healing, choose_training, due_training_slot,
+    eligible_treatment, recall_rules, reconcile_training, troop_override,
+)
 from policy import normalized, roster_status, selection_lists
 
 
@@ -138,6 +141,9 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         if not all(count_map(data) for data in (selected, wounded, costs, resources)) or not selected or not any(costs.values()):
             return None
         if any(units <= 0 or wounded.get(troop, 0) < units for troop, units in selected.items()):
+            return None
+        if observed.get("verified_ui") is True and selected != {
+                troop: units for troop, units in wounded.items() if units and eligible_treatment(settings, troop)}:
             return None
         duration = observed.get("duration_seconds")
         if type(duration) is not int or duration <= 0:
@@ -366,10 +372,10 @@ class MaintenanceFlow:
             schedule = self.updated_schedule(session, revision, "refill", commander, self.now(), "refill check required after sweep")
             self.save({**self.data, "schedule": schedule})
 
-    def deferred_check(self, kind, subject, observed):
+    def deferred_check(self, kind, subject, observed, *, fallback=15):
         now = self.now()
         if not fresh(observed, now):
-            return now + 15, "preview unreadable or outside plan limits"
+            return now + fallback, "preview unreadable or outside plan limits"
         job = observed.get("job")
         if (kind in ("training", "heal") and exact_job(job, "busy") and name(job.get("job_id"))
                 and (subject is None or job["id"] == subject)):
@@ -378,9 +384,9 @@ class MaintenanceFlow:
                 return at, "verified job active"
         delay = observed.get("retry_seconds")
         reason = observed.get("reason")
-        if type(delay) is int and 1 <= delay <= 120 and name(reason):
+        if type(delay) is int and 1 <= delay <= 3600 and name(reason):
             return now + delay, reason
-        return now + 15, "preview unreadable or outside plan limits"
+        return now + fallback, "preview unreadable or outside plan limits"
 
     def step(self, kind, plan, revision, driver, check_control, *, subject=None, roster=None):
         if self.pending is not None:
@@ -393,7 +399,8 @@ class MaintenanceFlow:
                    if fresh(observed, self.now()) else None)
         if details is None:
             if kind != "refill" or subject is not None:
-                at, reason = self.deferred_check(kind, subject, observed)
+                fallback = getattr(driver, "unreadable_retry_seconds", 15)
+                at, reason = self.deferred_check(kind, subject, observed, fallback=fallback)
                 schedule = self.updated_schedule(session, revision, kind, subject, at, reason)
                 self.save({**self.data, "schedule": schedule})
                 return reason

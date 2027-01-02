@@ -6,24 +6,24 @@ import cv2
 import numpy as np
 
 from control import ControlChanged
-from maintenance import apothecary_due
+from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, barracks_card, barracks_scroll_position, gold_slider_thumb, reserve_near,
     training_progress, training_quote, treatment_quote, treatment_rows, treatment_slider,
 )
-from policy import normalized
+from policy import troop_key
 
 
 class GameMaintenance:
     kinds = {"heal", "training", "owned_speedup"}
     one_visit_per_cycle = True
+    unreadable_retry_seconds = 120
 
     def __init__(self, bot, point, back):
         self.bot, self.point, self.back = bot, point, back
         self.reader = bot.r
         self.prepared = None
         self.opened = None
-        self.partial_at_occupancy = None
 
     def text(self, frame, label, box):
         return self.reader.find_text(frame, "^" + label + "$", box)
@@ -39,6 +39,8 @@ class GameMaintenance:
         if self.title(frame, label):
             self.opened = label
             return frame
+        if self.opened == label:
+            return self.bot.wait_for(lambda im: self.title(im, label), limit=3)
         if self.title(frame, "Conscript"):
             self.opened = "Conscript"
             if label == "Barracks":
@@ -49,7 +51,7 @@ class GameMaintenance:
                 return frame
         box = (750, 155, 1160, 250) if label == "Apothecary" else (105, 750, 360, 819)
         if not self.settlement(frame):
-            if not self.bot.go_anchor("home"):
+            if not self.bot.go_anchor("home", frame=frame):
                 return None
             enter = self.text(self.bot.last_im, "Enter", (850, 340, 1300, 420))
             if not enter:
@@ -150,73 +152,117 @@ class GameMaintenance:
     def observe_heal(self):
         frame = self.open("Apothecary")
         if frame is None:
-            return None
+            return self.defer("Apothecary screen unavailable")
         active = self.reader.active_treatment(frame)
         if active:
+            if active["remaining_seconds"] == 0:
+                return self.defer("treatment still marked active at zero", 45)
             return self.observation(job=self.busy_job(APOTHECARY, active["remaining_seconds"]))
-        if self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474)):
-            return self.observation(reason="no wounded troops displayed", retry_seconds=90)
         settings = self.bot.plan["apothecary"]
         capacity = self.reader.panel_capacity(self.reader.read(frame, 135, 125, 395, 205), decimal=True)
+        if ((capacity and capacity["used"] == 0)
+                or self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474))):
+            return self.defer("no wounded troops displayed", 180)
         if not capacity:
-            return None
+            return self.defer("Apothecary occupancy unreadable")
         if not apothecary_due(settings, capacity["used"], capacity["capacity"]):
-            return self.observation(reason="wounds below treatment threshold", retry_seconds=90)
-        before = self.reader.treatment_draft(frame)
+            return self.defer("wounds below treatment threshold", 180)
         select = self.text(frame, "Select all", (660, 713, 965, 775))
-        if not before or before["grain_cost"] != 0 or select is None:
-            # Leave a draft we did not create alone.
-            return None
-        tokens = self.treatment_tokens(frame)
-        wounds = treatment_rows(tokens, draft=True, clipped_bottom=True)
-        if not wounds or any(chosen for chosen, _ in wounds.values()):
-            return None
-        total_visible = sum(total for _, total in wounds.values())
-        complete = (0 <= Decimal(str(capacity["used"])) * 100 - total_visible <= len(wounds)
-                    and self.partial_at_occupancy != capacity["used"])
-        if complete:
-            self.bot.tap(self.point(*select))
-        else:
-            troop, (_, total) = max(wounds.items(), key=lambda row: row[1][1])
-            y = treatment_slider(tokens, troop)
-            if not total or y is None:
-                return None
-            left, right = 853, 1331
-            start = gold_slider_thumb(frame, self.point, left, right, y)
-            if start is None or abs(start[0] - self.point(left, y)[0]) > .02:
-                return None
-            # Draft a readable batch when the full list extends past the viewport.
-            x = left + (right - left) * min(1, 1000 / total)
-            self.bot.swipe(start, self.point(x, y), 280)
-        frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_draft(im))
-                                  and draft["grain_cost"] > 0, limit=5)
-        if frame is None:
-            if complete:
-                self.partial_at_occupancy = capacity["used"]
-            return self.observation(reason="treatment draft cost or duration unreadable", retry_seconds=15)
+        if select is None:
+            return self.defer("treatment draft controls unreadable")
+        restricted = bool(settings.get("include") or settings.get("exclude"))
+        def complete(rows):
+            total = sum(total for _, total in rows.values())
+            return 0 <= Decimal(str(capacity["used"])) * 100 - total <= len(rows)
+
+        if not restricted:
+            visible = self.read_treatment_rows(frame, draft=True)
+            if not visible or not complete(visible) or any(chosen != total for chosen, total in visible.values()):
+                self.bot.tap(self.point(*select))
+                frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_draft(im))
+                                          and draft["grain_cost"] > 0, limit=4)
+                if frame is None:
+                    return self.defer("Select all treatment quote or duration unreadable", 180)
+        desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
+        result = self.scan_treatment(
+            frame, draft=True, complete=complete, desired=desired if restricted else None)
+        if result is None:
+            return self.defer("full wounded roster or selected quantities unreadable", 180)
+        frame, rows = result
+        selected = {name: chosen for name, (chosen, _) in rows.items() if chosen}
+        expected = {name: total for name, (_, total) in rows.items() if total and desired(name, total)}
+        if selected != expected:
+            return self.defer("treatment draft differs from the requested troop selection", 180)
+        if not selected:
+            return self.defer("configured troop selection has no wounded troops", 180)
         draft = self.reader.treatment_draft(frame)
-        rows = treatment_rows(self.treatment_tokens(frame), draft=True, clipped_bottom=not complete)
         price = treatment_quote(self.reader.read(frame, 570, 605, 1380, 779))
         action = self.text(frame, "Treat", (990, 709, 1350, 778))
-        if not rows or price is None or price[0] != draft["grain_cost"] or action is None:
-            return None
-        selected = {name: chosen for name, (chosen, _) in rows.items() if chosen}
-        if (complete and (selected != {name: total for name, (_, total) in wounds.items()})
-                or not complete and (set(selected) != {troop} or rows[troop][1] != total)):
-            return self.observation(reason="complete treatment selection could not be verified", retry_seconds=60)
+        if not draft or price is None or price[0] != draft["grain_cost"] or action is None:
+            return self.defer("exact treatment price, duration or Treat button unreadable")
         units = sum(selected.values())
         spend = {"grain": price[0]}
         proof = {"selection": selected, "units": units, "spend": spend,
                  "duration_seconds": draft["duration_seconds"], "queue_id": APOTHECARY}
         self.prepared = "heal", proof, self.point(*action), frame
         return self.observation(ready=True, job={"id": APOTHECARY, "state": "free"}, **capacity,
-                                selection=selected, wounded={name: total for name, (_, total) in wounds.items()},
+                                selection=selected, wounded={name: total for name, (_, total) in rows.items()},
                                 heal_cost=spend,
                                 duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
                                 verified_ui=True)
 
     def treatment_tokens(self, frame):
         return self.reader.read(frame, 520, 90, 1380, 597)
+
+    def read_treatment_rows(self, frame, *, draft):
+        return treatment_rows(self.treatment_tokens(frame), draft=draft, clipped_bottom=True)
+
+    def select_treatment_rows(self, frame, rows, desired):
+        for troop, (_, total) in rows.items():
+            wanted = desired(troop, total)
+            current = self.read_treatment_rows(frame, draft=True)
+            if not current or troop not in current or current[troop][1] != total:
+                return None
+            if current[troop][0] == wanted:
+                continue
+            y = treatment_slider(self.treatment_tokens(frame), troop)
+            left, right = 853, 1331
+            thumb = gold_slider_thumb(frame, self.point, left, right, y) if y is not None else None
+            if thumb is None:
+                return None
+            self.bot.swipe(thumb, self.point(right if wanted else left, y), 280)
+            frame = self.bot.wait_for(lambda im: (read := self.read_treatment_rows(im, draft=True))
+                                      and read.get(troop) == (wanted, total), limit=3)
+            if frame is None:
+                return None
+        return frame
+
+    def scan_treatment(self, frame, *, draft, complete, desired=None):
+        seen = {}
+        for page in range(5):
+            rows = self.read_treatment_rows(frame, draft=draft)
+            if not rows:
+                return None
+            if desired is not None:
+                frame = self.select_treatment_rows(frame, rows, desired)
+                rows = self.read_treatment_rows(frame, draft=True) if frame is not None else None
+                if not rows:
+                    return None
+            if seen and (not seen.keys() & rows.keys() or any(
+                    seen[troop] != rows[troop] for troop in seen.keys() & rows.keys())):
+                return None
+            seen.update(rows)
+            if complete(seen):
+                return frame, seen
+            if page == 4 or not self.title(frame, "Apothecary"):
+                return None
+            keys = rows.keys()
+            self.bot.swipe((.54, .64), (.54, .36), 350)
+            frame = self.bot.wait_for(lambda im: (changed := self.read_treatment_rows(im, draft=draft))
+                                      and keys != changed.keys(), limit=3)
+            if frame is None:
+                return None
+        return None
 
     def open_speedup(self, frame):
         action = self.text(frame, "Speed\\+", (800, 709, 1150, 778))
@@ -279,7 +325,11 @@ class GameMaintenance:
                                 remaining_seconds=seconds, verified_ui=True, active_units=active["units"])
 
     def observation(self, **fields):
-        return {"observed_at": self.bot.last_frame_at, **fields}
+        observed_at = self.bot.now() if "reason" in fields else self.bot.last_frame_at
+        return {"observed_at": observed_at, **fields}
+
+    def defer(self, reason, seconds=120):
+        return self.observation(reason=reason, retry_seconds=seconds)
 
     @staticmethod
     def busy_job(queue, seconds):
@@ -287,42 +337,56 @@ class GameMaintenance:
 
     def observe_training(self, subject):
         if subject not in POSITIONS:
-            return None
+            return self.defer("unrecognized Conscript queue position", 300)
         settings = self.bot.plan["training"]
         quantities = settings.get("quantities", {})
-        includes = {normalized(troop) for troop in settings.get("include", ())}
-        excludes = {normalized(troop) for troop in settings.get("exclude", ())}
-        names = {normalized(troop): troop for troop in quantities}
-        preferred = dict.fromkeys([*(normalized(troop) for troop in settings.get("priorities", ())), *names])
-        frame = self.open("Barracks")
-        if frame is None:
-            return None
+        includes = {troop_key(troop) for troop in settings.get("include", ())}
+        excludes = {troop_key(troop) for troop in settings.get("exclude", ())}
+        names = {troop_key(troop): troop for troop in quantities}
+        preferred = dict.fromkeys([*(troop_key(troop) for troop in settings.get("priorities", ())), *names])
         trained = self.bot.maintenance.totals(self.bot.plan["session_id"])["trained"]
         candidates = [names[key] for key in preferred if key in names
                       and key not in excludes and (not includes or key in includes)]
+        if not candidates:
+            return self.defer("no eligible named training batch configured", 300)
+        remaining = settings["max_units"] - sum(trained.values())
+        if remaining <= 0:
+            return self.defer("training unit cap reached", 300)
+        frame = self.open("Barracks")
+        if frame is None:
+            return self.defer("Barracks screen unavailable")
         troop, card = self.find_training_card(frame, candidates)
+        if troop is None:
+            return self.defer("configured troop card is unreadable or outside the visible Barracks roster", 180)
         panel = self.open_conscript(self.frame())
-        if panel is None or (state := self.reader.conscript_status(panel)) is None:
-            return None
+        if panel is None:
+            return self.defer("Conscript panel was not recognized after opening")
+        state = self.reader.conscript_status(panel)
+        if state is None:
+            return self.defer("individual Conscript queue positions are unreadable")
         if (job := state["running_slots"].get(subject)) is not None:
+            if job["remaining_seconds"] == 0:
+                return self.defer("training still marked active at zero", 45)
             return self.observation(job=self.busy_job(subject, job["remaining_seconds"]))
         free = next((slot for slot in POSITIONS if state["visible_slots"][slot] == "idle"), None)
-        if not state["empty_draft"] or free != subject or troop is None:
-            return self.observation(reason="designated training queue or verified troop unavailable", retry_seconds=30)
-        quantity = min(quantities[troop], settings["max_units"] - sum(trained.values()))
-        if quantity <= 0:
-            return self.observation(reason="training unit cap reached", retry_seconds=90)
+        if not state["empty_draft"]:
+            return self.defer("an unsubmitted training draft is open")
+        if free != subject:
+            return self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180)
+        quantity = min(quantities[troop], remaining)
         anchor = reserve_near(self.reader.read(panel, 95, 100, 1395, 573), card["position"], card["stock"])
-        if anchor is None or card["training"] is not None:
-            return None
+        if card["training"] is not None:
+            return self.defer(f"{troop} already has a training batch", 180)
+        if anchor is None:
+            return self.defer("Conscript selector could not be paired with the troop's exact Barracks stock")
         selected = self.select_batch(panel, subject, anchor, quantity)
         state = self.reader.conscript_status(selected) if selected is not None else None
         draft = state.get("draft") if state else None
         if draft is None or (draft["position"], draft["quantity"]) != (subject, quantity):
-            return None
+            return self.defer("configured troop quantity and designated queue could not be verified in the draft")
         price = training_quote(self.reader.read(selected, 510, 631, 1225, 776), selected, self.point)
         if price is None or not self.gold_confirm(selected):
-            return None
+            return self.defer("exact zero-gold training quote or confirmation button unreadable")
         costs, reserves = price
         if any(amount % quantity for amount in costs.values()):
             return None
@@ -442,8 +506,9 @@ class GameMaintenance:
         if (not active or intent["units"] not in (active["units"], active.get("displayed_numerator"))
                 or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):
             return None
-        rows = treatment_rows(self.treatment_tokens(frame), draft=False, clipped_bottom=True)
-        if not rows or {troop: total for troop, (total, _) in rows.items() if total} != intent["selection"]:
+        result = self.scan_treatment(frame, draft=False, complete=lambda rows: {
+            troop: total for troop, (total, _) in rows.items() if total} == intent["selection"])
+        if result is None:
             return None
         job = self.busy_job(APOTHECARY, active["remaining_seconds"])
         job.update(job_id=f"apothecary:{intent['at']:.6f}", selection=intent["selection"])

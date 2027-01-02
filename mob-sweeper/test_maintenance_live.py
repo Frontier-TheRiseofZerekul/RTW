@@ -137,8 +137,9 @@ class MaintenanceReplay(unittest.TestCase):
                          "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
 
-    def test_partial_heal_binds_edited_row_and_exact_wound_totals(self):
-        self.simulate_heal("receipt", occupancy=110)
+    def test_restricted_healing_selects_only_allowed_rows(self):
+        self.simulate_heal("receipt")
+        self.plan["apothecary"]["include"] = ["Herald"]
         initial_read = self.reader.read.side_effect
         only_herald = [(t.replace("1/1", "0/1").replace("4/4", "0/4"), x, y) for t, x, y in HEAL_DRAFT]
         self.reader.read.side_effect = lambda frame, *box: (
@@ -149,6 +150,39 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(observed["selection"], {"herald": 16})
         self.assertEqual(observed["wounded"], {"guard of...": 1, "herald": 16, "dunedain": 4})
         self.bot.swipe.assert_called_once()
+        self.bot.tap.assert_not_called()
+
+    def test_select_all_verifies_clipped_roster_across_overlapping_pages(self):
+        self.simulate_heal("receipt")
+        initial_read = self.reader.read.side_effect
+        def rows(frame, *box):
+            if box != ROSTER_BOX:
+                return initial_read("draft" if frame == "draft tail" else frame, *box)
+            if frame == "draft":
+                return HEAL_DRAFT[:4]
+            if frame == "draft tail":
+                return HEAL_DRAFT[2:]
+            return initial_read(frame, *box)
+
+        initial_draft = self.reader.treatment_draft.side_effect
+        self.reader.treatment_draft.side_effect = lambda frame: initial_draft(
+            "draft" if frame == "draft tail" else frame)
+        initial_find = self.reader.find_text.side_effect
+        self.reader.find_text.side_effect = lambda frame, label, box: (
+            (250, 48) if label == "^Apothecary$" else initial_find(
+                "draft" if frame == "draft tail" else frame, label, box))
+        self.reader.read.side_effect = rows
+        self.bot.swipe.side_effect = lambda *args: self.scene("draft tail")
+        observed = self.driver.observe("heal", None)
+        self.assertEqual(observed["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.bot.tap.assert_called_once_with((820, 740))
+        self.bot.swipe.assert_called_once()
+
+    def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
+        self.simulate_heal("receipt", occupancy=0)
+        reason = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
+        self.assertEqual(reason, "no wounded troops displayed")
+        self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 180)
         self.bot.tap.assert_not_called()
 
     def test_ambiguous_heal_recovers_after_restart_without_resubmitting(self):
@@ -164,6 +198,8 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.bot.tap.call_count, 2)
 
     def test_training_requires_matching_named_card_and_slot_countdown(self):
+        self.plan["training"]["quantities"] = {"Guardians": 300}
+        self.plan["training"]["include"] = ["Guardian"]
         self.scene("barracks idle")
         self.driver.open = Mock(return_value="barracks idle")
 
@@ -210,7 +246,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.scene("barracks receipt")
         states["training"]["running_slots"] = {"upper_left": ACTIVE_SLOT}
         self.assertEqual(self.flow.reconcile(self.driver), "maintenance verified")
-        self.assertEqual(self.flow.totals("fixture")["trained"], {"Guardian": 300})
+        self.assertEqual(self.flow.totals("fixture")["trained"], {"Guardians": 300})
         self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 498)
         self.bot.tap.assert_called_once()
 

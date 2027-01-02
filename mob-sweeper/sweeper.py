@@ -941,6 +941,7 @@ class Sweeper:
         self.order_captures = deque(maxlen=256)
         self.order_ocr_calls = deque(maxlen=256)
         self.maintenance_dwell_ms = deque(maxlen=256)
+        self.maintenance_visits = deque(maxlen=24)
         self.travel_observations = {}
         self.cache_key = None
         self.home_coordinates = None
@@ -1133,6 +1134,7 @@ class Sweeper:
                                 "adapter available" if self.maintenance_driver else "live adapter unavailable",
                                 "pending": self.maintenance.pending, "receipts": maintenance_receipts[-20:],
                                 "scheduled_checks": maintenance_schedule,
+                                "recent_visits": list(self.maintenance_visits),
                                 "healed_troops_submitted": maintenance_totals.get("heal_units"),
                                 "healing_spend": maintenance_totals.get("heal_spend"),
                                 "refilled_troops": maintenance_totals.get("refill_units"),
@@ -1347,8 +1349,9 @@ class Sweeper:
             a += [f"{s}{ring}" for s in ("east", "west", "north", "south")]
         return a
 
-    def go_anchor(self, a):
-        im = self.to_map()
+    def go_anchor(self, a, *, frame=None):
+        im = (frame if frame is not None and self.frame_current and frame is self.last_im
+              and self.r.screen(frame) == "map" else self.to_map())
         if im is None:
             return False
         if a.startswith("army"):
@@ -2495,6 +2498,10 @@ class Sweeper:
 
         inspected = False
         started = self.monotonic()
+        visit_started = self.now()
+        initial_captures = self.capture_count
+        initial_ocr_calls = getattr(self.r, "ocr_calls", 0)
+        visited = []
         one_visit = getattr(driver, "one_visit_per_cycle", False) is True
         for kind, subject in sorted(tasks, key=lambda task: (due(task), task[0] != "heal") if one_visit else (due(task),)):
             if due((kind, subject)) > self.now():
@@ -2502,6 +2509,7 @@ class Sweeper:
             inspected = True
             reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
                                            subject=subject, roster=roster)
+            visited.append({"kind": kind, "subject": subject, "outcome": reason})
             if self.maintenance.pending is not None:
                 self.report(reason)
                 break
@@ -2509,7 +2517,12 @@ class Sweeper:
                 break
         if inspected:
             recovered = driver.return_to_sweep(self.action_allowed)
-            self.maintenance_dwell_ms.append((self.monotonic() - started) * 1000)
+            elapsed_ms = (self.monotonic() - started) * 1000
+            self.maintenance_dwell_ms.append(elapsed_ms)
+            self.maintenance_visits.append({"started_at": visit_started, "elapsed_ms": round(elapsed_ms),
+                                            "captures": self.capture_count - initial_captures,
+                                            "ocr_calls": getattr(self.r, "ocr_calls", 0) - initial_ocr_calls,
+                                            "checks": visited, "map_restored": recovered})
             if not recovered:
                 self.report("maintenance check stopped; sweep screen not verified")
                 self.finished_once, self.exit_code = True, 1
