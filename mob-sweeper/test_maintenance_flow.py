@@ -197,6 +197,21 @@ class FlowTests(unittest.TestCase):
                          "Gold Levy session claim limit reached")
         self.assertEqual(driver.observations, [])
 
+    def test_gold_levy_ui_requires_exact_gold_balance_before_and_after_claim(self):
+        plan = validate_plan({**PLAN, "levy": LEVY_POLICY})
+        frame = {**LEVY, "verified_ui": True, "gold_owned": 9000}
+        self.assertIsNone(proposal("levy", plan, {**frame, "gold_owned": "9.0k"}, empty_totals()))
+        receipt = {"levy_receipt": {"id": "claim-checked", "offer_id": LEVY["offer_id"], "gold": 2500,
+                                    "gem_cost": 10}, "claims_remaining": 3, "gems_owned": 30}
+        driver = FixtureDriver(self, "levy", frame, {**receipt, "gold_owned": 11501})
+        self.assertIn("no exact receipt", self.journal().step("levy", plan, "rev", driver, lambda: None))
+        self.assertEqual(self.journal().pending["gold_before"], 9000)
+        self.assertEqual(self.journal().totals("test")["levy_gold"], 0)
+        driver.frame = {**receipt, "gold_owned": 11500}
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        self.assertEqual(driver.inputs, ["levy"])
+        self.assertEqual(self.journal().totals("test")["levy_gold"], 2500)
+
     def test_unavailable_levy_schedules_verified_reset_without_input(self):
         plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 2}})
         reset = self.clock + 3600

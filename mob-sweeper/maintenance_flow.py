@@ -101,7 +101,15 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         if not exact_job(job, "free") or job["id"] != LEVY_QUEUE:
             return None
         choice = choose_levy(plan.get("levy", {}), observed, totals)
-        return {"queue_id": LEVY_QUEUE, **choice} if choice is not None else None
+        if choice is None:
+            return None
+        details = {"queue_id": LEVY_QUEUE, **choice}
+        if observed.get("verified_ui") is True:
+            gold = observed.get("gold_owned")
+            if type(gold) is not int or gold < 0:
+                return None
+            details.update(verified_ui=True, gold_before=gold)
+        return details
     if kind == "training":
         settings = plan.get("training", {})
         if (not settings.get("enabled") or not exact_job(job, "free") or job["id"] not in settings["queues"]
@@ -261,6 +269,9 @@ def confirmation(intent, observed):
         if intent["mode"] == "double" and (type(observed.get("gems_owned")) is not int
                                           or observed["gems_owned"] != intent["gems_before"] - intent["gem_cost"]):
             return None
+        if intent.get("verified_ui") is True and (type(observed.get("gold_owned")) is not int
+                                                   or observed["gold_owned"] != intent["gold_before"] + intent["gold"]):
+            return None
         return {"application_id": receipt["id"], "gold": receipt["gold"], "gems_spent": receipt["gem_cost"]}
 
     job = observed.get("job")
@@ -355,6 +366,8 @@ def valid_intent(value):
         if (value["queue_id"] != LEVY_QUEUE or not name(value["offer_id"])
                 or not all(type(value[key]) is int and value[key] > 0 for key in ("claims_before", "gold"))
                 or type(value["gem_cost"]) is not int):
+            return False
+        if value.get("verified_ui") is True and (type(value.get("gold_before")) is not int or value["gold_before"] < 0):
             return False
         if value["mode"] == "free":
             return value["gem_cost"] == 0 and value["gems_before"] is None
