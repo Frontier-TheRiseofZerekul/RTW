@@ -163,17 +163,24 @@ def order_observation(reader, frame):
     return (target, row["name"], row["level"], row["stamina"], row["power"], seconds, cost, power, difficulty)
 
 
-def compare_order_ocr(config, samples, threads=None, image_path=None, fast_scene=True):
+def compare_recognition(config, samples, mode, threads=None, image_path=None, fast_scene=True):
     """A/B on the same captured frame. Fixture mode does not instantiate Device."""
     device = None
     fixture = None
     if image_path:
         fixture = cv2.imread(image_path)
         if fixture is None:
-            raise ValueError("Could not read the supplied order fixture")
+            raise ValueError("Could not read the supplied frame fixture")
     else:
         device = Device(config)
-    readers = {label: Reader(inference_threads=threads, fast_scene=fast_scene, shared_order_ocr=shared)
+    if mode == "report":
+        def observe(reader, frame):
+            return recognize(reader, frame, "reports")
+        option, parity_key = "fast_report_ocr", "report_evidence_parity"
+    else:
+        observe = order_observation
+        option, parity_key = "shared_order_ocr", "complete_order_parity"
+    readers = {label: Reader(inference_threads=threads, fast_scene=fast_scene, **{option: shared})
                for label, shared in (("separate", False), ("shared", True))}
     times = {label: [] for label in readers}
     calls = {label: [] for label in readers}
@@ -191,14 +198,14 @@ def compare_order_ocr(config, samples, threads=None, image_path=None, fast_scene
             reader.invalidate()
             before = reader.ocr_calls
             start = perf_counter_ns()
-            observations[label] = order_observation(reader, frame)
+            observations[label] = observe(reader, frame)
             if sample:
                 times[label].append((perf_counter_ns() - start) / 1_000_000)
                 calls[label].append(reader.ocr_calls - before)
         if observations["separate"] != observations["shared"]:
-            raise ValueError("Separate and shared readers returned different dispatch evidence")
+            raise ValueError(f"Separate and shared readers returned different {mode} evidence")
     return {"samples": samples, "source": "fixture" if fixture is not None else "live",
-            "complete_order_parity": True, "fast_scene_ocr": fast_scene, "capture": Sweeper.sample_summary(capture) if capture else None,
+            parity_key: True, "fast_scene_ocr": fast_scene, "capture": Sweeper.sample_summary(capture) if capture else None,
             "readers": {label: {"recognition": Sweeper.sample_summary(times[label]), "ocr_calls": calls[label]}
                         for label in readers}}
 
@@ -212,24 +219,28 @@ def main():
     parser.add_argument("--full-scene-ocr", action="store_true", help="Compare with full detection on every region")
     comparisons = parser.add_mutually_exclusive_group()
     comparisons.add_argument("--compare-order-ocr", action="store_true", help="Compare complete evidence on one selected sweep order")
+    comparisons.add_argument("--compare-report-ocr", action="store_true", help="Compare identity and evidence on a battle report")
     comparisons.add_argument("--compare-raw-transport", action="store_true",
                              help="Compare raw ADB CLI capture with the existing loopback server")
-    parser.add_argument("--image", help="Use a saved image for order OCR comparison without connecting to ADB")
+    parser.add_argument("--image", help="Use a saved frame for OCR comparison without connecting to ADB")
     args = parser.parse_args()
     if not 5 <= args.samples <= 40:
         parser.error("--samples must be between 5 and 40")
     if args.ocr_threads is not None and not 1 <= args.ocr_threads <= 16:
         parser.error("--ocr-threads must be between 1 and 16")
-    if args.image and not args.compare_order_ocr:
-        parser.error("--image requires --compare-order-ocr")
+    if args.image and not (args.compare_order_ocr or args.compare_report_ocr):
+        parser.error("--image requires an OCR comparison")
+    if args.compare_report_ocr and args.full_scene_ocr:
+        parser.error("--compare-report-ocr requires fast scene OCR to test the alternative reader")
     if args.compare_raw_transport and args.capture_format == "png":
         parser.error("--compare-raw-transport requires raw capture")
     try:
         config = load_config() if not args.image else {}
         if args.capture_format:
             config["capture_mode"] = args.capture_format
-        if args.compare_order_ocr:
-            result = compare_order_ocr(config, args.samples, args.ocr_threads, args.image, not args.full_scene_ocr)
+        if args.compare_order_ocr or args.compare_report_ocr:
+            mode = "report" if args.compare_report_ocr else "order"
+            result = compare_recognition(config, args.samples, mode, args.ocr_threads, args.image, not args.full_scene_ocr)
         elif args.compare_raw_transport:
             result = compare_raw_transport(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
         else:

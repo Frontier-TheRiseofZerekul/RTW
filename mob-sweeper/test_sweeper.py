@@ -1115,6 +1115,40 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(s.Reader.panel_capacity([], limit=20))
         self.assertEqual(s.Reader.panel_capacity([("137.5/200", 0, 0)], decimal=True), {"used": 137.5, "capacity": 200})
 
+    def test_fast_battle_detail_matches_legacy_and_falls_back_when_actor_is_not_bound(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.scene_ocr = object()
+        header = (915, 23, 1438, 97)
+        actors = (532, 341, 1220, 396)
+        attacker = (532, 341, 853, 388)
+        defender = (1070, 341, 1220, 396)
+        available = {
+            header: [("2027/01/01 23:50:07(UTC)(1049,1207)", 1181, 74)],
+            actors: [("42Gandalf the White", 660, 358), ("40", 1114, 364), ("Brig", 1198, 363)],
+            attacker: [("42Gandalf the White", 660, 358)],
+            defender: [("40", 1114, 364)],
+        }
+        reads = []
+
+        def read(frame, *box, scene=False):
+            reads.append((box, scene))
+            return available[box]
+
+        reader.read = read
+        legacy = reader.battle_detail(None)
+        self.assertEqual(legacy["commander"], "Gandalf the White")
+        self.assertEqual(legacy["level"], 40)
+        reader.fast_report_ocr = True
+        reads.clear()
+        self.assertEqual(reader.battle_detail(None), legacy)
+        self.assertEqual(reads, [(header, True), (actors, True)])
+        reads.clear()
+        available[actors][0] = ("42Gandalf the White", 980, 358)
+        self.assertEqual(reader.battle_detail(None), legacy)
+        self.assertEqual(reads[-3:], [(header, False), (attacker, False), (defender, False)])
+        available[attacker] = []
+        self.assertIsNone(reader.battle_detail(None))
+
     def test_battle_chart_requires_matching_actors_and_separates_losses(self):
         r = s.Reader.__new__(s.Reader)
         r.battle_chart = lambda im: True

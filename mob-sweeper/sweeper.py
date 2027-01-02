@@ -79,12 +79,14 @@ INCOMING_MARCH = object()
 
 class Reader:
     shared_order_ocr = False
+    fast_report_ocr = False
 
-    def __init__(self, inference_threads=None, fast_scene=True, shared_order_ocr=False):
+    def __init__(self, inference_threads=None, fast_scene=True, shared_order_ocr=False, fast_report_ocr=False):
         logging.disable(logging.WARNING)
         from rapidocr import RapidOCR
         self.inference_threads = inference_threads
         self.shared_order_ocr = shared_order_ocr
+        self.fast_report_ocr = fast_report_ocr
         params = {"EngineConfig.onnxruntime.intra_op_num_threads": inference_threads,
                   "EngineConfig.onnxruntime.inter_op_num_threads": 1} if inference_threads is not None else {}
         self.ocr = RapidOCR(params=params)
@@ -785,11 +787,21 @@ class Reader:
 
     def battle_detail(self, im):
         """Read the timestamp, location, displayed attacker and defender level."""
+        if self.fast_report_ocr and self.scene_ocr is not None:
+            header = " ".join(t for t, _, _ in self.read(im, 915, 23, 1438, 97, scene=True))
+            actors = self.read(im, 532, 341, 1220, 396, scene=True)
+            names = [token for token in actors if 532 <= token[1] <= 853 and 341 <= token[2] <= 388]
+            levels = [token for token in actors if 1070 <= token[1] <= 1220 and 341 <= token[2] <= 396]
+            if detail := self.parse_battle_detail(header, names, levels):
+                return detail
         header = " ".join(t for t, _, _ in self.read(im, 915, 23, 1438, 97))
-        stamp = re.search(r"(\d{4})\s*[/.-]\s*(\d{2})\s*[/.-]\s*(\d{2})\s+(\d{2})\s*:\s*(\d{2})\s*:\s*(\d{2})\s*\(?UTC\)?", header)
-        coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", header)
         names = self.read(im, 532, 341, 853, 388)
         levels = self.read(im, 1070, 341, 1220, 396)
+        return self.parse_battle_detail(header, names, levels)
+
+    def parse_battle_detail(self, header, names, levels):
+        stamp = re.search(r"(\d{4})\s*[/.-]\s*(\d{2})\s*[/.-]\s*(\d{2})\s+(\d{2})\s*:\s*(\d{2})\s*:\s*(\d{2})\s*\(?UTC\)?", header)
+        coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", header)
         commanders = [self.commander_label(t) for t, _, _ in names if re.search(r"[^\W\d_]", t)]
         numeric = [int(match[1]) for t, _, _ in levels if (match := re.match(r"^(\d{1,2})(?:\s|$)", t.strip()))]
         if not (stamp and coords and len(commanders) == 1 and len(numeric) == 1):
