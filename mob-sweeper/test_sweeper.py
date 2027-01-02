@@ -238,6 +238,28 @@ class SweepTests(unittest.TestCase):
         self.assertEqual((evidence["commander"], evidence["remaining_seconds"], evidence["timer_source"]),
                          (commander, 71, "named map countdown"))
 
+    def test_recall_offer_survey_restores_the_map_and_reports_an_unverified_offer(self):
+        self.bot.observer = Mock()
+        self.bot.report = Mock()
+        home = (566, 930)
+        origin = [579, 927]
+        commander = "Gandalf the White"
+        self.bot.current_return_orders = Mock(return_value={s.normalized(commander): {
+            "coordinates": origin, "home": list(home)}})
+        driver = self.bot.maintenance_driver = Mock(home=("Owner", home), opened="return speedup offer")
+        route = {"panel": "returning_army", "commander": commander, "remaining_seconds": 71}
+        driver.restore_after_recall_survey.return_value = True
+        for offer in (route, {**route, "panel": "return_speedup_offer", "gem_cost": None}):
+            with self.subTest(offer=offer), contextlib.redirect_stdout(io.StringIO()):
+                driver.restore_after_recall_survey.reset_mock()
+                driver.inspect_recall_offer.return_value = offer
+                result = self.bot.survey_maintenance("recall", commander, recall_offer=True)
+                self.assertEqual(result, int(offer["panel"] != "return_speedup_offer"))
+                driver.restore_after_recall_survey.assert_called_once()
+        driver.inspect_recall.assert_not_called()
+        driver.submit.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+
     def test_unpaired_conscript_selector_preserves_refusal_evidence(self):
         self.bot.retain_decision_evidence = Mock()
         reason = "Conscript selector could not be paired with the troop's exact Barracks stock"
@@ -3262,21 +3284,24 @@ class SweepTests(unittest.TestCase):
             for flags, expected in ((["--survey-heal"], ("heal", None)),
                                     (["--survey-levy"], ("levy", None)),
                                     (["--return-to-map"], ("map", None)),
-                                    (["--survey-recall", "Balin"], ("recall", "Balin"))):
+                                    (["--survey-recall", "Balin"], ("recall", "Balin")),
+                                    (["--survey-recall", "Balin", "--recall-offer"], ("recall", "Balin"))):
                 with self.subTest(flags=flags):
                     self.assertEqual(s.main([*flags, *options]), 0)
-                    bot.survey_maintenance.assert_called_with(*expected)
+                    bot.survey_maintenance.assert_called_with(*expected, recall_offer="--recall-offer" in flags)
                     self.assertEqual(bot.run_context["mode"], expected[0] + " survey")
                     self.assertEqual(bot.maintenance_driver.home, ("Owner", (566, 930)))
             with self.assertRaises(SystemExit):
                 s.main(["--survey-levy", *options, "--allow-commands"])
+            with self.assertRaises(SystemExit):
+                s.main(["--survey-levy", *options, "--recall-offer"])
             bot.survey_refill.return_value = 0
             flags = ["--survey-refill", "Dáin Ironfoot", "--survey-refill-stock", "Guardians"]
             self.assertEqual(s.main([*flags, *options]), 0)
             bot.survey_refill.assert_called_once_with("Dáin Ironfoot", "Guardian")
             with self.assertRaises(SystemExit):
                 s.main(["--survey-levy", "--survey-refill-stock", "Guardian", *options])
-            self.assertEqual(bot.run.call_count, 5)
+            self.assertEqual(bot.run.call_count, 6)
 
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
         actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,

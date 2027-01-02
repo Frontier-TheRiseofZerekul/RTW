@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from control import InputNotInvoked
-from maintenance import apothecary_due, eligible_treatment, training_units_remaining, treatment_grain_budget
+from maintenance import apothecary_due, eligible_treatment, recall_rules, training_units_remaining, treatment_grain_budget
 from maintenance_flow import LEVY_QUEUE, native_refill_enabled, native_refill_limits, proposal, return_job_identity
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
@@ -575,24 +575,33 @@ class GameMaintenance:
             return (620 / 640, 91 / 360)
         return None
 
-    def inspect_recall_offer(self, commander, expected, portrait):
-        """Open the observed return-speedup control and retain the native offer before any use."""
-        route = self.inspect_recall(commander, expected, portrait)
-        if route is None:
-            return None
+    def open_recall_offer(self, route):
         frame = self.frame()
         entry = self.return_speedup_entry(frame)
         if entry is None or not self.bot.is_current_frame(frame):
-            return route
+            return False
         self.bot.annotate_decision_frame(frame, "return_quote_source", **route)
         self.bot.tap(entry, verified_frame=frame)
         self.opened = "return speedup offer"
-        for _ in range(2):
-            offer = self.bot.shot()
-            tokens = self.reader.read(offer, 338, 108, 1214, 770)
-            evidence = [{"text": text, "position": [round(x), round(y)]} for text, x, y in tokens]
-            self.bot.annotate_decision_frame(offer, "return_offer", text=evidence)
-        return {**route, "panel": "return_speedup_offer", "offer_text": evidence}
+        return True
+
+    def inspect_recall_offer(self, commander, expected, portrait):
+        """Open the verified return-speedup sheet and read the native Finish NOW option."""
+        route = self.inspect_recall(commander, expected, portrait)
+        if route is None or not self.open_recall_offer(route):
+            return route
+        offer = None
+
+        def ready(frame):
+            nonlocal offer
+            offer = self.reader.recall_finish_option(frame)
+            return offer is not None
+
+        frame = self.bot.wait_for(ready, limit=4)
+        if offer is None or not self.bot.is_current_frame(frame):
+            return {**route, "offer_status": "return speedup screen could not be verified"}
+        self.bot.annotate_decision_frame(frame, "return_offer", **offer)
+        return {**route, **offer, "panel": "return_speedup_offer"}
 
     def restore_after_recall_survey(self):
         """Close the recognized native offer through shared map recovery."""
@@ -620,19 +629,20 @@ class GameMaintenance:
         route = self.inspect_recall(order["commander"], expected, order.get("shortcut_portrait"))
         if route is None:
             return self.defer("could not verify this returning commander and route")
-        frame = self.frame()
-        entry = self.return_speedup_entry(frame)
-        if entry is None or not self.bot.is_current_frame(frame):
+        if not self.open_recall_offer(route):
             return self.defer("native return speedup control is unavailable")
-        self.bot.annotate_decision_frame(frame, "return_quote_source", **route)
-        self.bot.tap(entry, verified_frame=frame)
-        self.opened = "return speedup offer"
-        frame = self.bot.wait_for(self.reader.recall_owned_offer, limit=4)
-        if not self.bot.is_current_frame(frame):
-            return self.defer("exact native recall item offer is unreadable")
-        offer = self.reader.recall_owned_offer(frame)
-        if offer is None or offer["point"] is None or offer["remaining_seconds"] <= 0:
-            return self.defer("native Recall Speed+ Use is unavailable")
+        offer = None
+
+        def read_owned(frame):
+            nonlocal offer
+            offer = self.reader.recall_owned_offer(frame)
+            return offer is not None
+
+        frame = self.bot.wait_for(read_owned, limit=4)
+        if offer is None or not self.bot.is_current_frame(frame):
+            return self.defer_recall_offer(order["commander"], "exact native recall item offer is unreadable")
+        if offer["point"] is None or offer["remaining_seconds"] <= 0:
+            return self.defer_recall_offer(order["commander"], "native Recall Speed+ Use is unavailable")
         job = {"id": f"return:{subject}", "job_id": return_job_identity(order),
                "state": "returning", "remaining_seconds": offer["remaining_seconds"], **expected}
         observed = self.observation(ready=True, commander=order["commander"], job=job, item=offer["item"],
@@ -645,10 +655,19 @@ class GameMaintenance:
                            self.bot.maintenance.budget_totals(self.bot.plan["session_id"]), subject=subject, roster=roster)
         if details is None:
             self.bot.annotate_decision_frame(frame, "return_offer", **offer)
-            self.bot.retain_decision_evidence("recall-survey", "native item failed policy or gem quote is unavailable")
-            return self.defer("no verified eligible recall item or gem quote")
+            return self.defer_recall_offer(order["commander"], "no verified eligible recall item")
         self.prepared = "recall_speedup", details, offer["point"], frame
         return observed
+
+    def defer_recall_offer(self, commander, reason):
+        frame = self.bot.last_im
+        config = self.bot.plan.get("recall_speedups", {})
+        if recall_rules(config, commander)["gems_enabled"] and self.bot.is_current_frame(frame):
+            if offer := self.reader.recall_finish_option(frame):
+                reason = f"{reason}; Finish NOW shows no verified gem quote"
+                self.bot.annotate_decision_frame(frame, "recall_finish_unpriced", **offer)
+        self.bot.retain_decision_evidence("recall-survey", reason)
+        return self.defer(reason)
 
     def owned_recall_receipt(self, intent):
         self.recall_receipt_is_transient = False

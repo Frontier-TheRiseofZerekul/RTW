@@ -129,8 +129,8 @@ def refill_preview(plan, observed, totals, subject, roster):
         return None
     if settings.get("max_units_per_session") is not None and totals.get("refill_quantity_unverified"):
         return None
-    if observed.get("native_fort") is True:
-        return fort_refill_preview(plan, observed, totals)
+    if observed.get("native_fort") is True or observed.get("native_outfit") is True:
+        return formation_refill_preview(plan, observed, totals)
     if observed.get("in_town") is not True:
         return None
     if observed.get("native") is True:
@@ -165,12 +165,21 @@ def refill_preview(plan, observed, totals, subject, roster):
     return details
 
 
-def fort_refill_preview(plan, observed, totals):
+def formation_refill_preview(plan, observed, totals):
+    """Check an exact native replacement draft for the settlement or a fort."""
     settings = plan.get("refill", {})
-    if (settings.get("enabled") is False or not map_point(observed.get("fort"))
-            or observed.get("complete_roster") is not True or observed.get("reinforce_enabled") is not True
+    at_fort = observed.get("native_fort") is True
+    in_town = observed.get("native_outfit") is True
+    if (at_fort == in_town or settings.get("enabled") is False or observed.get("complete_roster") is not True
             or not isinstance(observed.get("eligible"), (list, tuple)) or not all(map(name, observed["eligible"]))):
         return None
+    if at_fort:
+        if (observed.get("in_town") is True or not map_point(observed.get("fort"))
+                or observed.get("reinforce_enabled") is not True):
+            return None
+    elif observed.get("in_town") is not True or observed.get("outfit_enabled") is not True:
+        return None
+
     commander = observed["commander"]
     troop_settings = plan.get("troops", {})
     base = {k: v for k, v in troop_settings.items() if k != "commanders"}
@@ -178,50 +187,101 @@ def fort_refill_preview(plan, observed, totals):
                      if normalized(label) == normalized(commander)), {})
     limit = settings.get("max_units_per_session")
     remaining = None if limit is None else max(0, limit - totals["refill_units"])
+    capacity, slots = observed.get("capacity"), observed.get("formation_slots")
+    if type(capacity) is not int or capacity <= 0 or type(slots) is not int or slots <= 0:
+        return None
     try:
         rules = troop_override(troop_override({"reserves": settings.get("reserves", {})}, base), override)
         if not any(key in rules for key in ("ratios", "auto_fill")) and not rules.get("manual"):
             rules["auto_fill"] = True
-        before, stock, offered, draft = (troop_counts(observed.get(field), f"fort {field}")
+        before, stock, offered, draft = (troop_counts(observed.get(field), f"formation {field}")
                                          for field in ("army", "stock", "selection", "formation_draft"))
-        anchor = troop_key(observed.get("retained_slot", ""))
-        if rules.get("manual") or rules.get("ratios"):
-            wanted = fort_reinforcement_plan(rules, observed["capacity"], before, stock,
-                                             observed.get("command_cost"), observed["eligible"], remaining,
-                                             observed["formation_slots"])
-            if draft != wanted["formation"] or offered != wanted["allocation"]:
-                return None
-    except (KeyError, TypeError, ValueError):
+    except ValueError:
         return None
-    capacity, slots = observed.get("capacity"), observed.get("formation_slots")
-    if (type(capacity) is not int or capacity <= 0 or type(slots) is not int or not 0 < len(draft) <= slots
-            or len(before) > slots or not offered or anchor not in before or anchor not in draft):
+
+    anchor = observed.get("retained_slot")
+    anchor = troop_key(anchor) if at_fort and name(anchor) else None
+    if (not 0 < len(draft) <= slots or len(before) > slots or not offered
+            or at_fort and (anchor not in before or anchor not in draft)):
         return None
+
     allowed = {troop_key(troop) for troop in observed["eligible"]}
     excludes = {troop_key(troop) for troop in rules.get("exclude", ())}
     required = required_troop_types(rules)
     removed = {troop: count for troop, count in before.items() if troop not in draft}
-    empty_or_excluded = {troop for troop in removed if troop in excludes or stock.get(troop) == 0}
-    stocked_replacements = removed.keys() - empty_or_excluded
-    slots_needed = max(0, len(before) - len(empty_or_excluded) + len(required - before.keys()) - slots)
-    if (not stocked_replacements <= stock.keys() or len(stocked_replacements) > slots_needed
+    manual = rules.get("manual", {})
+    allowed_removals = {troop for troop in removed
+                        if troop in excludes or stock.get(troop) == 0 or manual.get(troop) == 0}
+    stocked_replacements = removed.keys() - allowed_removals
+    slots_needed = max(0, len(before) - len(allowed_removals) + len(required - before.keys()) - slots)
+    if (not (removed.keys() | offered.keys()) <= stock.keys() or len(stocked_replacements) > slots_needed
             or not offered.keys() <= allowed - excludes or not required <= {troop for troop, count in draft.items() if count}
-            or (rules.get("auto_fill") is False and not rules.get("manual") and not rules.get("ratios")
-                and not offered.keys() <= required)
-            or any(draft.get(troop, 0) for troop in excludes)):
+            or (not rules.get("auto_fill") and not rules.get("ratios") and not offered.keys() <= required)
+            or any(draft.get(troop, 0) for troop in excludes)
+            or any(draft.get(troop, 0) != count for troop, count in manual.items())):
         return None
-    expected = {troop: count for troop, count in before.items() if troop not in removed}
-    for troop, amount in offered.items():
-        expected[troop] = expected.get(troop, 0) + amount
+    retained = {troop: count for troop, count in before.items() if troop not in removed}
+    expected = {**retained, **{troop: retained.get(troop, 0) + count for troop, count in offered.items()}}
     amounts = sum(offered.values())
     if (expected != draft or not all(offered.values())
-            or any(amount > stock.get(troop, 0) - rules["reserves"].get(troop, 0) for troop, amount in offered.items())
-            or sum(stock.values()) - amounts < rules["global_reserve"]
+            or any(amount > stock[troop] - rules["reserves"].get(troop, 0) for troop, amount in offered.items())
+            or sum(stock.values()) + sum(removed.values()) - amounts < rules["global_reserve"]
             or remaining is not None and amounts > remaining):
         return None
-    return {"native_fort": True, "commander": commander, "fort": observed["fort"],
-            "capacity": capacity, "anchor": anchor, "removed_slots": removed,
-            "army_before": before, "stock_before": stock, "army_after": draft, "allocation": offered}
+
+    details = {"commander": commander, "capacity": capacity, "removed_slots": removed,
+               "army_before": before, "stock_before": stock, "army_after": draft, "allocation": offered}
+    if rules.get("ratios"):
+        try:
+            costs = observed["command_cost"]
+            if at_fort:
+                wanted = fort_reinforcement_plan(rules, capacity, before, stock, costs, observed["eligible"],
+                                                 remaining, slots)
+                if draft != wanted["formation"]:
+                    return None
+                allocation = wanted["allocation"]
+            else:
+                available = sum(stock.values()) if remaining is None else remaining
+                allocation = allocate_troops(rules, capacity, retained, stock, costs, observed["eligible"],
+                                              min(capacity, available), allow_partial=True)
+            if offered != allocation:
+                return None
+            details["ratio"] = ratio_mix_details(rules, draft, troop_counts(costs, "observed command costs"))
+        except (KeyError, ValueError):
+            return None
+
+    scope = {"native_fort": True, "fort": observed["fort"], "anchor": anchor} if at_fort else {"native_outfit": True}
+    # Keep the expected exact reserve readback scoped to types this draft transfers.
+    stock_after = {troop: stock[troop] + removed.get(troop, 0) - offered.get(troop, 0)
+                   for troop in sorted(removed.keys() | offered.keys())}
+    return {**details, **scope, "stock_after": stock_after}
+
+
+def formation_refill_receipt(intent, observed):
+    if observed.get("native_saved") is not True or observed.get("commander") != intent["commander"]:
+        return None
+    if intent.get("native_fort") is True:
+        if observed.get("fort") != intent["fort"]:
+            return None
+        scope = {"fort": intent["fort"], "anchor": intent["anchor"]}
+    else:
+        if observed.get("in_town") is not True:
+            return None
+        scope = {"in_town": True}
+    try:
+        army = troop_counts(observed.get("army"), "native saved formation")
+        if army != intent["army_after"]:
+            return None
+        # Older fortified intents recorded the exact named formation only.
+        if "stock_after" not in intent:
+            return {"army": army, **scope}
+        observed_stock = troop_counts(observed.get("stock"), "native saved reserves")
+        stock = {troop: observed_stock.get(troop) for troop in intent["stock_after"]}
+        if stock != intent["stock_after"]:
+            return None
+    except ValueError:
+        return None
+    return {"army": army, **scope, "stock": stock}
 
 
 def native_training_preview(settings, observed, totals):
@@ -422,8 +482,8 @@ def recall_preview(plan, observed, totals, subject, roster):
             return None
         details["origin"] = origin
     cap = config.get("max_items_per_session")
-    item = (choose_owned_recall_item(rules, eligible, before)
-            if cap is None or totals["recall_speedups"] < cap else None)
+    item_budget = cap is None or totals["recall_speedups"] < cap
+    item = choose_owned_recall_item(rules, eligible, before) if item_budget else None
     cost = observed.get("gem_cost")
     if item is not None:
         offered = (observed.get("item"), observed.get("owned_speedups"), observed.get("item_seconds"))
@@ -433,7 +493,11 @@ def recall_preview(plan, observed, totals, subject, roster):
         return {**details, "item": item[0], "owned_before": item[1], "item_seconds": item[2]}
     gems = observed.get("gems_owned")
     cap = config.get("max_gems_per_session")
-    if (rules["gems_enabled"] and observed.get("inventory_complete") is True
+    inventory_checked = (not item_budget or observed.get("inventory_complete") is True
+                         or (rules["restrict_items"]
+                             and {normalized(label) for label in rules["priorities"]}
+                             <= {normalized(label) for label in eligible}))
+    if (rules["gems_enabled"] and inventory_checked
             and observed.get("uses_owned_item") is False and observed.get("instant_return") is True
             and type(gems) is int and type(cost) is int and 0 < cost <= gems
             and (cap is None or cost + totals.get("recall_gems", 0) <= cap)):
@@ -447,17 +511,8 @@ def confirmation(intent, observed):
         return None
     kind = intent["kind"]
     if kind == "refill":
-        if intent.get("native_fort") is True:
-            if (observed.get("native_saved") is not True or observed.get("commander") != intent["commander"]
-                    or observed.get("fort") != intent["fort"]):
-                return None
-            try:
-                army = troop_counts(observed.get("army"), "saved fort formation")
-            except ValueError:
-                return None
-            if army == intent["army_after"] and intent["anchor"] in army:
-                return {"army": army, "fort": intent["fort"], "anchor": intent["anchor"]}
-            return None
+        if intent.get("native_fort") is True or intent.get("native_outfit") is True:
+            return formation_refill_receipt(intent, observed)
         if intent.get("native") is True:
             count, used = observed.get("troop_count"), observed.get("command_used")
             gained = count - intent["troops_before"] if type(count) is int else 0
@@ -632,12 +687,30 @@ def valid_intent(value):
                         for field in ("capacity", "command_before", "troops_before"))
                 and (estimate is None or type(estimate) is int and estimate >= 0)
                 and value["command_before"] < value["capacity"])
-    if kind == "refill" and value.get("native_fort") is True:
-        return (name(value["commander"]) and name(value.get("anchor")) and map_point(value.get("fort"))
-                and all(count_map(value.get(key)) for key in ("army_before", "army_after", "allocation",
-                                                              "stock_before", "removed_slots"))
-                and value["anchor"] in value["army_before"] and value["anchor"] in value["army_after"]
-                and value["anchor"] not in value["removed_slots"] and bool(value["allocation"]))
+    if kind == "refill" and (value.get("native_fort") is True or value.get("native_outfit") is True):
+        if (not name(value["commander"]) or type(value["capacity"]) is not int or value["capacity"] <= 0
+                or not all(count_map(value.get(key)) for key in ("army_before", "army_after", "allocation",
+                                                                "stock_before", "removed_slots"))
+                or not value["allocation"] or not all(value["allocation"].values())):
+            return False
+        if value.get("native_fort") is True:
+            anchor = value.get("anchor")
+            if (value.get("native_outfit") is True or not name(anchor) or not map_point(value.get("fort"))
+                    or anchor not in value["army_before"] or anchor not in value["army_after"]
+                    or anchor in value["removed_slots"]):
+                return False
+            if "stock_after" not in value:
+                return True
+        stock_after = value.get("stock_after")
+        removed, added, stock_before = value["removed_slots"], value["allocation"], value["stock_before"]
+        army_before, army_after = value["army_before"], value["army_after"]
+        retained = {troop: count for troop, count in army_before.items() if troop not in removed}
+        expected = {**retained, **{troop: retained.get(troop, 0) + count for troop, count in added.items()}}
+        transfers = removed.keys() | added.keys()
+        return (count_map(stock_after) and removed.items() <= army_before.items() and not (removed.keys() & added.keys())
+                and expected == army_after and transfers <= stock_before.keys()
+                and stock_after == {troop: stock_before[troop] + removed.get(troop, 0) - added.get(troop, 0)
+                                    for troop in transfers})
     if kind == "heal" and "native_treatment" in value:
         mode = value["native_treatment"]
         return (mode in ("all", "affordable") and value.get("verified_ui") is True

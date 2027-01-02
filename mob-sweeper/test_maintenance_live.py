@@ -76,6 +76,25 @@ class GoldLevyReplay(unittest.TestCase):
         self.assertIsNone(driver.levy_receipt(intent))
         bot.tap.assert_not_called()
 
+
+@unittest.skipUnless(os.getenv("RTW_RECALL_OFFER_CAPTURE"), "saved Recall Speed+ panel was not supplied")
+class RecallOfferCapture(unittest.TestCase):
+    def test_native_finish_control_has_no_exact_gem_quote(self):
+        image = cv2.imread(os.environ["RTW_RECALL_OFFER_CAPTURE"])
+        self.assertIsNotNone(image)
+        reader = Reader(inference_threads=2)
+        frame = recognition_frame(image, 640)
+        offer = reader.maintenance_status(frame)
+        self.assertEqual((offer["panel"], offer["remaining_seconds"]), ("recall_speedup", 49))
+        self.assertTrue(offer["finish_now_visible"])
+        self.assertIsNone(offer["gem_cost"])
+        self.assertNotIn("point", offer)
+        self.assertEqual([field["text"] for field in offer["visible_text"]], ["Finish NOW"])
+        item = reader.recall_owned_offer(frame)
+        self.assertEqual((item["item"], item["seconds"], item["count"]), ("Recall Speed+ (5 minutes)", 300, 8))
+        self.assertIsNotNone(item["point"])
+
+
 class MaintenanceReplay(unittest.TestCase):
     def test_merged_training_reserve_recovers_the_exact_label_location(self):
         tokens = [("Reserves3,300", 1069, 455), ("Reserves", 535, 392), ("6,919", 661, 391)]
@@ -329,6 +348,66 @@ class MaintenanceReplay(unittest.TestCase):
 
     def test_owned_recall_reconciles_after_a_durable_receipt_retry_without_repeating_use(self):
         self.exercise_owned_recall(miss_first_receipt=True)
+
+    def test_recall_offer_survey_waits_for_the_actual_sheet(self):
+        route = {"panel": "returning_army", "commander": "Balin", "remaining_seconds": 159}
+        finish = {"remaining_seconds": 157, "finish_now_visible": True, "gem_cost": None, "visible_text": []}
+        self.driver.inspect_recall = Mock(return_value=route)
+        self.driver.return_speedup_entry = Mock(return_value=(9, 7))
+        self.reader.recall_finish_option.side_effect = {"return offer": finish}.get
+        self.reader.read.return_value = []
+        self.bot.shot.side_effect = lambda: self.bot.last_im
+        self.bot.is_current_frame.side_effect = lambda frame: frame is not None and frame == self.bot.last_im
+
+        def wait_for(predicate, *, limit):
+            for frame in ("focused return", next_frame):
+                self.scene(frame)
+                if predicate(frame):
+                    return frame
+            return None
+
+        self.bot.wait_for.side_effect = wait_for
+        for next_frame in ("focused return", "return offer"):
+            with self.subTest(next_frame=next_frame):
+                self.scene("focused return")
+                self.bot.tap.reset_mock()
+                seen = self.driver.inspect_recall_offer("Balin", {}, None)
+                self.bot.tap.assert_called_once_with((9, 7), verified_frame="focused return")
+                if next_frame == "focused return":
+                    self.assertEqual(seen["panel"], "returning_army")
+                else:
+                    self.assertEqual(seen["panel"], "return_speedup_offer")
+                    self.assertEqual(seen["remaining_seconds"], 157)
+                    self.assertIsNone(seen["gem_cost"])
+                    self.assertNotIn("point", seen)
+        self.bot.shot.assert_not_called()
+
+    def test_unpriced_finish_now_defers_without_a_payment_input(self):
+        self.plan["selection"] = {"include": ["Balin"]}
+        self.plan["recall_speedups"] = {"enabled": True, "instant": True, "gems_enabled": True, "keep_items": 9}
+        route = {"origin": [565, 942], "destination": [566, 930]}
+        order = {"commander": "Balin", "coordinates": route["origin"], "home": route["destination"], "attempted_at": 20.0}
+        roster = {"named": {"balin"}, "verified_auto": set(), "reserved": [], "return_routes": {"balin": route}}
+        self.scene("focused return")
+        self.bot.current_return_orders.return_value = {"balin": order}
+        self.bot.current_return_routes.return_value = {"balin": route}
+        self.bot.maintenance_roster.return_value = roster
+        self.bot.search_scene.return_value = "map"
+        self.bot.is_current_frame.side_effect = lambda frame: frame is not None and frame == self.bot.last_im
+        self.driver.inspect_recall = Mock(return_value={"commander": "Balin", "remaining_seconds": 49})
+        self.driver.return_speedup_entry = Mock(return_value=(9, 7))
+        self.reader.recall_owned_offer.return_value = {"item": "Recall Speed+ (5 minutes)", "count": 8,
+                                                        "seconds": 300, "remaining_seconds": 48, "point": (8, 6)}
+        self.reader.recall_finish_option.return_value = {"remaining_seconds": 48, "finish_now_visible": True,
+                                                          "gem_cost": None, "visible_text": []}
+        self.bot.tap.side_effect = lambda *_, **__: self.scene("return offer")
+        outcome = self.flow.step("recall_speedup", self.plan, "rev", self.driver, lambda: None,
+                                 subject="balin", roster=roster)
+        self.assertIn("Finish NOW shows no verified gem quote", outcome)
+        self.assertIsNone(self.flow.pending)
+        self.assertEqual(self.flow.data["receipts"], [])
+        self.assertEqual(self.reader.recall_owned_offer.call_count, 1)
+        self.bot.tap.assert_called_once_with((9, 7), verified_frame="focused return")
 
     def exercise_owned_recall(self, *, miss_first_receipt):
         self.plan["selection"] = {"include": ["Balin"]}

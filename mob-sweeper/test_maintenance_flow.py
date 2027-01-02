@@ -329,12 +329,17 @@ class FlowTests(unittest.TestCase):
                     "complete_roster": True, "reinforce_enabled": True, "capacity": 300, "formation_slots": 3,
                     "army": army, "stock": stock, "command_cost": {}, "eligible": ["D", "E"],
                     "selection": {"D": 75, "E": 80}, "retained_slot": "A", "formation_draft": {"A": 0, "D": 75, "E": 80}}
-        proof = {"native_saved": True, "commander": "Balin", "fort": [100, 200], "army": observed["formation_draft"]}
+        proof = {"native_saved": True, "commander": "Balin", "fort": [100, 200], "army": observed["formation_draft"],
+                 "stock": {"B": 20, "C": 30, "D": 25, "E": 20}}
         driver = FixtureDriver(self, "refill", observed, {**proof, "fort": [100, 201]})
         flow = self.journal()
         self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="balin"),
                          "pending maintenance has no exact receipt")
         self.assertEqual(flow.pending["anchor"], "a")
+        for bad in ({"stock": {"B": 19, "C": 30, "D": 25, "E": 20}},
+                    {"army": {"D": 75, "E": 80}}):
+            driver.frame = {**proof, **bad}
+            self.assertEqual(self.journal().reconcile(driver), "pending maintenance has no exact receipt")
         driver.frame = proof
         self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
         self.assertEqual(self.journal().totals("test")["refill_units"], 155)
@@ -342,6 +347,46 @@ class FlowTests(unittest.TestCase):
         for bad in ({"retained_slot": "D"}, {"formation_draft": {"D": 75, "E": 80}},
                     {"stock": {name: count for name, count in stock.items() if name != "B"}},
                     {"reinforce_enabled": False}, {"complete_roster": False}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
+
+    def test_native_outfit_replaces_depleted_or_excluded_troops_with_an_exact_receipt(self):
+        commander = "Fixture Commander"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]},
+                              "troops": {"exclude": ["Eagles"], "manual": {"Guardian": 50},
+                                         "reserves": {"Guardian": 20}, "global_reserve": 46}})
+        observed = {"native_outfit": True, "ready": True, "in_town": True, "commander": commander,
+                    "complete_roster": True, "outfit_enabled": True, "capacity": 60, "formation_slots": 3,
+                    "army": {"Eagles": 2, "Dunedain": 10}, "stock": {"Eagles": 2, "Dunedain": 22, "Guardians": 70},
+                    "eligible": ["Guardian", "Herald"], "selection": {"Guardian": 50},
+                    "formation_draft": {"Dunedain": 10, "Guardians": 50}}
+        receipt = {"native_saved": True, "commander": commander, "in_town": True,
+                   "army": {"Dunedain": 10, "Guardian": 50},
+                   "stock": {"Eagles": 4, "Guardians": 20, "Dunedain": 999}}
+        driver = FixtureDriver(self, "refill", observed, {**receipt, "stock": {"Eagles": 3, "Guardian": 20}})
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="fixture commander"),
+                         "pending maintenance has no exact receipt")
+        self.assertEqual(flow.pending["allocation"], {"guardian": 50})
+        self.assertEqual(flow.pending["removed_slots"], {"eagles": 2})
+        self.assertEqual(flow.pending["stock_after"], {"eagles": 4, "guardian": 20})
+        for wrong_state in ({"in_town": False}, {"commander": "Other Commander"},
+                            {"army": {"Dunedain": 9, "Guardian": 50}}):
+            driver.frame = {**receipt, **wrong_state}
+            self.assertEqual(self.journal().reconcile(driver), "pending maintenance has no exact receipt")
+        driver.frame = receipt
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        restarted = self.journal()
+        self.assertEqual(restarted.totals("test")["refill_units"], 50)
+        self.assertEqual(restarted.data["receipts"][0]["proof"]["stock"], {"eagles": 4, "guardian": 20})
+        self.assertEqual(driver.inputs, ["refill"])
+        for bad in ({"native_fort": True}, {"outfit_enabled": False}, {"complete_roster": False},
+                    {"selection": {"Guardian": 49}, "formation_draft": {"Dunedain": 10, "Guardian": 49}},
+                    {"selection": {"Guardian": 50, "Herald": 1},
+                     "stock": {**observed["stock"], "Herald": 500},
+                     "formation_draft": {"Dunedain": 10, "Guardian": 50, "Herald": 1}},
+                    {"stock": {"Dunedain": 22, "Guardian": 70}},
+                    {"stock": {"Eagles": 2, "Dunedain": 22, "Guardians": 69}}):
             with self.subTest(bad=bad):
                 self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
 
@@ -738,12 +783,20 @@ class FlowTests(unittest.TestCase):
         owned = {**quote, "uses_owned_item": True, "gem_cost": 0,
                  "item": "Return 1m", "owned_speedups": 2, "item_seconds": 60}
         self.assertEqual(proposal("recall_speedup", plan, owned, totals)["item"], "Return 1m")
+        partial = {**quote, "inventory_complete": False, "eligible_items": {}}
+        self.assertIsNone(proposal("recall_speedup", plan, partial, totals))
+        plan["recall_speedups"]["priorities"] = ["Return 1m"]
+        observed_empty = {**partial, "eligible_items": {"Return 1m": {"count": 0, "seconds": 60}}}
+        self.assertEqual(proposal("recall_speedup", plan, observed_empty, totals)["gem_cost"], 7)
+        self.assertIsNone(proposal("recall_speedup", plan, partial, totals))
+        del plan["recall_speedups"]["priorities"]
         plan["recall_speedups"]["max_items_per_session"] = 1000
         self.assertIsNone(proposal("recall_speedup", plan, owned, totals))
         plan["recall_speedups"]["max_gems_per_session"] = 96
         self.assertIsNone(proposal("recall_speedup", plan, quote, totals))
         plan["recall_speedups"]["max_gems_per_session"] = None
-        for override in ({"inventory_complete": False}, {"gems_owned": 6}, {"gem_cost": 0}):
+        self.assertEqual(proposal("recall_speedup", plan, partial, totals)["gem_cost"], 7)
+        for override in ({"gems_owned": None}, {"gems_owned": 6}, {"gem_cost": 0}, {"gem_cost": None}):
             self.assertIsNone(proposal("recall_speedup", plan, {**quote, **override}, totals))
         intent = {**proposal("recall_speedup", plan, quote, totals), "kind": "recall_speedup", "at": 1000}
         proof = {**quote, "gems_owned": 33, "observed_at": 1001,
@@ -752,6 +805,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(confirmation(intent, proof), {"application_id": "instant-return-2",
                                                       "remaining_seconds": 0, "gems_spent": 7})
         self.assertIsNone(confirmation(intent, {**proof, "gems_owned": 32}))
+        self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [500, 601]}}))
         plan["recall_speedups"]["gems_enabled"] = False
         self.assertIsNone(proposal("recall_speedup", plan, quote, totals))
 

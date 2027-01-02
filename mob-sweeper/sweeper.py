@@ -546,8 +546,7 @@ class Reader:
                   if label.strip() in native_titles]
         return titles[0] if len(titles) == 1 else None
 
-    def recall_owned_offer(self, im):
-        """Read the first dedicated Recall Speed+ item and its own Use button."""
+    def recall_offer_timer(self, im):
         if self.overworld_modal(im) != "recall speedup":
             return None
         timer = self.read_fixed_line(im, (660, 188, 800, 217), minimum_score=.93, scale=2)
@@ -555,7 +554,25 @@ class Reader:
         if match is None:
             return None
         hours, minutes, seconds = map(int, match.groups())
-        remaining = hours * 3600 + minutes * 60 + seconds
+        return hours * 3600 + minutes * 60 + seconds
+
+    def recall_finish_option(self, im):
+        """Observe Finish NOW without interpreting its label as a gem quote."""
+        remaining = self.recall_offer_timer(im)
+        if not remaining or self.overworld_modal_close(im) is None:
+            return None
+        fields = [{"text": label.strip(), "position": [round(x), round(y)]}
+                  for label, x, y in self.read(im, 960, 185, 1190, 263)]
+        if sum(field["text"] == "Finish NOW" for field in fields) != 1:
+            return None
+        return {"remaining_seconds": remaining, "finish_now_visible": True, "gem_cost": None,
+                "visible_text": fields}
+
+    def recall_owned_offer(self, im):
+        """Read the first dedicated Recall Speed+ item and its own Use button."""
+        remaining = self.recall_offer_timer(im)
+        if remaining is None:
+            return None
         titles = [label.strip() for label, _, _ in self.read(im, 347, 288, 778, 354)]
         counts = [int(label.strip()) for label, _, _ in self.read(im, 304, 365, 381, 424)
                   if re.fullmatch(r"\d{1,5}", label.strip())]
@@ -1279,6 +1296,8 @@ class Reader:
                 and (self.find_text(im, r"^Main Hall$", (600, 168, 900, 263))
                      or {"Build", "Barracks"} <= {text.strip() for text, _, _ in self.read(im, 25, 760, 380, 819)})):
             return {"panel": "settlement", "gold_levy_control_visible": True, "levy_quote": None}
+        if offer := self.recall_finish_option(im):
+            return {"panel": "recall_speedup", **offer}
         march = self.focused_march_route(im)
         if march:
             current = next(iter(self.observed_sweeping_marches(im)), {})
@@ -6896,7 +6915,7 @@ class Sweeper:
         self.report("Outfit observation verified; draft controls untouched")
         return 0
 
-    def survey_maintenance(self, kind, commander=None):
+    def survey_maintenance(self, kind, commander=None, *, recall_offer=False):
         self.reload()
         self.action_allowed()
         if not self.observer or self.journal["pending"] or self.maintenance.pending:
@@ -6925,10 +6944,12 @@ class Sweeper:
                     self.report("recall survey needs a timely return bound to this commander, session and home")
                     return 1
                 expected = {"origin": order["coordinates"], "destination": order["home"]}
-                observation = driver.inspect_recall(commander, expected, order.get("shortcut_portrait"))
+                inspect = driver.inspect_recall_offer if recall_offer else driver.inspect_recall
+                observation = inspect(commander, expected, order.get("shortcut_portrait"))
                 if observation is not None:
                     self.annotate_decision_frame(self.last_im, "return_survey", **observation)
-                    self.retain_decision_evidence("recall-survey", "exact return observed before speedup navigation",
+                    reason = "native return offer survey" if recall_offer else "exact returning army observed"
+                    self.retain_decision_evidence("recall-survey", reason,
                                                   commander=observation["commander"], route=expected)
         self.action_allowed()
         if observation is None:
@@ -6943,6 +6964,15 @@ class Sweeper:
                 if not driver.return_to_sweep(self.action_allowed):
                     self.report("Apothecary survey recorded; map exit could not be verified")
                     return 1
+        if kind == "recall" and recall_offer:
+            if driver.opened == "return speedup offer":
+                with self.watch_screen("leave inspected return offer", 8):
+                    if not driver.restore_after_recall_survey():
+                        self.report("Return offer survey recorded; map exit could not be verified")
+                        return 1
+            if observation["panel"] != "return_speedup_offer":
+                self.report("Return offer could not be verified")
+                return 1
         self.report(f"{kind} view verified; no maintenance action submitted")
         return 0
 
@@ -7376,6 +7406,8 @@ def main(argv=None):
                        help="Observe the pending army in town after a full round trip, preserving its unknown outcome")
     modes.add_argument("--survey-recall", metavar="COMMANDER",
                        help="Observe a verified returning army without using a speedup")
+    parser.add_argument("--recall-offer", action="store_true",
+                        help="With --survey-recall, inspect the native offer without choosing a payment")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
                        help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
@@ -7390,7 +7422,7 @@ def main(argv=None):
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true",
-                       help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, Outfit or Reinforce screen")
+                       help="Read an open maintenance, Outfit, Reinforce or Recall Speed+ screen")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     parser.add_argument("--live-maintenance", action="store_true",
@@ -7399,6 +7431,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.config_file is not None and not args.dry_run:
         parser.error("--config-file requires --dry-run")
+    if args.recall_offer and args.survey_recall is None:
+        parser.error("--recall-offer requires --survey-recall")
     if args.expect_revision and not re.fullmatch(r"[0-9a-fA-F]{40}", args.expect_revision):
         parser.error("--expect-revision requires a full Git commit SHA")
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
@@ -7507,7 +7541,7 @@ def main(argv=None):
             reader = Reader()
             observed = reader.maintenance_status(recognition_frame(dev.shot(), cfg.get("ocr_width")))
             if observed is None:
-                print("Open Barracks, Conscript, Apothecary, Treatment Speed+, Outfit or Reinforce first. No input was sent.")
+                print("Open a maintenance, Outfit, Reinforce or Recall Speed+ screen first. No input was sent.")
                 return 1
             print(json.dumps(observed, indent=2))
             return 0
@@ -7577,7 +7611,7 @@ def main(argv=None):
             if args.recover_expired_dispatch:
                 return bot.run(lambda: bot.recover_expired_dispatch(*maintenance_home))
             if survey:
-                return bot.run(lambda: bot.survey_maintenance(survey, args.survey_recall))
+                return bot.run(lambda: bot.survey_maintenance(survey, args.survey_recall, recall_offer=args.recall_offer))
             return bot.run()
     except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
