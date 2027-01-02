@@ -285,7 +285,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.journal().totals("test")["refill_units"], 155)
         self.assertEqual(driver.inputs, ["refill"])
         for bad in ({"retained_slot": "D"}, {"formation_draft": {"D": 75, "E": 80}},
-                    {"stock": {**stock, "B": 1}}, {"stock": {name: count for name, count in stock.items() if name != "B"}},
+                    {"stock": {name: count for name, count in stock.items() if name != "B"}},
                     {"reinforce_enabled": False}, {"complete_roster": False}):
             with self.subTest(bad=bad):
                 self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
@@ -303,6 +303,31 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(draft["allocation"]["d"], 7)
         with self.assertRaisesRegex(ValueError, "required stock"):
             fort_reinforcement_plan({"manual": {"D": 30}}, 100, base, stock, costs, ["D", "E"], None, 3)
+
+    def test_fort_replaces_only_the_stocked_slot_needed_for_an_explicitly_required_type(self):
+        army = {"A": 65, "B": 20, "C": 15}
+        stock = dict.fromkeys("ABCDE", 300)
+        costs = dict.fromkeys("ABCDE", 1)
+        policy = {"include": ["D"], "auto_fill": True}
+        draft = fort_reinforcement_plan(policy, 100, army, stock, costs, ["D", "E"], None, 3)
+        self.assertEqual(draft, {"anchor": "a", "remove": {"c": 15}, "allocation": {"d": 15},
+                                 "formation": {"a": 65, "b": 20, "d": 15}})
+
+        config = {"session_id": "test", "selection": {"include": ["Balin"]}, "troops": policy}
+        observed = {"native_fort": True, "ready": True, "commander": "Balin", "fort": [100, 200],
+                    "complete_roster": True, "reinforce_enabled": True, "capacity": 100, "formation_slots": 3,
+                    "army": army, "stock": stock, "command_cost": {}, "eligible": ["D", "E"],
+                    "selection": {"D": 14}, "retained_slot": "A", "formation_draft": {"A": 65, "B": 20, "D": 14}}
+        plan = validate_plan(config)
+        quote = proposal("refill", plan, observed, empty_totals())
+        self.assertEqual(quote["removed_slots"], {"c": 15})
+        self.assertEqual(quote["allocation"], {"d": 14})
+        for bad in ({"formation_draft": {"A": 65, "D": 14}},
+                    {"formation_slots": 4}, {"stock": {name: count for name, count in stock.items() if name != "C"}}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
+        automatic = validate_plan({**config, "troops": {"auto_fill": True}})
+        self.assertIsNone(proposal("refill", automatic, observed, empty_totals()))
 
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},

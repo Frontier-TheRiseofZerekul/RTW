@@ -361,6 +361,12 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
     return increments
 
 
+def required_troop_types(policy):
+    return ({troop_key(troop) for troop in policy.get("include", ())}
+            | {troop_key(troop) for troop, count in policy.get("manual", {}).items() if count}
+            | {troop_key(troop) for troop in policy.get("ratios", {})})
+
+
 def fort_reinforcement_plan(policy, capacity, original, stock, costs, eligible, unit_limit, slots):
     """Build a fort draft while preserving one original type entry, including an empty entry."""
     original = troop_counts(original, "fort formation")
@@ -373,25 +379,29 @@ def fort_reinforcement_plan(policy, capacity, original, stock, costs, eligible, 
         raise ValueError("no original fort slot is available to retain")
     eligible = {troop_key(troop) for troop in eligible}
     excludes = {troop_key(troop) for troop in policy.get("exclude", ())}
-    required = ({troop_key(troop) for troop in policy.get("include", ())}
-                | {troop for troop, count in troop_counts(policy.get("manual", {}), "troop targets").items() if count}
-                | {troop_key(troop) for troop in policy.get("ratios", {})})
+    required = required_troop_types(policy)
     retained = {troop: count for troop, count in original.items()
                 if troop not in excludes and (stock.get(troop) != 0 or troop in required)}
     available_anchors = set(retained) or {troop for troop, count in original.items()
                                         if troop not in excludes or count == 0}
     if not available_anchors:
         raise ValueError("no original fort slot satisfies the troop exclusions")
-    anchor = min(available_anchors, key=lambda troop: (stock.get(troop, 0) == 0, original[troop] != 0, troop))
+    anchor = min(available_anchors, key=lambda troop: (troop not in required, stock.get(troop, 0) == 0,
+                                                      original[troop] != 0, troop))
     retained[anchor] = original[anchor]
+    overflow = len(retained.keys() | required) - slots
+    if overflow > 0:
+        replaceable = sorted((retained.keys() & stock.keys()) - required - {anchor},
+                             key=lambda troop: (retained[troop], troop))
+        if len(replaceable) < overflow:
+            raise ValueError("configured troop types exceed the observed fort slots")
+        for troop in replaceable[:overflow]:
+            del retained[troop]
     removable = {troop: count for troop, count in original.items() if troop not in retained}
     floors = troop_counts(policy.get("reserves", {}), "fort troop reserve floors")
     available = {troop: number - floors.get(troop, 0) for troop, number in stock.items()
                  if troop in eligible - excludes and costs.get(troop, 0) > 0 and number > floors.get(troop, 0)}
-    new_required = required - retained.keys()
-    if len(retained) + len(new_required) > slots:
-        raise ValueError("configured troop types exceed the observed fort slots")
-    candidates = set(retained) | new_required
+    candidates = retained.keys() | required
     optional = sorted(available.keys() - candidates, key=lambda troop: (-available[troop] * costs[troop], troop))
     open_slots = slots - len(candidates)
     candidates.update(optional[:open_slots])

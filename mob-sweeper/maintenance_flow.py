@@ -6,7 +6,7 @@ from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
     eligible_treatment, fort_reinforcement_plan, levy_limit, recall_rules, reconcile_training, required_levy_mode,
-    treatment_grain_budget, troop_override,
+    required_troop_types, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -181,13 +181,16 @@ def fort_refill_preview(plan, observed, totals):
         return None
     capacity, slots = observed.get("capacity"), observed.get("formation_slots")
     if (type(capacity) is not int or capacity <= 0 or type(slots) is not int or not 0 < len(draft) <= slots
-            or not offered or anchor not in before or anchor not in draft):
+            or len(before) > slots or not offered or anchor not in before or anchor not in draft):
         return None
     allowed = {troop_key(troop) for troop in observed["eligible"]}
     excludes = {troop_key(troop) for troop in rules.get("exclude", ())}
-    required = {troop_key(troop) for troop in rules.get("include", ())}
+    required = required_troop_types(rules)
     removed = {troop: count for troop, count in before.items() if troop not in draft}
-    if (any(troop not in excludes and stock.get(troop) != 0 for troop in removed)
+    empty_or_excluded = {troop for troop in removed if troop in excludes or stock.get(troop) == 0}
+    stocked_replacements = removed.keys() - empty_or_excluded
+    slots_needed = max(0, len(before) - len(empty_or_excluded) + len(required - before.keys()) - slots)
+    if (not stocked_replacements <= stock.keys() or len(stocked_replacements) > slots_needed
             or not offered.keys() <= allowed - excludes or not required <= {troop for troop, count in draft.items() if count}
             or (rules.get("auto_fill") is False and not rules.get("manual") and not rules.get("ratios")
                 and not offered.keys() <= required)
