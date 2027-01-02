@@ -4741,6 +4741,42 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(sum(reader.recall_item_used(frame, item) for frame in frames), 1)
         self.assertFalse(any(reader.recall_item_used(frame, "Universal Speed+ (5 minutes)") for frame in frames))
 
+    def test_exact_local_navigation_frame_checks_modal_before_back(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.overworld_modal = Mock(return_value=None)
+        reader.visible_back_control = Mock(return_value=(0.04, 0.04))
+        reader.read_fixed_line = Mock(return_value="Army")
+        reader.read = Mock(return_value=[])
+        broad_scene = Mock(side_effect=AssertionError("exact local frame should skip broader detection"))
+        frame = object()
+        view = reader.navigation_view(frame, broad_scene)
+        self.assertEqual((view.screen, view.point), ("army", (0.04, 0.04)))
+        reader.visible_back_control.return_value = None
+        self.assertIsNone(reader.navigation_view(frame, broad_scene).point)
+        reader.read.return_value = [("Tip", 710, 246), ("OK", 860, 575)]
+        self.assertEqual(reader.navigation_view(frame, broad_scene).screen, "blocked modal")
+        reader.read_fixed_line.return_value = "Conscript"
+        reader.read.return_value = [
+            ("Tip", 710, 246), ("There are units about to be conscripted, exit anyway?", 710, 397),
+            ("Cancel", 600, 575), ("OK", 860, 575),
+        ]
+        self.assertEqual(reader.navigation_view(frame, broad_scene),
+                         s.NavigationView("conscript exit", "discard draft", s.pt(860, 575)))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_EXIT_CAPTURE"), "retained navigation exit bundle not supplied")
+    def test_actual_departing_army_title_has_no_actionable_back(self):
+        reader = s.Reader(2)
+        with ZipFile(os.environ["RTW_NAVIGATION_EXIT_CAPTURE"]) as replay:
+            entries = sorted(name for name in replay.namelist() if name.endswith(".png"))
+            views = []
+            for name in entries:
+                image = s.cv2.imdecode(np.frombuffer(replay.read(name), dtype=np.uint8), s.cv2.IMREAD_COLOR)
+                frame = s.recognition_frame(image, 1920)
+                views.append(reader.navigation_view(frame, lambda: reader.screen(frame)))
+        self.assertEqual([view.screen for view in views], ["army", "army"])
+        self.assertIsNotNone(views[0].point)
+        self.assertIsNone(views[1].point)
+
     def test_native_land_overview_has_the_same_guarded_map_exit(self):
         capture = os.environ.get("RTW_FORT_CATALOG_CAPTURE")
         if not capture:

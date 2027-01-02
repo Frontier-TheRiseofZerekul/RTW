@@ -10,6 +10,10 @@ class NavigationView:
     point: tuple | None = None
 
 
+LOCAL_TITLES = frozenset(("Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"))
+MODAL_TITLES = frozenset(("Tip", "Confirm", "Confirmation", "Connection Lost", "Network Error", "Notice"))
+
+
 PARENT_SCREENS = {
     "search": {"map"},
     "other search": {"map"},
@@ -45,13 +49,15 @@ def conscript_discard(tokens):
     return None
 
 
+def has_modal_title(tokens):
+    return any(205 <= y <= 285 and text.strip() in MODAL_TITLES for text, _, y in tokens)
+
+
 def modal_title(tokens):
     """A generic confirmation can block a route, but it cannot authorize an action."""
-    titles = {text.strip() for text, _, y in tokens if 205 <= y <= 285
-              and text.strip() in {"Tip", "Confirm", "Confirmation", "Connection Lost", "Network Error", "Notice"}}
     buttons = {text.strip() for text, _, y in tokens if 485 <= y <= 660
                and text.strip() in {"Cancel", "OK", "Confirm", "Reconnect", "Retry", "Yes", "No"}}
-    return bool(titles and buttons)
+    return bool(has_modal_title(tokens) and buttons)
 
 
 def recognized_recovery_transition(source, destination, changed):

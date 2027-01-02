@@ -32,7 +32,8 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
-from navigation import NavigationView, conscript_discard, modal_title, recognized_recovery_transition
+from navigation import (LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
+                        recognized_recovery_transition)
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
@@ -250,9 +251,15 @@ class Reader:
         return int(d) if d else None
 
     def navigation_view(self, im, scene):
-        """Classify recovery from exact title, modal geometry, and visible control evidence."""
+        """Read exact local controls before asking for the broader scene."""
         if title := self.overworld_modal(im):
-            return NavigationView(title, "close native map panel", self.overworld_modal_close(im))
+            action = "close treatment speedup" if title == "treatment speedup" else "close native map panel"
+            return NavigationView(title, action, self.overworld_modal_close(im))
+        back = self.visible_back_control(im)
+        local = self.read_fixed_line(im, (115, 25, 290, 83), minimum_score=.96)
+        if local in LOCAL_TITLES:
+            return self.local_navigation_view(im, back, local)
+        scene = scene() if callable(scene) else scene
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
             return NavigationView("closing order")
         if scene == "map":
@@ -263,7 +270,6 @@ class Reader:
         if scene in ("search", "other search"):
             return NavigationView(scene, "close search", pt(900, 560))
 
-        back = self.visible_back_control(im)
         if scene == "armies":
             return NavigationView(scene, "back", back)
         if scene == "reports":
@@ -271,18 +277,25 @@ class Reader:
                 return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
             return NavigationView(scene, "back", back)
 
-        titles = {text.strip() for text, _, _ in self.read(im, 115, 23, 550, 102)}
+        return self.local_navigation_view(im, back)
+
+    def local_navigation_view(self, im, back, local=None):
+        modal_heading = local is not None and has_modal_title(self.read(im, 415, 195, 1045, 295))
+        if local is not None and local != "Conscript" and not modal_heading:
+            return NavigationView(local.lower(), "back", back)
         center = self.read(im, 415, 185, 1045, 610)
         discard = conscript_discard(center)
         if discard is not None:
             return NavigationView("conscript exit", "discard draft", pt(*discard))
-        if modal_title(center):
+        if modal_heading or modal_title(center):
             return NavigationView("blocked modal")
+        if local is not None:
+            return NavigationView(local.lower(), "back", back)
         if self.battle_chart(im):
             return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
         if self.treatment_speed_inventory(im) is not None:
             return NavigationView("treatment speedup", "close treatment speedup", (1217 / 1280, 91 / 720))
-        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"}
+        known = LOCAL_TITLES & {text.strip() for text, _, _ in self.read(im, 115, 23, 550, 102)}
         if len(known) == 1:
             return NavigationView(next(iter(known)).lower(), "back", back)
         if self.outfit_reserve_status(im) is not None:
@@ -372,7 +385,8 @@ class Reader:
         return tuple(map(int, match.groups())) if match is not None else None
 
     def overworld_modal(self, im):
-        native_titles = {"Recall Speed+": "recall speedup", "Land Overview": "land overview"}
+        native_titles = {"Recall Speed+": "recall speedup", "Land Overview": "land overview",
+                         "Treatment Speed+": "treatment speedup"}
         titles = [native_titles[label.strip()] for label, _, _ in self.read(im, 590, 105, 855, 144)
                   if label.strip() in native_titles]
         return titles[0] if len(titles) == 1 else None
@@ -2584,7 +2598,7 @@ class Sweeper:
         accepted = {"map", "search"} if preserve_search else {"map"}
 
         def observe(image):
-            return classify(image, self.search_scene(image))
+            return classify(image, lambda: self.search_scene(image))
 
         def matches_parent(image, view, source, header):
             changed = view.screen != source or self.navigation_header_changed(header, self.r.recovery_header(image))
