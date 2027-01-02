@@ -410,6 +410,27 @@ class Reader:
             return None
         return {"count": count, "complete": len(rows) == count, "visible_forts": rows}
 
+    def owned_fort_controls(self, im, name, owner, base):
+        """Read the selected fort's own slots and Move control beside its matching details."""
+        tokens = self.read(im, 120, 185, 680, 665)
+        names = [label.strip() for label, x, y in tokens if 250 <= x <= 470 and 229 <= y <= 272]
+        owners = [label.strip() for label, x, y in tokens if 265 <= x <= 475 and 321 <= y <= 380]
+        coordinates = [point for label, x, y in tokens if 265 <= x <= 475 and 525 <= y <= 580
+                       and (point := self.land_overview_point(label)) is not None]
+        slots = [tuple(map(int, match.groups())) for label, x, y in tokens if 270 <= x <= 440 and 385 <= y <= 445
+                 and (match := re.fullmatch(r"(\d{1,2})\s*/\s*(\d{1,2})", label.strip())) is not None]
+        if names != [name] or owners != [owner] or coordinates != [base] or len(slots) != 1:
+            return None
+        occupied_slots, capacity = slots[0]
+        if not 0 <= occupied_slots <= capacity or capacity == 0:
+            return None
+        actions = self.read(im, 880, 340, 1140, 516)
+        upgrade = [x for label, x, y in actions if label.strip() == "Upgrade" and 350 <= y <= 413]
+        move = [(x, y) for label, x, y in actions if label.strip() == "Move" and 431 <= y <= 503]
+        if len(upgrade) != 1 or len(move) != 1 or abs(move[0][0] - upgrade[0]) > 45:
+            return None
+        return {"occupied_slots": occupied_slots, "capacity": capacity, "move": pt(*move[0])}
+
     @staticmethod
     def land_overview_point(label):
         match = re.fullmatch(r"\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)", label.strip())
@@ -5673,9 +5694,13 @@ class Sweeper:
                               and not self.r.army_order_footer_visible(view)
                               and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view), limit=5)
         if self.is_current_frame(frame):
-            self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"],
+            read_controls = getattr(self.r, "owned_fort_controls", None)
+            controls = read_controls(frame, entries[0]["name"], self.local_owner, base) if read_controls else None
+            self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"], controls=controls,
                                          keep_for_phase=True)
             self.observe_scene(frame, "map")
+            if controls is not None and self.fort_catalog is not None and self.fort_catalog.get("survey", {}).get("base") == base:
+                self.fort_catalog["survey"].update(occupied_slots=controls["occupied_slots"], capacity=controls["capacity"])
             return frame
         return None
 
@@ -5711,8 +5736,12 @@ class Sweeper:
                 if (origin == row["base"] and level is not None and index is None and count is None
                         and self.deferred_maintenance_at(4) is None):
                     result = self.search_once(scope)
-                    panel = result if self.is_current_frame(result) else self.last_im
+                    verified = self.is_current_frame(result)
+                    panel = result if verified else self.last_im
                     level, origin, index, count = self.r.panel(panel) if self.is_current_frame(panel) else (None,) * 4
+                    if verified and index is None and count is None:
+                        # Search can confirm an empty scope via its explicit notice, without a result counter.
+                        index = count = 0
                 state = "native fort search origin unreadable"
                 if origin != row["base"] and origin is not None:
                     state = "native fort search origin differs"
