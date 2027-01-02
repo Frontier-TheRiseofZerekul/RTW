@@ -110,12 +110,16 @@ def targets_for(plan, army, survey, reserved_tiles):
             and target_commander_allowed(plan, target.name, army.commander)}
 
 
-def available_home_assignments(army_targets):
-    """Count distinct commander/target matches without promising the same mob twice."""
+def home_has_enough_targets(army_targets, per_commander):
+    """Reserve distinct eligible targets for each ready commander at the requested density."""
+    if (any(len(targets) < per_commander for targets in army_targets.values())
+            or len(set().union(*army_targets.values())) < len(army_targets) * per_commander):
+        return False
+    options = {commander: sorted(targets) for commander, targets in army_targets.items()}
     assigned = {}
 
     def reserve(commander, seen):
-        for tile in sorted(army_targets[commander]):
+        for tile in options[commander]:
             if tile in seen:
                 continue
             seen.add(tile)
@@ -125,7 +129,9 @@ def available_home_assignments(army_targets):
                 return True
         return False
 
-    return sum(reserve(commander, set()) for commander in army_targets)
+    return all(reserve(commander, set())
+               for commander in sorted(options, key=lambda name: len(options[name]))
+               for _ in range(per_commander))
 
 
 def choose_transfer(plan, source, forts, surveys, ready, *, revision, binding, now, max_age,
@@ -151,9 +157,7 @@ def choose_transfer(plan, source, forts, surveys, ready, *, revision, binding, n
     reserved_tiles = set(reserved_tiles)
     reserved_tiles.update(tuple(order["coordinates"]) for order in active_orders)
     home_targets = {army.commander: targets_for(plan, army, source, reserved_tiles) for army in eligible}
-    home_assignments = available_home_assignments(home_targets)
-    if (home_assignments == len(eligible)
-            and len(set().union(*home_targets.values())) >= len(eligible) * settings.get("mobs_per_ready_commander", 1)):
+    if home_has_enough_targets(home_targets, settings.get("mobs_per_ready_commander", 1)):
         return None
     preferred = {base: index for index, base in enumerate(configured_coordinates(settings.get("preferred", []),
                                                                                   "forts.preferred"))}
