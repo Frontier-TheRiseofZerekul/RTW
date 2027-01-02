@@ -185,6 +185,8 @@ class SweepTests(unittest.TestCase):
 
         self.reader.battle_evidence = read_evidence
         self.bot.read_battle_chart = lambda battle: self.fail("Quick receipt opened the chart")
+        self.reader.battle_chart = lambda frame: self.fail("A recognized summary was checked as a chart")
+        self.bot.report_rows = lambda frame: [(120, "victory"), (180, "victory")]
         self.bot.wait_for_screen = lambda expected, limit=0: "map"
         self.assertEqual(self.commit(), "pending")
         self.now += 90
@@ -451,6 +453,16 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(next(self.bot.find(45)), MOB)
         self.assertEqual(checked, ["current", "home"])
 
+    def test_folded_map_shortcut_opens_the_centered_home_only_with_exact_enter(self):
+        self.bot.to_map = lambda: "map"
+        self.reader.castle_icon = lambda frame: False
+        self.reader.find_text = lambda frame, pattern, box: (1000, 370) if frame == "own castle" else None
+        self.bot.wait_for = lambda predicate, limit: "own castle" if predicate("own castle") else None
+        self.assertTrue(self.bot.go_anchor("home"))
+        self.bot.wait_for = lambda predicate, limit: None
+        self.assertFalse(self.bot.go_anchor("home"))
+        self.assertEqual(self.device.taps, [s.HOME_CENTER, s.HOME_CENTER])
+
     def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
         self.bot.low = 30
         origin = FIXTURE_HOME
@@ -554,6 +566,10 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         restarted.maintenance_driver = driver
         driver.frame = TRAINING_PROOF
+        restarted.cycle()
+        self.assertIsNotNone(restarted.maintenance.pending)
+        self.assertEqual(restarted.maintenance.pending["receipt_misses"], 1)
+        self.now = restarted.maintenance.pending["receipt_retry_at"]
         restarted.cycle()
         report = read_object(s.P("report.json"), {})
         self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})

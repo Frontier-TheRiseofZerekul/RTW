@@ -438,7 +438,7 @@ class GameMaintenance:
         if active is None:
             frame = self.bot.wait_for(self.reader.active_treatment, limit=4)
             active = self.reader.active_treatment(frame) if frame is not None else None
-        if (not active or active["units"] != intent["units"]
+        if (not active or intent["units"] not in (active["units"], active.get("displayed_numerator"))
                 or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):
             return None
         rows = treatment_rows(self.treatment_tokens(frame), draft=False, clipped_bottom=True)

@@ -68,6 +68,7 @@ fx = lambda x: (x - 18) / 1420
 fy = lambda y: (y - 23) / 796
 pt = lambda x, y: (fx(x), fy(y))
 BACK, CASTLE, SEARCH, MOBS, REPORTS = pt(80, 55), pt(62, 165), pt(147, 153), pt(214, 80), pt(1396, 525)
+HOME_CENTER = (.5, .48)
 BATTLE_CHART, BATTLE_CHART_CLOSE = pt(1228, 692), pt(1368, 120)
 MOB_TAB = pt(67, 181)
 PLUS = pt(595, 437)
@@ -932,7 +933,7 @@ class Sweeper:
         self.outbound_report_fallback = None
         self.next_loss_review = 0
         self.loss_blocked_commanders = set()
-        self.next_pending_maintenance = 0
+        self.input_trace_file = os.environ.get("RTW_SWEEPER_INPUT_TRACE")
         self.report_dwell_ms = deque(maxlen=256)
         self.report_open_to_exit_ms = deque(maxlen=256)
         self.quick_report_open_at = None
@@ -1031,7 +1032,29 @@ class Sweeper:
             self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
         self.previous_input = invoked
         self.frame_current = False
-        operation(*args)
+        try:
+            operation(*args)
+        except Exception:
+            self.trace_input(operation, args, invoked, "unconfirmed")
+            raise
+        self.trace_input(operation, args, invoked, "sent")
+
+    def trace_input(self, operation, args, invoked, result):
+        path = self.input_trace_file
+        if not path:
+            return
+        phase = self.watch_phase or {}
+        row = {"at": self.now(), "phase": phase.get("phase"), "state": self.state,
+               "action": operation.__name__, "args": args, "result": result,
+               "frame": self.capture_count, "fingerprint": phase.get("fingerprint"),
+               "dispatch_ms": round((time.perf_counter_ns() - invoked) / 1_000_000, 2)}
+        try:
+            if os.path.exists(path) and os.path.getsize(path) >= 256_000:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row) + "\n")
+        except OSError:
+            pass
 
     def tap(self, p, delay=0):
         self.input(self.d.tap, *p)
@@ -1334,13 +1357,18 @@ class Sweeper:
 
             self.tap(ICONS[int(a[4]) - 1])
             return self.wait_for(has_army_card, limit=3) is not None
-        if not self.r.castle_icon(im):
-            return False
-        self.tap(CASTLE)
-        home_ready = self.wait_for(lambda frame: self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420)),
-                                   limit=3)
-        if home_ready is None:
-            return False
+        def own_settlement_card(frame):
+            return self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420))
+
+        if self.r.castle_icon(im):
+            self.tap(CASTLE)
+            if self.wait_for(own_settlement_card, limit=3) is None:
+                return False
+        elif not own_settlement_card(im):
+            # At home the shortcut shows the folded map and would jump away.
+            self.tap(HOME_CENTER)
+            if self.wait_for(own_settlement_card, limit=3) is None:
+                return False
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
             for _ in range(2 * int(a[-1])):
@@ -2089,7 +2117,8 @@ class Sweeper:
     def find_report(self, pending, *, quick=False, review=False):
         im = self.shot()
         screen = self.r.screen(im)
-        if screen != "map" and self.r.battle_chart(im):
+        summary = screen == "reports" and self.r.battle_detail(im) is not None
+        if screen != "map" and not summary and self.r.battle_chart(im):
             self.tap(BATTLE_CHART_CLOSE)
             im = self.wait_for_screen("reports")
             screen = "reports" if im is not None else "other"
@@ -2109,7 +2138,9 @@ class Sweeper:
         if quick:
             self.quick_report_open_at = self.monotonic()
         rows = self.report_rows(im)
-        for y, result in rows[:2] if quick else rows:
+        if quick:
+            rows = sorted(rows, key=lambda row: not self.report_highlighted(im, row[0]))[:2]
+        for y, result in rows:
             timeout = 2.5 if quick else 6
             if not self.report_highlighted(im, y):
                 previous = self.r.battle_detail(im)
@@ -2413,10 +2444,9 @@ class Sweeper:
                 self.report("pending maintenance needs its qualified adapter and emulator")
                 self.finished_once, self.exit_code = True, 1
                 return True
-            if self.now() < self.next_pending_maintenance:
+            if self.now() < self.maintenance.pending.get("receipt_retry_at", 0):
                 return False
             reason = self.maintenance.reconcile(driver)
-            self.next_pending_maintenance = self.now() + 15
             self.report(reason)
             if not driver.return_to_sweep(self.action_allowed):
                 self.report("maintenance screen did not return to the map")
@@ -2473,7 +2503,6 @@ class Sweeper:
                                            subject=subject, roster=roster)
             if self.maintenance.pending is not None:
                 self.report(reason)
-                self.next_pending_maintenance = self.now() + 15
                 break
             if reason == "maintenance verified" or one_visit:
                 break

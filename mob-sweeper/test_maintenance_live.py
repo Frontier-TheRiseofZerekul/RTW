@@ -127,6 +127,16 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 15)
         self.assertEqual(self.bot.tap.call_count, 2)
 
+    def test_treatment_footer_denominator_can_exceed_exact_selected_troops(self):
+        self.simulate_heal("receipt")
+        previous = self.reader.active_treatment.side_effect
+        self.reader.active_treatment.side_effect = lambda frame: (
+            {"units": 75, "displayed_numerator": 21, "remaining_seconds": 0}
+            if frame == "receipt" else previous(frame))
+        self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
+                         "maintenance verified")
+        self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
+
     def test_partial_heal_binds_edited_row_and_exact_wound_totals(self):
         self.simulate_heal("receipt", occupancy=110)
         initial_read = self.reader.read.side_effect

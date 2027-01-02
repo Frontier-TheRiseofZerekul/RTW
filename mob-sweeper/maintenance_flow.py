@@ -275,6 +275,11 @@ def valid_intent(value):
             and isinstance(value.get("binding"), list) and len(value["binding"]) == 3
             and name(value.get("revision"))):
         return False
+    retry_at = value.get("receipt_retry_at", 0)
+    misses = value.get("receipt_misses", 0)
+    if (type(retry_at) not in (int, float) or not isfinite(retry_at) or retry_at < 0
+            or type(misses) is not int or misses < 0):
+        return False
     if value.get("verified_ui") is True and kind == "training":
         duration, stock, position = (value.get(key) for key in
                                       ("training_duration_seconds", "training_stock_before", "training_position"))
@@ -424,7 +429,22 @@ class MaintenanceFlow:
         observed = observe_receipt(kind, intent) if observe_receipt else driver.observe(kind, subject)
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
+            misses = intent.get("receipt_misses", 0)
+            delay = (45, 120, 300, 600)[min(misses, 3)]
+            self.save({**self.data, "pending": {**intent, "receipt_misses": misses + 1,
+                                               "receipt_retry_at": self.now() + delay}})
             return "pending maintenance has no exact receipt"
+        at, _ = self.deferred_check(kind, subject, observed)
+        post_speedup = None
+        if kind == "owned_speedup" and intent.get("verified_ui") is True:
+            treatment_at, reason = self.deferred_check("heal", None, observed)
+            post_speedup = {"at": treatment_at, "reason": reason}
+        return self.record_receipt(intent, proof, observed["observed_at"], subject, at, post_speedup)
+
+    def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None):
+        if intent != self.pending or intent["binding"] != self.binding:
+            return "pending maintenance changed before receipt could be recorded"
+        kind = intent["kind"]
         session = intent["session_id"]
         identity = "application_id" if kind in ("owned_speedup", "recall_speedup") else "job_id"
         if kind != "refill" and any(row.get("kind") == kind and row.get("binding") == self.binding
@@ -444,12 +464,10 @@ class MaintenanceFlow:
             totals["recall_speedups"] += 1
         else:
             totals["speedups"] += 1
-        receipt = {**intent, "proof": proof, "verified_at": observed["observed_at"]}
-        at, _ = self.deferred_check(kind, subject, observed)
-        schedule = self.updated_schedule(session, intent["revision"], kind, subject, at, "maintenance verified")
-        if kind == "owned_speedup" and intent.get("verified_ui") is True:
-            treatment_at, reason = self.deferred_check("heal", None, observed)
-            schedule["entries"]["heal"] = {"": {"at": treatment_at, "reason": reason}}
+        receipt = {**intent, "proof": proof, "verified_at": verified_at}
+        schedule = self.updated_schedule(session, intent["revision"], kind, subject, next_check, "maintenance verified")
+        if post_speedup is not None:
+            schedule["entries"]["heal"] = {"": post_speedup}
         self.save({"pending": None, "receipts": [*self.data["receipts"], receipt][-100:],
                    "sessions": {**self.data["sessions"], session: {"binding": self.binding, "totals": totals}},
                    "schedule": schedule})
