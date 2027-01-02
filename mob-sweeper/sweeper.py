@@ -483,27 +483,22 @@ class Reader:
     def owned_fort_controls(self, im, name, owner, base, *, catalog_owner_verified=False):
         """Read the selected fort's own slots and Move control beside its matching details."""
         tokens = self.read(im, 120, 132, 680, 720)
-        titles = [y for label, x, y in tokens if 250 <= x <= 470 and 145 <= y <= 325
-                  and self.fort_name_matches(label, name)]
-        coordinates = [(point, y) for label, x, y in tokens if 265 <= x <= 475 and 435 <= y <= 675
-                       and (point := self.land_overview_point(label)) is not None]
-        if len(titles) != 1 or len(coordinates) != 1 or coordinates[0][0] != base:
+        identity = self.fort_card_geometry(tokens, name, base)
+        if identity is None:
             return None
-        title_y = titles[0]
-        height = coordinates[0][1] - title_y
-        if not any(500 <= x <= 570 and abs(y - title_y) <= 12 and re.fullmatch(r"Lv\.\s*\d+", label.strip())
-                   for label, x, y in tokens):
-            return None
+        level_x, title_y, coordinate_y = identity
+        height = coordinate_y - title_y
         if 275 <= height <= 440:
-            owners = [label.strip() for label, x, y in tokens if 265 <= x <= 475 and 70 <= y - title_y <= 128]
+            owners = [label.strip() for label, x, y in tokens
+                      if 65 <= level_x - x <= 270 and 70 <= y - title_y <= 128]
             if owners != [owner]:
                 return None
-            slot_labels = [label.strip() for label, x, y in tokens if 270 <= x <= 440 and 132 <= y - title_y <= 183]
+            slot_labels = [label.strip() for label, x, y in tokens
+                           if 90 <= level_x - x <= 270 and 132 <= y - title_y <= 183]
         elif catalog_owner_verified and 172 <= height <= 224:
-            # This layout has no owner label. The selection must come from the
-            # verified player's own fort list, and the narrow crop excludes the flag.
-            y = round(title_y)
-            slot_labels = [self.read_fixed_line(im, (306, y + 33, 368, y + 74), minimum_score=.90, scale=2)]
+            # The narrow slot crop follows the card's level label and excludes the flag.
+            x, y = round(level_x), round(title_y)
+            slot_labels = [self.read_fixed_line(im, (x - 228, y + 33, x - 166, y + 74), minimum_score=.90, scale=2)]
         else:
             return None
         if len(slot_labels) != 1 or not (slots := re.fullmatch(r"(\d{1,2})\s*/\s*(\d{1,2})", slot_labels[0] or "")):
@@ -529,20 +524,37 @@ class Reader:
         differences = [(left, right) for left, right in zip(label, name) if left != right]
         return len(differences) == 1 and set(differences[0]) == {"I", "l"}
 
+    def fort_card_geometry(self, tokens, name, base):
+        """Bind the card's native levels and coordinate row even when the panel shifts."""
+        titles = [(x, y) for label, x, y in tokens if 145 <= y <= 325 and self.fort_name_matches(label, name)]
+        levels = [(x, y) for label, x, y in tokens if re.fullmatch(r"Lv\.\s*\d+", label.strip())]
+        headers = [(level_x, title_y) for title_x, title_y in titles for level_x, level_y in levels
+                   if 60 <= level_x - title_x <= 290 and abs(level_y - title_y) <= 12]
+        if len(headers) != 1:
+            return None
+        level_x, title_y = headers[0]
+        coordinates = [(point, y) for label, x, y in tokens
+                       if 65 <= level_x - x <= 270 and 435 <= y <= 675
+                       and (point := self.land_overview_point(label)) is not None]
+        if len(coordinates) != 1 or coordinates[0][0] != base:
+            return None
+        return level_x, title_y, coordinates[0][1]
+
     def stationed_fort_commander(self, im, name, owner, base, commander):
         """Require an exact army label inside the owned fort card's garrison band."""
         controls = self.owned_fort_controls(im, name, owner, base, catalog_owner_verified=True)
         if not controls or not controls["occupied_slots"] or not self.world_map_menu_visible(im):
             return False
         tokens = self.read(im, 120, 132, 680, 720)
-        titles = [y for label, x, y in tokens if 250 <= x <= 470 and 145 <= y <= 325
-                  and self.fort_name_matches(label, name)]
-        locations = [y for label, x, y in tokens if 265 <= x <= 475 and 435 <= y <= 675
-                     and self.land_overview_point(label) == base]
-        if len(titles) != 1 or len(locations) != 1 or locations[0] - titles[0] < 275:
+        geometry = self.fort_card_geometry(tokens, name, base)
+        if geometry is None:
+            return False
+        level_x, title_y, coordinate_y = geometry
+        if coordinate_y - title_y < 275:
             return False
         return sum(normalized(self.commander_label(label)) == normalized(commander)
-                   for label, x, y in tokens if 280 <= x <= 575 and titles[0] + 184 <= y < locations[0] - 15) == 1
+                   for label, x, y in tokens
+                   if -30 <= level_x - x <= 248 and title_y + 184 <= y < coordinate_y - 15) == 1
 
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""

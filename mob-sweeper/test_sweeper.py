@@ -1224,12 +1224,14 @@ class SweepTests(unittest.TestCase):
         reader.read = tokens
         expected = {"occupied_slots": 0, "capacity": 5, "move": s.pt(1023, 402)}
         self.assertEqual(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)), expected)
+        card[:] = [(label, x - 118, y) for label, x, y in card]
+        self.assertEqual(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)), expected)
         self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Different owner", (319, 480)))
         self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 481)))
         actions.append(("Move", 1001, 465))
         self.assertEqual(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)),
                          {**expected, "move": None})
-        card.append(("2/5", 330, 345))
+        card.append(("2/5", 212, 345))
         self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)))
 
     def test_fort_targets_yield_then_move_resumes_without_reopening_the_catalog(self):
@@ -7325,6 +7327,22 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.owned_fort_controls(frame, "CHEF", "777slayer", (565, 938)))
         self.assertIsNone(reader.owned_fort_controls(frame, "HOBBIT MEAT", "Other", (565, 938)))
         self.assertIsNone(reader.owned_fort_controls(frame, "HOBBIT MEAT", "777slayer", (564, 938)))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_arrival_fort_card_uses_its_shifted_native_panel_not_absolute_coordinates(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        path = directory / "rta-overnight-0427/fort-qualification-readback/ruins-arrival-0842-frame-20.jpg"
+        frame = s.cv2.imread(str(path))
+        reader = s.Reader(2)
+        controls = reader.owned_fort_controls(frame, "Ruins", "777slayer", (560, 889))
+        self.assertIsNotNone(controls)
+        self.assertEqual((controls["occupied_slots"], controls["capacity"]), (1, 5))
+        self.assertIsNone(reader.owned_fort_controls(frame, "Ruins", "Unknown owner", (560, 889)))
+        self.assertIsNone(reader.owned_fort_controls(frame, "Ruins", "777slayer", (560, 888)))
+        self.assertIsNone(reader.owned_fort_controls(frame, "Other fort", "777slayer", (560, 889)))
+        self.assertEqual(reader.focused_march_route(frame), {
+            "commander": "Aragorn II, King of Men", "source": [566, 930], "destination": [560, 889],
+        })
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_compact_fort_card_uses_the_fresh_owned_catalog_for_owner_identity(self):
