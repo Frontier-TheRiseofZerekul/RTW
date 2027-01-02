@@ -379,10 +379,23 @@ def changed_file(path, known):
     return known, None
 
 
+def replace_observation(temp, path):
+    """Allow a concurrent Windows reader to close a briefly shared output."""
+    for delay in (0.01, 0.03, 0.06):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    temp.replace(path)
+
+
 def atomic_json(path, data):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    temp.replace(path)
+    replace_observation(temp, path)
 
 
 class FrameRing:
@@ -407,7 +420,7 @@ class FrameRing:
             path = self.output / f"frame-{self.total % 24:02}.jpg"
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(jpg.tobytes())
-            tmp.replace(path)
+            replace_observation(tmp, path)
             when = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat(timespec="milliseconds")
             self.frames.append({"source_at": when, "file": path.name, "fingerprint": fingerprint, "sha256": exact_hash})
             self.total += 1
@@ -492,7 +505,7 @@ def retain_finding(output, frames, issue, slot):
         target = output / name
         temporary = target.with_suffix(".tmp")
         temporary.write_bytes(raw)
-        temporary.replace(target)
+        replace_observation(temporary, target)
         retained.append({**frame, "file": name, "thumbnail_sha256": hashlib.sha256(raw).hexdigest()})
     atomic_json(output / manifest, {"finding": issue, "screenshots": retained})
     return manifest

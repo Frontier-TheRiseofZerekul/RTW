@@ -25,7 +25,9 @@ PARENT_SCREENS = {
     "conscript": {"barracks", "conscript exit"},
     "conscript exit": {"barracks"},
     "treatment speedup": {"apothecary"},
+    "recall speedup": {"map"},
     "gold levy": {"settlement"},
+    "land overview": {"map"},
     "map land card": {"map"},
 }
 

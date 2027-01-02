@@ -236,6 +236,8 @@ class Reader:
 
     def navigation_view(self, im, scene):
         """Classify recovery from exact title, modal geometry, and visible control evidence."""
+        if self.recall_speedup_modal(im):
+            return NavigationView("recall speedup", "close recall speedup", self.recall_speedup_close(im))
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
             return NavigationView("closing order")
         if scene == "map":
@@ -265,7 +267,7 @@ class Reader:
             return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
         if self.treatment_speed_inventory(im) is not None:
             return NavigationView("treatment speedup", "close treatment speedup", (1217 / 1280, 91 / 720))
-        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"}
+        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit", "Land Overview"}
         if len(known) == 1:
             return NavigationView(next(iter(known)).lower(), "back", back)
         if self.outfit_reserve_status(im) is not None:
@@ -306,6 +308,43 @@ class Reader:
     def world_map_menu_visible(self, im):
         menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
         return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
+
+    def land_overview_entry(self, im):
+        """Locate the native occupied-land counter on the verified world map."""
+        counters = []
+        for label, x, y in self.read(im, 725, 48, 970, 114):
+            match = re.fullmatch(r"\s*(\d{1,3})\s*/\s*(\d{1,3})\s*", label)
+            if match is not None:
+                used, maximum = map(int, match.groups())
+                if 0 <= used <= maximum and maximum > 0:
+                    counters.append((x, y))
+        return pt(*counters[0]) if len(counters) == 1 else None
+
+    def land_overview_title(self, im):
+        return self.find_text(im, r"^Land Overview$", (115, 23, 550, 102)) is not None
+
+    def recall_speedup_modal(self, im):
+        return self.find_text(im, r"^Recall Speed\+$", (590, 105, 855, 144)) is not None
+
+    @staticmethod
+    def recall_speedup_close(im):
+        """Match the native gold diagonal cross in the Recall Speed+ header."""
+        h, w = im.shape[:2]
+        patch = im[round(66 * h / 720):round(115 * h / 720),
+                   round(1192 * w / 1280):round(1242 * w / 1280)]
+        if not patch.size:
+            return None
+        patch = cv2.resize(patch, (32, 32), interpolation=cv2.INTER_AREA).astype(np.int16)
+        blue, green, red = np.moveaxis(patch, -1, 0)
+        gold = (red >= 150) & (green >= 115) & (red - blue >= 45)
+        y, x = np.indices(gold.shape)
+        diagonals = (abs(y - x) <= 4) | (abs(y + x - 31) <= 4)
+        quadrants = (gold[:16, :16], gold[:16, 16:], gold[16:, :16], gold[16:, 16:])
+        if (all(np.count_nonzero(part) >= 10 for part in quadrants)
+                and gold[13:19, 13:19].any()
+                and np.count_nonzero(gold & diagonals) >= .7 * np.count_nonzero(gold)):
+            return (1217 / 1280, 91 / 720)
+        return None
 
     def report_badge(self, im):
         """Read a positive red notification badge. Absence stays unknown."""
@@ -1792,6 +1831,7 @@ class Sweeper:
         self.focused_return_orders = set()
         self.return_rail_reveals = set()
         self.recall_offer_checks = set()
+        self.fort_catalog = None
         self.selected_army_frame = None
         self.selected_army_rows = ()
         self.report_opens = 0
@@ -2221,6 +2261,8 @@ class Sweeper:
                               "last_watchdog": self.last_watchdog},
                 "observer": self.observer.status() if self.observer else None,
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
+                "forts": {"enabled": self.plan.get("forts", {}).get("enabled", False),
+                          "catalog": self.fort_catalog, "transfer_adapter": "unavailable"},
                 "requested_concurrency": requested_concurrency,
                 "confirmed_concurrency": len(outbound),
                 "peak_verified_outbound_concurrency": session.get("peak_concurrent", 0),
@@ -2697,6 +2739,14 @@ class Sweeper:
         self.local_search_issue = None
         frame = self.last_im if self.frame_current else self.shot()
         scene = self.search_scene(frame)
+        if scene not in ("map", "search", "reports") and getattr(self.r, "navigation_view", None):
+            view = self.r.navigation_view(frame, scene)
+            if view.screen == "recall speedup":
+                frame = self.recover_native_map(frame)
+                if frame is None:
+                    self.local_search_issue = "local search startup could not close the native recall offer"
+                    return None
+                scene = self.search_scene(frame)
         if scene == "reports":
             battle = self.r.battle_detail(frame)
             if (battle is None or not self.is_current_frame(frame) or not any(
@@ -5191,6 +5241,40 @@ class Sweeper:
             return True
         return False
 
+    def observe_forts_when_idle(self):
+        """Gather the native land list once, without moving a commander or the settlement."""
+        if (not self.plan.get("forts", {}).get("enabled") or not self.observer
+                or self.journal["pending"] is not None or self.maintenance.pending is not None
+                or (self.fort_catalog and self.fort_catalog["revision"] == self.revision)):
+            return False
+        due = self.next_report_at()
+        if due is not None and due <= self.now() + 12:
+            return False
+        with self.watch_screen("observe owned forts", 12, failed_evidence=("fort-catalog", {})):
+            frame = self.to_map()
+            if (not self.is_current_frame(frame) or not self.r.world_map_menu_visible(frame)
+                    or self.r.army_order_footer_visible(frame)):
+                return False
+            entry = self.r.land_overview_entry(frame)
+            if entry is None:
+                return False
+            self.fort_catalog = {"revision": self.revision, "at": self.now(), "state": "opening native land list"}
+            self.tap(entry, verified_frame=frame)
+            page = self.wait_for(self.r.land_overview_title, limit=4)
+            if self.is_current_frame(page):
+                self.fort_catalog["state"] = "land overview verified"
+                self.fort_catalog["labels"] = [label for label, _, _ in self.r.read(page, 90, 85, 1350, 760)]
+            else:
+                self.fort_catalog["state"] = "native land list unverified"
+                page = self.last_im
+            self.retain_decision_evidence("fort-catalog", self.fort_catalog["state"])
+            if self.is_current_frame(page):
+                restored = self.recover_native_map(page)
+                if restored is None:
+                    self.log("Fort observation could not verify the return to the map")
+        self.report(self.fort_catalog["state"])
+        return True
+
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
         if due:
@@ -5446,6 +5530,8 @@ class Sweeper:
         if self.once:
             self.finished_once, self.exit_code = True, 1
         else:
+            if self.search_observed_empty and not self.search_remaining and self.observe_forts_when_idle():
+                return
             if not self.idle_maintenance():
                 self.wait_after_search(60)
 

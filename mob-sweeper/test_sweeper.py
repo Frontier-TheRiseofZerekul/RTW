@@ -4504,6 +4504,17 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_native_recall_offer_has_a_guarded_map_exit(self):
+        capture = os.environ.get("RTW_RECALL_OFFER_CAPTURE")
+        if not capture:
+            self.skipTest("set RTW_RECALL_OFFER_CAPTURE to the retained native offer")
+        frame = s.recognition_frame(s.cv2.imread(capture), 1600)
+        reader = s.Reader(inference_threads=2)
+        navigation = reader.navigation_view(frame, "map")
+        self.assertEqual((navigation.screen, navigation.action), ("recall speedup", "close recall speedup"))
+        self.assertEqual(navigation.point, (1217 / 1280, 91 / 720))
+        self.assertIsNone(reader.recall_speedup_close(np.zeros_like(frame)))
+
     @unittest.skipUnless(os.getenv("RTW_SEARCH_CEILING_FIXTURES"), "saved search slider frames were not supplied")
     def test_saved_search_slider_separates_actual_ceiling_from_lower_level_and_unknown(self):
         root = Path(os.environ["RTW_SEARCH_CEILING_FIXTURES"])

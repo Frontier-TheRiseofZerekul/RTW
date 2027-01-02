@@ -545,11 +545,9 @@ class GameMaintenance:
         return {**route, "panel": "return_speedup_offer", "offer_text": evidence}
 
     def restore_after_recall_survey(self):
-        """Recover with a recognized Back control or a fully visible map."""
+        """Close the recognized native offer through shared map recovery."""
         frame = self.frame()
-        if self.reader.world_map_menu_visible(frame) and self.accept_already_on_map(frame):
-            return True
-        restored = self.bot.recover_with_visible_back(frame)
+        restored = self.bot.recover_native_map(frame)
         return restored is not None and bool(self.accept_already_on_map(restored))
 
     def open_conscript(self, frame):

@@ -2,9 +2,11 @@
 
 from dataclasses import replace
 import unittest
+from unittest.mock import Mock
 
 from control import validate_plan
 from forts import BaseSearch, Fort, FortTarget, ReadyArmy, TransferObservation, choose_transfer, transfer_status
+from sweeper import Reader, pt
 
 
 HOME, NORTH, EAST = (20, 20), (20, 25), (25, 20)
@@ -96,3 +98,13 @@ class FortTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(ValueError):
                     validate_plan({**self.plan, "forts": invalid})
+
+    def test_land_overview_uses_only_the_single_native_counter(self):
+        reader = Mock()
+        frame = object()
+        reader.read.return_value = [("159/195", 840, 83), ("100", 750, 90)]
+        self.assertEqual(Reader.land_overview_entry(reader, frame), pt(840, 83))
+        reader.read.return_value.extend([("4/5", 912, 90)])
+        self.assertIsNone(Reader.land_overview_entry(reader, frame))
+        reader.read.return_value = [("196/195", 840, 83)]
+        self.assertIsNone(Reader.land_overview_entry(reader, frame))

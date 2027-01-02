@@ -14,6 +14,28 @@ from observer_feed import ObserverFeed
 
 
 class ObservationTests(unittest.TestCase):
+    def test_snapshot_is_published_after_a_brief_windows_reader_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "current.json"
+            atomic_json(path, {"sequence": 1})
+            locked = PermissionError("Access is denied")
+            locked.winerror = 5
+            replace = Path.replace
+            attempts = []
+
+            def replace_once_unlocked(source, target):
+                attempts.append(target)
+                if len(attempts) == 1:
+                    raise locked
+                return replace(source, target)
+
+            with (patch.object(type(path), "replace", replace_once_unlocked),
+                  patch("observe_runner.time.sleep") as sleep):
+                atomic_json(path, {"sequence": 2})
+            sleep.assert_called_once_with(0.01)
+            self.assertEqual(attempts, [path, path])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"sequence": 2})
+
     def test_no_input_is_reported_at_ten_without_waiting_for_another_action(self):
         review = TraceReview()
         review.observe({"kind": "input", "time": 10, "phase": "search result focus", "input_id": "first"})
