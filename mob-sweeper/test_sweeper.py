@@ -3287,7 +3287,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(actions["sweep"]["state"], "Awaiting observation")
         with contextlib.redirect_stdout(io.StringIO()) as console:
             self.assertEqual(s.show_status(), 0)
-        self.assertIn("Apothecary · Unavailable · No live maintenance adapter loaded for this run",
+        self.assertIn("Apothecary | Unavailable | No live maintenance adapter loaded for this run",
                       console.getvalue())
         self.assertEqual(self.device.taps, [])
 
@@ -3405,7 +3405,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(actions["sweep"]["state"], "Waiting")
         self.assertEqual(actions["training"]["state"], "Waiting")
         self.assertEqual(actions["training"]["subjects"]["upper_left"], "verified job active")
-        self.assertIn("Barracks · Waiting · Scheduled after the last observed check", output.getvalue())
+        self.assertIn("Barracks | Waiting | Scheduled after the last observed check", output.getvalue())
         self.assertIn("Maintenance training (upper_left): verified job active | next check in 55s", output.getvalue())
 
     def test_maintenance_view_must_restore_safe_sweep_boundary(self):
