@@ -197,13 +197,14 @@ def treatment_plus_button(frame, point, y):
     return best
 
 
-def training_progress_rows(tokens):
+def training_progress_rows(tokens, *, verified_portrait=False):
+    prefix = r"(?:[A-Za-z×]\s*)?" if verified_portrait else ""
     return [(count(parts[1]), count(parts[2])) for text, _, _ in tokens
-            if (parts := re.fullmatch(rf"\+({NUMBER})/({NUMBER})", text.strip()))]
+            if (parts := re.fullmatch(rf"{prefix}\+({NUMBER})/({NUMBER})", text.strip()))]
 
 
-def training_progress(tokens, total):
-    rows = training_progress_rows(tokens)
+def training_progress(tokens, total, *, verified_portrait=False):
+    rows = training_progress_rows(tokens, verified_portrait=verified_portrait)
     return len(rows) == 1 and 0 <= rows[0][0] <= rows[0][1] == total
 
 

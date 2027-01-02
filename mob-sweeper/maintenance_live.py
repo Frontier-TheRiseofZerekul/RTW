@@ -1584,12 +1584,13 @@ class GameMaintenance:
         x, y = anchor
         left, top, right, bottom = x - 40, y - 82, x + 148, y - 10
         row = [token for token in roster if left <= token[1] <= right and top <= token[2] <= bottom]
-        # Retain the wide reader's intact +N/total when the narrow crop
-        # joins the adjacent hourglass icon to that field.
-        if portrait is None or not training_progress_rows(row):
+        # The native hourglass can appear as a leading glyph in either OCR crop.
+        verified_portrait = portrait is not None
+        if not verified_portrait or not training_progress_rows(row, verified_portrait=True):
             row = self.reader.read(con, left, top, right, bottom)
         timers = [self.reader.display_seconds(text) for text, _, _ in row]
-        if not training_progress(row, intent["quantity"]) or timers.count(slot["remaining_seconds"]) != 1:
+        if (not training_progress(row, intent["quantity"], verified_portrait=verified_portrait)
+                or timers.count(slot["remaining_seconds"]) != 1):
             return None
         job = self.busy_job(intent["queue_id"], slot["remaining_seconds"])
         job.update(job_id=f"{intent['queue_id']}:{intent['at']:.6f}", troop=intent["troop"], quantity=intent["quantity"])

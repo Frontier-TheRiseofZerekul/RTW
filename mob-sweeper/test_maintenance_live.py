@@ -1145,6 +1145,28 @@ class CapturedGuardianCalibration(unittest.TestCase):
         self.assertIsNone(training_quote(tokens, exchanged, pt, read_line=reader.read_fixed_line))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_active_training_progress_with_joined_hourglass_needs_a_matching_queue_portrait(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(root / "shire-overnight-fbc2818/training-0641/training-refused.zip") as evidence:
+            manifest = json.loads(evidence.read("manifest.json"))
+            row = manifest["frames"][-1]
+            raw = np.frombuffer(evidence.read(row["file"]), np.uint8)
+        frame = recognition_frame(cv2.imdecode(raw, cv2.IMREAD_COLOR), 1920)
+        reader = Reader(inference_threads=2)
+        bot = Mock(r=reader, last_im=frame, last_frame_at=100)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        intent = {"at": 96.0, "queue_id": "upper_left", "troop": "Guardian", "quantity": 50,
+                  "training_position": [1018, 445], "training_stock_before": 2029}
+        observed = driver.conscript_receipt(frame, intent)
+        self.assertTrue(observed["accepted_quote"])
+        self.assertEqual(observed["job"]["remaining_seconds"], 59)
+        for portrait in (None, "herald"):
+            with patch("maintenance_live.conscript_queue_troop", return_value=portrait):
+                self.assertIsNone(driver.conscript_receipt(frame, intent))
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "quantity": 51}))
+        bot.tap.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_active_guardian_receipt_uses_exact_progress_from_the_same_visible_roster(self):
         from zipfile import ZipFile
 
