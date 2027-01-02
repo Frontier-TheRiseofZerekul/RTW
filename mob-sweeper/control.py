@@ -63,7 +63,8 @@ def validate_plan(value):
     from policy import check_policy
     from maintenance import validate_maintenance
     fields(value, {"plan_id", "session_id", "paused", "scan", "outfit", "sweep",
-                   "selection", "safety", "scoring", "caps", "refill", "apothecary", "troops", "training", "recall_speedups"}, "plan")
+                   "selection", "safety", "scoring", "caps", "refill", "apothecary", "troops", "training",
+                   "recall_speedups", "levy"}, "plan")
     if "plan_id" in value:
         text(value["plan_id"], "plan_id")
     for key in ("paused", "scan"):

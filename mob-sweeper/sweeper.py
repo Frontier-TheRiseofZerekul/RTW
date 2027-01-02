@@ -446,12 +446,14 @@ class Reader:
 
     def active_treatment(self, im):
         """Read aggregate treated units and a countdown from the same footer row."""
-        tokens = self.read(im, 600, 602, 1320, 684)
+        return self.active_treatment_tokens(self.read(im, 600, 602, 1320, 684))
+
+    def active_treatment_tokens(self, tokens):
         units, timers = [], []
         number = r"[0-9]+(?:,[0-9]{3})*"
         for text, x, y in tokens:
             if 640 <= x <= 1000 and 626 <= y <= 655:
-                match = re.fullmatch(rf"In treatment\s+({number})/({number})", text.strip())
+                match = re.fullmatch(rf"In treatment\s*({number})\s*/\s*({number})", text.strip())
                 if match is None and any(label.strip() == "In treatment" and 640 <= lx < x
                                          and abs(ly - y) <= 6 for label, lx, ly in tokens):
                     # The separate unit icon can be read as t before the number.
@@ -501,14 +503,15 @@ class Reader:
             return self.treatment_speed_inventory(im)
         if title:
             occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
-            draft = self.treatment_draft(im)
+            footer = self.treatment_footer(im)
+            draft = footer["draft"]
             if draft is not None:
                 draft["visible_rows"] = self.treatment_rows(im)
                 draft["complete_selection"] = False
             empty = bool(self.find_text(im, r"^No wounded soldiers in need of treatment$", (700, 381, 1315, 474)))
             return {"panel": "apothecary", "occupancy": occupancy,
                     "percent": round(occupancy["used"] * 100 / occupancy["capacity"], 2) if occupancy else None,
-                    "draft": draft, "active_treatment": self.active_treatment(im),
+                    "draft": draft, "active_treatment": footer["active"],
                     "no_wounded_displayed": True if empty else None}
         title = self.find_text(im, r"^Barracks$", (115, 23, 550, 102))
         if title:
@@ -604,11 +607,23 @@ class Reader:
 
     def treatment_draft(self, im):
         """Read the unsubmitted total, separately from rounded inventory and queue state."""
-        actions = {t.strip() for t, _, _ in self.read(im, 570, 709, 1350, 779)}
-        if not {"Select all", "Treat"} <= actions:
+        actions = self.treatment_buttons(self.read(im, 570, 709, 1350, 779))
+        if len(actions) != 2:
             return None
+        return self.treatment_draft_tokens(self.read(im, 650, 605, 1370, 692))
+
+    @staticmethod
+    def treatment_buttons(tokens):
+        boxes = {"Select all": (660, 965), "Treat": (990, 1350)}
+        matches = {label: [(x, y) for text, x, y in tokens if text.strip() == label
+                           and left <= x <= right and 709 <= y <= 779]
+                   for label, (left, right) in boxes.items()}
+        return {label: points[0] for label, points in matches.items() if len(points) == 1}
+
+    @staticmethod
+    def treatment_draft_tokens(tokens):
         cost, durations = [], []
-        for token, x, y in self.read(im, 650, 605, 1370, 692):
+        for token, x, y in tokens:
             if not 627 <= y <= 656:
                 continue
             if 980 <= x <= 1150:
@@ -624,6 +639,17 @@ class Reader:
         if len(cost) != 1 or len(durations) != 1 or bool(cost[0]) != bool(durations[0]):
             return None
         return {"grain_cost": cost[0], "duration_seconds": durations[0]}
+
+    def treatment_footer(self, im):
+        """Share one footer read between queue state, draft cost, and action positions."""
+        from maintenance_ui import treatment_quote
+
+        tokens = self.read(im, 570, 601, 1380, 779)
+        buttons = self.treatment_buttons(tokens)
+        active = self.active_treatment_tokens(tokens)
+        draft = self.treatment_draft_tokens(tokens) if len(buttons) == 2 and active is None else None
+        quote = treatment_quote(tokens) if draft is not None else None
+        return {"active": active, "draft": draft, "quote": quote, "buttons": buttons}
 
     def treatment_rows(self, im):
         """Pair complete, visible troop labels with their own draft quantity row."""
@@ -1211,6 +1237,13 @@ class Sweeper:
                                     else None),
                                 "training": {"units_submitted": maintenance_totals.get("trained"),
                                              "spend": maintenance_totals.get("training_spend")},
+                                "levy": {"status": ("disabled" if not self.plan.get("levy", {}).get("enabled")
+                                                     else "adapter available" if self.maintenance_driver
+                                                     and "levy" in self.maintenance_driver.kinds
+                                                     else "Gold Levy adapter unavailable"),
+                                         "claims": maintenance_totals.get("levy_claims"),
+                                         "gold": maintenance_totals.get("levy_gold"),
+                                         "gems_spent": maintenance_totals.get("levy_gems")},
                                 "spend_basis": "verified draft costs" if self.maintenance_driver and any(
                                     receipt.get("verified_ui") is True for receipt in maintenance["receipts"]
                                     if receipt.get("session_id") == session_id) else None},
@@ -2593,6 +2626,8 @@ class Sweeper:
         driver = self.maintenance_driver
         if self.plan.get("recall_speedups", {}).get("enabled") and driver and "recall_speedup" in driver.kinds:
             kinds.add("recall_speedup")
+        if self.plan.get("levy", {}).get("enabled") and driver and "levy" in driver.kinds:
+            kinds.add("levy")
         if not kinds and not troops_requested:
             return False
         session_id = self.plan.get("session_id")
@@ -2616,7 +2651,7 @@ class Sweeper:
         roster = self.maintenance_roster()
         subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
                     "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
-                    "recall_speedup": sorted(roster["named"] | roster["verified_auto"])}
+                    "recall_speedup": sorted(roster["named"] | roster["verified_auto"]), "levy": (None,)}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
 
         def due(task):
@@ -3075,6 +3110,12 @@ def show_status(watch=False):
             if report.get("confirmed_marches"):
                 print(f"Confirmed active marches: {len(report['confirmed_marches'])}")
             maintenance = report.get("maintenance", {})
+            levy = maintenance.get("levy", {})
+            if levy.get("status") and levy["status"] != "disabled":
+                print(f"Gold Levy  {levy['status']}")
+                if levy.get("claims") is not None:
+                    print(f"Verified levies  {levy['claims']:,} claims, {levy['gold']:,} gold, "
+                          f"{levy['gems_spent']:,} gems spent")
             if pending := maintenance.get("pending"):
                 subject = pending.get("commander") or pending.get("queue_id")
                 print(f"Maintenance awaiting verification: {pending['kind']} ({subject})")

@@ -4,18 +4,20 @@ from math import isfinite
 
 from control import ControlChanged, atomic_json, read_object
 from maintenance import (
-    allocate_troops, choose_healing, choose_training, due_training_slot,
+    allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, troop_override,
 )
 from policy import normalized, roster_status, selection_lists
 
 
-KINDS = ("refill", "training", "heal", "owned_speedup", "recall_speedup")
+KINDS = ("refill", "training", "heal", "owned_speedup", "recall_speedup", "levy")
+LEVY_QUEUE = "gold_levy"
 INTENT_FIELDS = {
     "refill": {"commander", "capacity", "allocation", "army_before", "stock_before"},
     "training": {"queue_id", "previous_job_id", "troop", "quantity", "spend"},
     "heal": {"queue_id", "previous_job_id", "selection", "units", "spend", "duration_seconds"},
     "owned_speedup": {"queue_id", "job_id", "item", "owned_before", "item_seconds"},
+    "levy": {"queue_id", "offer_id", "claims_before", "mode", "gold", "gem_cost", "gems_before"},
     "recall_speedup": {"queue_id", "job_id", "commander", "destination", "item", "owned_before",
                       "item_seconds", "remaining_before"},
 }
@@ -84,6 +86,11 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
     job = observed.get("job")
     if kind == "recall_speedup":
         return recall_preview(plan, observed, totals, subject, roster)
+    if kind == "levy":
+        if not exact_job(job, "free") or job["id"] != LEVY_QUEUE:
+            return None
+        choice = choose_levy(plan.get("levy", {}), observed, totals)
+        return {"queue_id": LEVY_QUEUE, **choice} if choice is not None else None
     if kind == "training":
         settings = plan.get("training", {})
         if (not settings.get("enabled") or not exact_job(job, "free") or job["id"] not in settings["queues"]
@@ -214,6 +221,20 @@ def confirmation(intent, observed):
             return {"army": army}
         return None
 
+    if kind == "levy":
+        receipt = observed.get("levy_receipt")
+        if (not isinstance(receipt, dict) or not name(receipt.get("id"))
+                or receipt.get("offer_id") != intent["offer_id"]
+                or type(receipt.get("gold")) is not int or receipt["gold"] != intent["gold"]
+                or type(receipt.get("gem_cost")) is not int or receipt["gem_cost"] != intent["gem_cost"]
+                or type(observed.get("claims_remaining")) is not int
+                or observed["claims_remaining"] != intent["claims_before"] - 1):
+            return None
+        if intent["mode"] == "double" and (type(observed.get("gems_owned")) is not int
+                                          or observed["gems_owned"] != intent["gems_before"] - intent["gem_cost"]):
+            return None
+        return {"application_id": receipt["id"], "gold": receipt["gold"], "gems_spent": receipt["gem_cost"]}
+
     job = observed.get("job")
     if not isinstance(job, dict) or job.get("id") != intent["queue_id"]:
         return None
@@ -264,7 +285,9 @@ def confirmation(intent, observed):
 
 
 def empty_totals():
-    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0, "trained": {}, "training_spend": {}, "heal_spend": {}}
+    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0,
+            "trained": {}, "training_spend": {}, "heal_spend": {},
+            "levy_claims": 0, "levy_gold": 0, "levy_gems": 0}
 
 
 def add_counts(ledger, amounts):
@@ -296,6 +319,15 @@ def valid_intent(value):
         remaining, units = value.get("remaining_before"), value.get("active_units")
         return (type(remaining) is int and type(value["item_seconds"]) is int
                 and remaining > value["item_seconds"] > 0 and type(units) is int and units > 0)
+    if kind == "levy":
+        if (value["queue_id"] != LEVY_QUEUE or not name(value["offer_id"])
+                or not all(type(value[key]) is int and value[key] > 0 for key in ("claims_before", "gold"))
+                or type(value["gem_cost"]) is not int):
+            return False
+        if value["mode"] == "free":
+            return value["gem_cost"] == 0 and value["gems_before"] is None
+        return (value["mode"] == "double" and type(value["gems_before"]) is int
+                and value["gems_before"] >= value["gem_cost"] > 0)
     return True
 
 
@@ -304,9 +336,14 @@ def valid_session(value):
         return False
     totals = value.get("totals")
     defaults = empty_totals()
-    return (isinstance(totals, dict) and (totals.keys() == defaults.keys() or totals.keys() == defaults.keys() - {"recall_speedups"})
-            and all((count_map(totals[key]) if isinstance(default, dict)
-                     else type(totals.get(key, 0)) is int and totals.get(key, 0) >= 0) for key, default in defaults.items()))
+    levy_counts = {"levy_claims", "levy_gold", "levy_gems"}
+    required = defaults.keys() - levy_counts - {"recall_speedups"}
+    if not isinstance(totals, dict) or not required <= totals.keys() <= defaults.keys():
+        return False
+    if levy_counts & totals.keys() and not levy_counts <= totals.keys():
+        return False
+    return all((count_map(totals[key]) if isinstance(default, dict)
+                else type(totals.get(key, 0)) is int and totals.get(key, 0) >= 0) for key, default in defaults.items())
 
 
 def valid_schedule(value):
@@ -384,6 +421,9 @@ class MaintenanceFlow:
                 return at, "verified job active"
         delay = observed.get("retry_seconds")
         reason = observed.get("reason")
+        retry_at = observed.get("next_available_at") if kind == "levy" else None
+        if type(retry_at) in (int, float) and isfinite(retry_at) and now < retry_at <= now + 7 * 86400:
+            return retry_at, reason if name(reason) else "waiting for next verified Gold Levy window"
         if type(delay) is int and 1 <= delay <= 3600 and name(reason):
             return now + delay, reason
         return now + fallback, "preview unreadable or outside plan limits"
@@ -394,8 +434,18 @@ class MaintenanceFlow:
         session = plan.get("session_id")
         if driver is None or kind not in driver.kinds or not name(session):
             return "adapter or session unavailable"
+        totals = self.totals(session)
+        levy = plan.get("levy", {})
+        if kind == "levy":
+            if not levy.get("enabled"):
+                return "Gold Levy disabled"
+            if totals["levy_claims"] >= levy["max_claims_per_session"]:
+                reason = "Gold Levy session claim limit reached"
+                schedule = self.updated_schedule(session, revision, kind, subject, self.now() + 3600, reason)
+                self.save({**self.data, "schedule": schedule})
+                return reason
         observed = driver.observe(kind, subject)
-        details = (proposal(kind, plan, observed, self.totals(session), subject=subject, roster=roster)
+        details = (proposal(kind, plan, observed, totals, subject=subject, roster=roster)
                    if fresh(observed, self.now()) else None)
         if details is None:
             if kind != "refill" or subject is not None:
@@ -453,7 +503,7 @@ class MaintenanceFlow:
             return "pending maintenance changed before receipt could be recorded"
         kind = intent["kind"]
         session = intent["session_id"]
-        identity = "application_id" if kind in ("owned_speedup", "recall_speedup") else "job_id"
+        identity = "application_id" if kind in ("owned_speedup", "recall_speedup", "levy") else "job_id"
         if kind != "refill" and any(row.get("kind") == kind and row.get("binding") == self.binding
                                     and row.get("queue_id") == intent["queue_id"]
                                     and row["proof"].get(identity) == proof[identity] for row in self.data["receipts"]):
@@ -469,6 +519,10 @@ class MaintenanceFlow:
             add_counts(totals["heal_spend"], intent["spend"])
         elif kind == "recall_speedup":
             totals["recall_speedups"] += 1
+        elif kind == "levy":
+            totals["levy_claims"] += 1
+            totals["levy_gold"] += proof["gold"]
+            totals["levy_gems"] += proof["gems_spent"]
         else:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": verified_at}

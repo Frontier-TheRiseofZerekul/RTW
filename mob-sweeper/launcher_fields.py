@@ -109,6 +109,16 @@ PAGES = {
             "max_units": ("Session training unit limit", "int"),
         },
     },
+    "Gold Levy": {
+        "levy": {
+            "enabled": ("Request automatic gold levies", "bool"),
+            "double_with_gems": ("Allow gems to double a levy", "bool"),
+            "max_claims_per_session": ("Session levy limit", "int"),
+            "max_gems_per_claim": ("Gem limit per doubled levy", "int"),
+            "max_gems_per_session": ("Session levy gem limit", "int"),
+            "gem_reserve": ("Protected gems", "int"),
+        },
+    },
     "Connection": {
         "": {
             "adb_path": ("ADB executable", "file"),
@@ -133,7 +143,7 @@ SECTION_NAMES = {
     "scoring": "Verified reward scoring", "caps": "Session caps",
     "troops": "Army composition", "refill": "Refill planner",
     "apothecary": "Healing planner", "apothecary.speedups": "Owned speedups",
-    "training": "Training planner", "recall_speedups": "Return march speedups",
+    "training": "Training planner", "recall_speedups": "Return march speedups", "levy": "Gold Levy",
 }
 TOOLTIPS = {
     "session_id": "Keep the same ID to carry session limits across a restart.",

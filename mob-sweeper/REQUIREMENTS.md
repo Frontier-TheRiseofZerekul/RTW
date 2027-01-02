@@ -27,6 +27,7 @@ The monitored checks used the background BlueStacks Desktop connection and ordin
 | Sweep and parallel marches | A serialized sweep produced an exact battle receipt. A second monitored run confirmed two different outbound commanders, destinations and countdowns, with both reports matched. The game can display a sweep under a power-land list label. | Qualify longer unattended operation and recovery across reconnects. The outcome only counts when the report matches the saved order. |
 | Training | A real Guardian batch confirmed the draft, itemized costs, its queue timer, and the exact reserve gain after completion. The other queues stayed idle. | Exercise the automated selector, enqueue, active position and stock readback using one worthwhile configured batch. Verify the exit to the map and the next check at expiry. |
 | Healing and owned speedups | A full batch entered treatment. Owned treatment items reduced the timer, and the explicit no-wounded message confirmed completion. A later treatment still showed an active job at zero. | Exercise an automatic Select all treatment with an exact price and an active row match, then verify the next check at expiry. Exercise restricted troop selection and one owned item separately when the game presents each case. |
+| Gold Levy | The saved settlement view shows the Gold Levy entry. Tests use simulated free and doubled offers to check claim counts, exact gold and gem receipts, and restart recovery. | Capture the open Gold Levy panel with availability and reset information, a free quote, a doubled quote with an exact gem cost, and the matching receipt. The automated claim adapter needs those observations before live use. |
 | Refill | A single-type army reached capacity and the exact gain left the Barracks reserves. The immediate Outfit reserve display was stale. | Bind fresh named composition and authoritative reserve deltas to automatic allocations, including mixed and custom compositions. |
 | Return speedups | Return speedup settings are shared by JSON and the launcher. Offline fixtures require a verified return, an exact item, reserve and usage limits, and a matching countdown and inventory receipt. | A live return speedup adapter still needs qualification. Outbound marches do not qualify. |
 | Rewards | The normal reader verifies Commander EXP and Fellowship EXP on sweep reports. A reward tooltip labelled one icon Mathom Medal. This item is recorded separately from Mathom coins and the tooltip did not give its quantity. | Add missing reward amounts only when they can be tied to an exact report. |
@@ -59,7 +60,7 @@ An example troop policy with a manual allocation and automatic fill:
 - `python -m unittest` runs the deterministic fixture suite.
 - `python benchmark_replay.py` measures the local dispatch and report path on sanitized fake game observations.
 
-The following optional PowerShell check replays previously captured screens. Set the variable to the local directory containing `barracks.png`, `train_draft.png`, `train_after.png`, `train_timer.png`, `qualification_final_heal_draft.png`, its corresponding receipt, `heal_second_after.png` and the two saved treatment speedup screens.
+The following optional PowerShell check replays previously captured screens. Set the variable to the local directory with the saved `barracks.png`, `train_*.png`, `heal_*.png` and `qualification_*_heal_*.png` frames.
 
 ```powershell
 $env:RTW_MAINTENANCE_FIXTURES = 'D:\path\to\saved\maintenance\frames'
@@ -67,3 +68,5 @@ $env:RTW_MAINTENANCE_FIXTURES = 'D:\path\to\saved\maintenance\frames'
 ```
 
 The replays use local OCR and a simulated device. They require no Android connection. Keep raw account captures and live ledgers outside Git.
+
+Fourteen cold OCR comparisons on seven saved Apothecary frames matched on treatment state, exact grain quote and duration. A shared footer read reduced median OCR time from 629 ms to 330 ms and p95 from 1,469 ms to 355 ms. OCR calls fell from 40 to 14. This measures saved-frame recognition. The latest recorded Android capture median was 956 ms. A supervised run is still needed to measure full maintenance dwell after these changes.

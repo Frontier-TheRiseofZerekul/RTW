@@ -120,6 +120,44 @@ def validate_maintenance(plan):
         if not queues or not training.get("max_spend") or "max_units" not in training:
             raise ValueError("training needs designated queues and per-session spend and unit limits")
 
+    levy = plan.get("levy", {})
+    budgets = ("max_gems_per_claim", "max_gems_per_session", "gem_reserve")
+    fields(levy, {"enabled", "double_with_gems", "max_claims_per_session", *budgets}, "levy")
+    enabled(levy.get("enabled", False), "levy.enabled")
+    enabled(levy.get("double_with_gems", False), "levy.double_with_gems")
+    for key in budgets:
+        if key in levy:
+            integer(levy[key], 0, 1_000_000_000, f"levy.{key}")
+    if levy.get("enabled") or "max_claims_per_session" in levy:
+        integer(levy.get("max_claims_per_session"), 1, 1_000_000, "levy.max_claims_per_session")
+    if levy.get("enabled"):
+        text(plan.get("session_id"), "automatic levying requires a session_id")
+    if levy.get("double_with_gems") and (not levy.get("enabled") or not set(budgets) <= levy.keys()):
+        raise ValueError("levy doubling requires automatic levying, gem caps and a protected gem reserve")
+
+
+def choose_levy(settings, observed, totals):
+    """Choose a confirmed gold levy offer within the session's authorized limits."""
+    if not settings.get("enabled") or totals["levy_claims"] >= settings["max_claims_per_session"]:
+        return None
+    free = observed.get("free_gold")
+    available = observed.get("claims_remaining")
+    offer = observed.get("offer_id")
+    if (type(free) is not int or free <= 0 or type(available) is not int or available <= 0
+            or not isinstance(offer, str) or not offer.strip() or observed.get("free_cost_gems") != 0
+            or type(observed.get("free_cost_gems")) is not int):
+        return None
+    cost, owned, gold = (observed.get(key) for key in ("double_cost_gems", "gems_owned", "double_gold"))
+    if (settings.get("double_with_gems") and type(cost) is int and cost > 0
+            and type(gold) is int and gold == 2 * free and type(owned) is int
+            and cost <= settings["max_gems_per_claim"]
+            and totals["levy_gems"] + cost <= settings["max_gems_per_session"]
+            and owned - cost >= settings["gem_reserve"]):
+        return {"offer_id": offer, "claims_before": available, "mode": "double",
+                "gold": gold, "gem_cost": cost, "gems_before": owned}
+    return {"offer_id": offer, "claims_before": available, "mode": "free",
+            "gold": free, "gem_cost": 0, "gems_before": None}
+
 
 def validate_recall_rules(rules, override=False):
     allowed = {"enabled", "min_remaining_seconds", "max_item_seconds", "priorities", "keep_items"}

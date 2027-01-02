@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from control import ControlChanged, atomic_json, read_object, validate_plan
-from maintenance_flow import MaintenanceFlow
+from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, empty_totals, proposal
 
 
 BINDING = ["fixture", "game", 0]
@@ -39,6 +39,11 @@ SPEEDUP = {"ready": True, "job": HEAL_PROOF["job"], "used": 192.1, "capacity": 2
            "item": "Heal 1m", "owned_speedups": 3, "uses_owned_item": True, "item_seconds": 60}
 SPEEDUP_PROOF = {"job": HEAL_PROOF["job"], "owned_speedups": 2,
                  "applied": {"id": "action-1", "job_id": "new-heal", "item": "Heal 1m", "seconds": 60}}
+LEVY = {"ready": True, "job": {"id": LEVY_QUEUE, "state": "free"}, "offer_id": "observed-reset-window",
+        "claims_remaining": 4, "free_gold": 1250, "free_cost_gems": 0,
+        "double_gold": 2500, "double_cost_gems": 10, "gems_owned": 40}
+LEVY_POLICY = {"enabled": True, "max_claims_per_session": 1, "double_with_gems": True,
+               "max_gems_per_claim": 10, "max_gems_per_session": 10, "gem_reserve": 30}
 
 
 class FixtureDriver:
@@ -79,6 +84,71 @@ class FlowTests(unittest.TestCase):
 
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
+
+    def test_gold_levy_requires_an_exact_free_or_budgeted_paid_offer(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1}})
+        total = empty_totals()
+        self.assertEqual(proposal("levy", plan, LEVY, total)["mode"], "free")
+        self.assertIsNone(proposal("levy", plan, {**LEVY, "claims_remaining": 0}, total))
+        self.assertIsNone(proposal("levy", plan, {**LEVY, "free_cost_gems": False}, total))
+        self.assertIsNone(proposal("levy", plan, {**LEVY, "offer_id": None}, total))
+        plan["levy"] = LEVY_POLICY
+        self.assertEqual(proposal("levy", plan, LEVY, total)["mode"], "double")
+        for changed in ({"double_cost_gems": None}, {"gems_owned": 39}, {"double_gold": 2501}):
+            with self.subTest(changed=changed):
+                self.assertEqual(proposal("levy", plan, {**LEVY, **changed}, total)["mode"], "free")
+        self.assertIsNone(proposal("levy", plan, LEVY, {**total, "levy_claims": 1}))
+        self.assertEqual(proposal("levy", plan, LEVY, {**total, "levy_gems": 1})["mode"], "free")
+        with self.assertRaisesRegex(ValueError, "gem caps"):
+            validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1, "double_with_gems": True}})
+
+    def test_gold_levy_reconciles_exactly_after_restart_without_retrying_the_claim(self):
+        plan = validate_plan({**PLAN, "levy": LEVY_POLICY})
+        receipt = {"levy_receipt": {"id": "claim-1", "offer_id": LEVY["offer_id"], "gold": 2500, "gem_cost": 10},
+                   "claims_remaining": 3, "gems_owned": 30, "next_available_at": self.clock + 240}
+        driver = FixtureDriver(self, "levy", LEVY, {**receipt, "gems_owned": 31})
+        flow = self.journal()
+        reason = flow.step("levy", plan, "revision-levy", driver, lambda: None)
+        self.assertIn("no exact receipt", reason)
+        self.assertEqual(flow.pending["gem_cost"], 10)
+        self.assertEqual(flow.totals("test")["levy_claims"], 0)
+        driver.frame = {**receipt, "claims_remaining": 2}
+        flow = self.journal()
+        self.assertIn("no exact receipt", flow.reconcile(driver))
+        driver.frame = receipt
+        self.assertEqual(flow.reconcile(driver), "maintenance verified")
+        self.assertEqual(driver.inputs, ["levy"])
+        self.assertEqual(flow.totals("test")["levy_gold"], 2500)
+        self.assertEqual(flow.totals("test")["levy_gems"], 10)
+        self.assertEqual(flow.next_check("test", "revision-levy", "levy", None)["at"], self.clock + 240)
+        driver.observations.clear()
+        self.assertEqual(flow.step("levy", plan, "revision-levy", driver, lambda: None),
+                         "Gold Levy session claim limit reached")
+        self.assertEqual(driver.observations, [])
+
+    def test_unavailable_levy_schedules_verified_reset_without_input(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 2}})
+        reset = self.clock + 3600
+        driver = FixtureDriver(self, "levy", {"next_available_at": reset, "reason": "all levies claimed"}, None)
+        flow = self.journal()
+        self.assertEqual(flow.step("levy", plan, "rev", driver, lambda: None), "all levies claimed")
+        self.assertEqual(flow.next_check("test", "rev", "levy", None)["at"], reset)
+        self.assertEqual(driver.inputs, [])
+
+    def test_disabled_levy_never_opens_the_panel(self):
+        driver = FixtureDriver(self, "levy", LEVY, None)
+        self.assertEqual(self.step("levy", driver), "Gold Levy disabled")
+        self.assertEqual(driver.observations, [])
+
+    def test_legacy_journal_defaults_levy_counts_and_rejects_partial_counts(self):
+        totals = {key: value for key, value in empty_totals().items() if not key.startswith("levy_")}
+        data = {"pending": None, "receipts": [], "sessions": {"test": {"binding": BINDING, "totals": totals}}}
+        atomic_json(self.path, data)
+        self.assertEqual(self.journal().totals("test"), empty_totals())
+        totals["levy_claims"] = 1
+        atomic_json(self.path, data)
+        with self.assertRaisesRegex(ValueError, "Invalid maintenance journal"):
+            self.journal()
 
     def test_recall_speedup_requires_return_route_item_budget_and_matched_receipt(self):
         from control import validate_plan
@@ -148,6 +218,7 @@ class FlowTests(unittest.TestCase):
                     self.assertIn("outside plan limits", self.step(kind, driver))
                     self.assertEqual(driver.inputs, [kind])
         self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1, "recall_speedups": 0,
+                         "levy_claims": 0, "levy_gold": 0, "levy_gems": 0,
                          "trained": {"Militia": 4}, "training_spend": {"grain": 12}, "heal_spend": {"grain": 8}})
 
     def test_unknown_preview_malformed_budget_or_wrong_selection_never_submits(self):

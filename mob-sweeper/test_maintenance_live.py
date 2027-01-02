@@ -112,6 +112,11 @@ class MaintenanceReplay(unittest.TestCase):
 
         self.reader.active_treatment.side_effect = active
         self.reader.treatment_draft.side_effect = draft
+        self.reader.treatment_footer.side_effect = lambda frame: {
+            "active": active(frame), "draft": draft(frame),
+            "quote": (218, 1_700_000) if frame == "draft" else None,
+            "buttons": {"Select all": (820, 740), "Treat": (1130, 740)} if frame in ("idle", "draft") else {},
+        }
         self.reader.panel_capacity.return_value = {"used": occupancy, "capacity": 200}
         self.reader.read.side_effect = read
         self.reader.find_text.side_effect = find
@@ -166,6 +171,9 @@ class MaintenanceReplay(unittest.TestCase):
 
         initial_draft = self.reader.treatment_draft.side_effect
         self.reader.treatment_draft.side_effect = lambda frame: initial_draft(
+            "draft" if frame == "draft tail" else frame)
+        initial_footer = self.reader.treatment_footer.side_effect
+        self.reader.treatment_footer.side_effect = lambda frame: initial_footer(
             "draft" if frame == "draft tail" else frame)
         initial_find = self.reader.find_text.side_effect
         self.reader.find_text.side_effect = lambda frame, label, box: (
@@ -354,6 +362,19 @@ class CapturedScreens(unittest.TestCase):
         after = self.reader.treatment_speed_inventory(self.frame("heal_speed_after"))
         self.assertEqual(before["visible_items"][ITEM]["owned"] - after["visible_items"][ITEM]["owned"], 1)
         self.assertGreater(before["remaining_seconds"] - after["remaining_seconds"], 10800)
+
+    def test_combined_footer_matches_separate_reads_and_recognizes_tight_counter(self):
+        for name in ("heal_empty", "heal_complete", "heal_before", "heal_after", "heal_second", "heal_second_after",
+                     "qualification_final_heal_draft", "qualification_final_heal_receipt",
+                     "qualification_overlap_heal_draft", "qualification_overlap_heal_receipt"):
+            with self.subTest(name=name):
+                image = self.frame(name)
+                combined = self.reader.treatment_footer(image)
+                self.assertEqual(combined["draft"], self.reader.treatment_draft(image))
+                self.assertEqual(combined["active"], self.reader.active_treatment(image))
+                if combined["draft"]:
+                    self.assertEqual(combined["quote"], treatment_quote(self.reader.read(image, 570, 605, 1380, 779)))
+        self.assertEqual(self.reader.treatment_footer(self.frame("qualification_overlap_heal_receipt"))["active"]["units"], 72)
 
 
 if __name__ == "__main__":

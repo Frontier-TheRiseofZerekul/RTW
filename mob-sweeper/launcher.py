@@ -614,6 +614,13 @@ class Launcher:
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
                 self.completed.configure(text=report.get("verified_session", {}).get("completed", 0))
                 summary = [report.get("state", "No run recorded")]
+                levy = report.get("maintenance", {}).get("levy", {})
+                if levy.get("status") and levy["status"] != "disabled":
+                    if levy.get("claims") is None:
+                        summary.append(f"Gold Levy   {levy['status']}")
+                    else:
+                        summary.append(f"Gold Levy   {levy['claims']:,} claims · {levy['gold']:,} gold · "
+                                       f"{levy['gems_spent']:,} gems spent")
                 for name, stats in report.get("sweeping", {}).items():
                     summary.append(f"{name}   {stats.get('waiting_for') or 'Eligible in last check'}")
                 for key in ("verified_session", "pending_dispatch", "confirmed_marches", "maintenance", "timings"):

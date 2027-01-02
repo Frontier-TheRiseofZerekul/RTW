@@ -26,6 +26,7 @@ Run `settings.bat` explicitly to open the black-and-gold window. Opening it only
 | Troops | Global and commander-specific inclusion, exclusion, manual counts, reserves, and refill planning |
 | Apothecary | Occupancy threshold, healing budgets, and owned speedup limits |
 | Barracks | Designated training queues, allowed troop types, priorities, batch sizes, reserves, and spend limits |
+| Gold Levy | Automatic claims, optional gem doubling, session limits, and gem reserve |
 | Connection | ADB routing, OCR width, capture mode, search range and retry settings |
 | Activity | Last reported state, verified rewards and XP, timers, unresolved actions, and skip reasons |
 | JSON | The same validated plan and config as raw JSON for advanced edits |
@@ -116,13 +117,19 @@ After live operation is explicitly resumed, use `start.bat --live-maintenance` f
 - **Barracks**. Use an explicit quantity for each desired troop, a priority list if needed, and the position IDs `upper_left`, `upper_right`, `lower_left`, or `lower_right`. The plan spelling `Guardians` matches the game's `Guardian` card. The first eligible idle position chosen by the game must be designated. The named troop and exact reserve must match the selector, and the draft must show the exact requested units with a zero-gold cost. Live roster-driven demand still needs an authoritative reader.
 - **Receipts**. The runner saves an intent before applying a treatment, training batch, or item. It counts a job when the exact active treatment or training queue confirms it. A receipt can record the exact accepted quote while the wallet display remains rounded. The Activity tab shows submitted units and scheduled checks. An unreadable receipt stays pending for later reconciliation without a second submit.
 
-For a monitored run, set `RTW_SWEEPER_OBSERVER=1` to publish a bounded feed of existing captures under `.tmp/observer-feed`. The read-only observer pairs a guarded input with its verified pre-input frame and the first capture after that input, when both frames are available. It records verified progress from matched marches and receipts. Frames and input timings stay local. You can also set `RTW_SWEEPER_INPUT_TRACE` to `.tmp/live-inputs.jsonl` or an absolute local path for the rolling gesture log. The optional log retains the current file and one previous 256 KB file.
+### Gold Levy
+
+Gold Levy has its own settings tab and JSON policy. Set `levy.enabled` and `levy.max_claims_per_session` to request automatic claims. Gem doubling is off by default. To allow it, set `double_with_gems`, `max_gems_per_claim`, `max_gems_per_session`, and `gem_reserve`. The planner selects a verified free offer if the paid option is outside the limits. Claims, gold and gems spent appear separately from sweep rewards.
+
+The settlement's **Gold Levy** entry is visible in the saved game screens. The claim and double-offer controls still need live UI evidence before the adapter can send a claim. The policy, disabled-by-default gem option, scheduling and receipt checks are covered by offline tests.
 
 ### Return march speedups
 
 The Commanders tab and JSON plan expose the optional Return march speedups settings. They are off by default. Set a minimum remaining return time, a maximum item duration, an ordered list of exact owned item names, a reserve per item type, and a total item limit for the session. A commander override can disable speedups, restrict or reorder the allowed items, and tighten the threshold or reserve. Enabled plans need a session ID. The runner skips the option with a clear status when the live adapter is unavailable.
 
 ## Reports, recovery, and performance
+
+For a monitored run, set `RTW_SWEEPER_OBSERVER=1` to publish a bounded feed of existing captures under `.tmp/observer-feed`. The read-only observer pairs a guarded input with its latest verified pre-input frame and the first capture after that input when both frames are available. It records verified progress from matched marches and receipts. Frames and input timings stay local. Set `RTW_SWEEPER_INPUT_TRACE` to `.tmp/live-inputs.jsonl` or an absolute local path for the optional rolling gesture log, which retains the current file and one previous 256 KB file.
 
 - The sweeper starts with the game’s current search and advances through its displayed result count before trying another location. Manual directional swipes are off by default. Set `search_rings` above zero only if you want directional fallback after current-location and native return-to-city searches. It waits for the centered search marker before opening a result. If the card fails to open, it can restore and retry that exact result once. Opening a card can change the game’s search starting point. When that happens, the sweeper reads the new scope in place and skips already verified coordinates. It skips occupied or already tried targets and leaves a search when the result count changes, a candidate repeats, or the scope is exhausted. An unreadable result is recorded separately from a verified empty search.
 - The scheduler limits time spent searching, selecting an army, reading a report, or checking maintenance. After a timeout it only navigates back from a recognized screen. The report records the phase, time spent, and due work. An unresolved action stays in its journal. A second stall in the same phase without verified progress stops the runner.

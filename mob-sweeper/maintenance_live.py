@@ -9,7 +9,7 @@ from control import ControlChanged
 from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, barracks_card, barracks_scroll_position, gold_slider_thumb, reserve_near,
-    training_progress, training_quote, treatment_quote, treatment_rows, treatment_slider,
+    training_progress, training_quote, treatment_rows, treatment_slider,
 )
 from policy import troop_key
 
@@ -156,21 +156,22 @@ class GameMaintenance:
         frame = self.open("Apothecary")
         if frame is None:
             return self.defer("Apothecary screen unavailable")
-        active = self.reader.active_treatment(frame)
+        footer = self.reader.treatment_footer(frame)
+        active = footer["active"]
         if active:
             if active["remaining_seconds"] == 0:
                 return self.defer("treatment still marked active at zero", 45)
             return self.observation(job=self.busy_job(APOTHECARY, active["remaining_seconds"]))
         settings = self.bot.plan["apothecary"]
         capacity = self.reader.panel_capacity(self.reader.read(frame, 135, 125, 395, 205), decimal=True)
-        if ((capacity and capacity["used"] == 0)
-                or self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474))):
+        if ((capacity and capacity["used"] == 0) or ("Select all" not in footer["buttons"]
+                and self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474)))):
             return self.defer("no wounded troops displayed", 180)
         if not capacity:
             return self.defer("Apothecary occupancy unreadable")
         if not apothecary_due(settings, capacity["used"], capacity["capacity"]):
             return self.defer("wounds below treatment threshold", 180)
-        select = self.text(frame, "Select all", (660, 713, 965, 775))
+        select = footer["buttons"].get("Select all")
         if select is None:
             return self.defer("treatment draft controls unreadable")
         restricted = bool(settings.get("include") or settings.get("exclude"))
@@ -182,7 +183,7 @@ class GameMaintenance:
             visible = self.read_treatment_rows(frame, draft=True)
             if not visible or not complete(visible) or any(chosen != total for chosen, total in visible.values()):
                 self.bot.tap(self.point(*select))
-                frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_draft(im))
+                frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_footer(im)["draft"])
                                           and draft["grain_cost"] > 0, limit=4)
                 if frame is None:
                     return self.defer("Select all treatment quote or duration unreadable", 180)
@@ -198,9 +199,8 @@ class GameMaintenance:
             return self.defer("treatment draft differs from the requested troop selection", 180)
         if not selected:
             return self.defer("configured troop selection has no wounded troops", 180)
-        draft = self.reader.treatment_draft(frame)
-        price = treatment_quote(self.reader.read(frame, 570, 605, 1380, 779))
-        action = self.text(frame, "Treat", (990, 709, 1350, 778))
+        footer = self.reader.treatment_footer(frame)
+        draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
         if not draft or price is None or price[0] != draft["grain_cost"] or action is None:
             return self.defer("exact treatment price, duration or Treat button unreadable")
         units = sum(selected.values())
