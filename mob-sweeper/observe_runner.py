@@ -73,6 +73,51 @@ class TraceReview:
         self.last_action = None
         self.maintenance_visit = None
         self.recent_visits = deque(maxlen=8)
+        self.progress_ids = deque(maxlen=128)
+        self.recent_actions = deque(maxlen=6)
+        self.last_cycle = None
+        self.first_observed = None
+        self.last_refresh = None
+        self.alerted_idle_since = None
+
+    def no_input_finding(self, at, *, running):
+        if not running or self.first_observed is None:
+            return None
+        last_input = self.last_action["time"] if self.last_action else self.first_observed
+        anchor = max(last_input, self.last_refresh or last_input)
+        if at - anchor < 10 or self.alerted_idle_since == anchor:
+            return None
+        self.alerted_idle_since = anchor
+        return {"kind": "no_input_or_workflow_recheck", "seconds": round(at - last_input, 2),
+                "phase": self.last_action.get("phase") if self.last_action else None,
+                "scene": self.last_frame[0] if self.last_frame else None,
+                "last_input_id": self.last_action.get("input_id") if self.last_action else None}
+
+    @staticmethod
+    def input_position(value):
+        if isinstance(value, (tuple, list)):
+            return tuple(TraceReview.input_position(item) for item in value)
+        return round(value, 2) if type(value) is float else value
+
+    def check_repeated_actions(self, at, event, action):
+        key = event.get("phase"), action
+        self.recent_actions.append((at, key, event.get("input_id")))
+        recent = list(self.recent_actions)
+        keys = [entry[1] for entry in recent]
+        if len(keys) >= 4 and keys[-4] == keys[-2] and keys[-3] == keys[-1] and keys[-2] != keys[-1]:
+            start = recent[-4][0]
+            pattern = ("alternating", *sorted(keys[-2:], key=repr))
+        elif len(keys) >= 3 and keys[-3:] == [key, key, key]:
+            start = recent[-3][0]
+            pattern = ("repeated", key)
+        else:
+            return None
+        if at - start > 30 or self.last_cycle == pattern:
+            return None
+        self.last_cycle = pattern
+        return {"kind": "repeated_inputs_without_verified_progress", "pattern": pattern[0],
+                "phase": key[0], "seconds": round(at - start, 2),
+                "input_ids": [entry[2] for entry in recent if entry[0] >= start]}
 
     def observe_visit(self, scene, at):
         family = MAINTENANCE_SCENES.get(scene.lower())
@@ -92,6 +137,10 @@ class TraceReview:
                     issues.append({"kind": "repeated_maintenance_visits_without_observed_submission",
                                    "building": visit["building"], "visits": len(earlier),
                                    "elapsed_seconds": round(at - earlier[0], 2)})
+            elif visit["attempted"] and not visit["verified"]:
+                issues.append({"kind": "maintenance_submission_without_observed_receipt",
+                               "building": visit["building"], "seconds": round(at - visit["entered"], 2),
+                               "reason": visit["reason"]})
             self.maintenance_visit = None
         if family:
             self.maintenance_visit = {"building": family, "entered": at, "attempted": False,
@@ -103,20 +152,31 @@ class TraceReview:
         at = event.get("time")
         if not isinstance(at, (float, int)):
             return []
+        if self.first_observed is None:
+            self.first_observed = at
+        if kind == "workflow_refresh":
+            self.last_refresh = at
+            return []
         if kind in ("progress", "maintenance_observation"):
+            identity = event.get("id")
+            verified_progress = (kind == "progress" and event.get("verified") is True
+                                 and isinstance(identity, str) and identity not in self.progress_ids)
             if self.maintenance_visit:
-                if event.get("verified") is True:
+                if verified_progress and identity.startswith("maintenance:"):
                     self.maintenance_visit["verified"] = True
                 if event.get("reason"):
                     self.maintenance_visit["reason"] = event["reason"]
-            if kind == "progress":
+            if verified_progress:
+                self.progress_ids.append(identity)
                 self.transitions.clear()
                 self.previous_unchanged = None
+                self.recent_actions.clear()
+                self.last_cycle = None
             return []
         if kind == "input":
             if self.maintenance_visit and event.get("mutation") is True:
                 self.maintenance_visit["attempted"] = True
-            action = (event.get("operation"), tuple(event.get("position", ())), event.get("label"))
+            action = (event.get("operation"), self.input_position(event.get("position", ())), event.get("label"))
             issues = []
             ready = event.get("ready_time")
             if isinstance(ready, (float, int)) and at - ready > 0.05:
@@ -130,6 +190,9 @@ class TraceReview:
                                "elapsed_seconds": round(at - previous["time"], 2)})
             self.pending_input = at, action, self.last_frame
             self.last_action = event
+            repeat = self.check_repeated_actions(at, event, action)
+            if repeat:
+                issues.append(repeat)
             return issues
         if kind != "frame":
             return []
@@ -408,7 +471,34 @@ class FeedCoverage:
         return action
 
 
-def monitor(root, output, duration, poll):
+CLIP_FINDINGS = {
+    "no_input_or_workflow_recheck", "repeated_inputs_without_verified_progress",
+    "repeated_screen_transition", "repeated_input_without_observed_change",
+    "no_submission_observed_on_maintenance_visit", "maintenance_submission_without_observed_receipt",
+    "unexpected_runner_identity",
+}
+
+
+def retain_finding(output, frames, issue, slot):
+    """Preserve up to three recent thumbnails and their timestamps per finding."""
+    manifest = f"finding-{slot}.json"
+    retained = []
+    for index, frame in enumerate(list(frames.frames)[-3:]):
+        try:
+            raw = (output / frame["file"]).read_bytes()
+        except FileNotFoundError:
+            continue
+        name = f"finding-{slot}-frame-{index}.jpg"
+        target = output / name
+        temporary = target.with_suffix(".tmp")
+        temporary.write_bytes(raw)
+        temporary.replace(target)
+        retained.append({**frame, "file": name, "thumbnail_sha256": hashlib.sha256(raw).hexdigest()})
+    atomic_json(output / manifest, {"finding": issue, "screenshots": retained})
+    return manifest
+
+
+def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=None):
     report_path, snapshot = root / "report.json", root / "latest.jpg"
     feed_dir = root / ".tmp" / "observer-feed"
     trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768, previous=feed_dir / "events.previous.jsonl")
@@ -425,6 +515,18 @@ def monitor(root, output, duration, poll):
     reported_observer = {}
     detailed_timing = {}
     capture_index = OrderedDict()
+    clip_index = 0
+    identity_mismatch = None
+
+    def publish(issue, at):
+        nonlocal clip_index
+        issue = {**issue, "at": at}
+        if issue["kind"] in CLIP_FINDINGS:
+            issue["clip"] = retain_finding(output, frames, issue, clip_index % 6)
+            clip_index += 1
+        findings.append(issue)
+        print("FINDING", json.dumps(issue), flush=True)
+
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
         changed = False
@@ -438,11 +540,19 @@ def monitor(root, output, duration, poll):
                 summary_stamp = stamp
                 scheduler, timing = data.get("scheduler") or {}, data.get("timings") or {}
                 reported_observer = data.get("observer") or {}
+                build = (data.get("runner_source") or {}).get("git_revision")
+                effective_plan = data.get("effective_plan_revision")
                 report = {"updated": data.get("updated"), "state": data.get("state"),
                           "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
                           "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
                           "verified_sweeps": data.get("sweeps_total"), "captures": timing.get("captures"),
-                          "ocr_calls": timing.get("ocr_calls")}
+                          "ocr_calls": timing.get("ocr_calls"), "build": build, "effective_plan": effective_plan}
+                mismatches = {field: {"expected": expected, "observed": seen} for field, expected, seen in
+                              (("build", expected_build, build), ("plan", expected_plan, effective_plan))
+                              if expected and seen != expected}
+                if mismatches and mismatches != identity_mismatch:
+                    publish({"kind": "unexpected_runner_identity", "identity": mismatches}, data.get("updated"))
+                identity_mismatch = mismatches
                 stage_times = {key: timing.get(key) for key in ("capture_transport", "capture_decode",
                                                                "screen_observation", "decision_ready_to_input",
                                                                "screen_observation_timeout", "screen_phases",
@@ -489,6 +599,7 @@ def monitor(root, output, duration, poll):
             coverage.observe(event)
             if previous_run != coverage.run_id:
                 scanner = TraceReview()
+                eligible_idle = EligibleIdle()
                 capture_index.clear()
             if event.get("kind") == "frame" and isinstance(event.get("time"), (int, float)):
                 image = traced_frame(feed_dir, event)
@@ -511,9 +622,7 @@ def monitor(root, output, duration, poll):
             ) and isinstance(duration_ms, (int, float)) and duration_ms >= 0):
                 detailed_timing.setdefault(stage, deque(maxlen=512)).append(duration_ms)
             for issue in scanner.observe(event):
-                issue["at"] = event.get("time")
-                findings.append(issue)
-                print("FINDING", json.dumps(issue), flush=True)
+                publish(issue, event.get("time"))
             changed = True
 
         for line in direct.read():
@@ -524,16 +633,23 @@ def monitor(root, output, duration, poll):
             if not isinstance(event, dict):
                 continue
             for issue in direct_scanner.observe(event):
-                issue["at"] = event.get("at")
-                findings.append(issue)
-                print("FINDING", json.dumps(issue), flush=True)
+                publish(issue, event.get("at"))
             changed = True
 
         observer_status = coverage.status(reported_observer)
         gap = observer_status["gap"]
         if gap:
             eligible_idle.observation(gap)
-        next_idle_snapshot = eligible_idle.snapshot(time.time())
+        now = time.time()
+        state = report.get("state") or ""
+        running = (bool(state) and not state.lower().startswith(("stopped", "paused", "invalid plan"))
+                   and reported_observer.get("run_id") == coverage.run_id and coverage.run_id is not None
+                   and not gap)
+        idle_finding = scanner.no_input_finding(now, running=running)
+        if idle_finding:
+            publish(idle_finding, now)
+            changed = True
+        next_idle_snapshot = eligible_idle.snapshot(now)
         if changed or next_idle_snapshot != idle_snapshot:
             idle_snapshot = next_idle_snapshot
             last_input = direct_scanner.last
@@ -578,6 +694,8 @@ def main():
     parser.add_argument("output", type=Path, help="A separate local directory for rolling evidence")
     parser.add_argument("--seconds", type=float, default=300)
     parser.add_argument("--poll", type=float, default=0.75)
+    parser.add_argument("--expected-build", help="Git revision approved for this observation")
+    parser.add_argument("--expected-plan", help="Effective plan revision approved for this observation")
     args = parser.parse_args()
     runner, output = args.runner.resolve(), args.output.resolve()
     if not runner.is_dir() or runner == output or runner in output.parents or output in runner.parents:
@@ -585,7 +703,7 @@ def main():
     if args.seconds <= 0 or args.poll < 0.25:
         parser.error("Duration must be positive and polling must be at least 250 ms")
     output.mkdir(parents=True, exist_ok=True)
-    monitor(runner, output, args.seconds, args.poll)
+    monitor(runner, output, args.seconds, args.poll, expected_build=args.expected_build, expected_plan=args.expected_plan)
 
 
 if __name__ == "__main__":

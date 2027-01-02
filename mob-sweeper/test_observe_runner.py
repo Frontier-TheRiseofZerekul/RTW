@@ -14,6 +14,63 @@ from observer_feed import ObserverFeed
 
 
 class ObservationTests(unittest.TestCase):
+    def test_no_input_is_reported_at_ten_without_waiting_for_another_action(self):
+        review = TraceReview()
+        review.observe({"kind": "input", "time": 10, "phase": "search result focus", "input_id": "first"})
+        self.assertIsNone(review.no_input_finding(19.99, running=True))
+        self.assertIsNone(review.no_input_finding(20, running=False))
+        finding = review.no_input_finding(20, running=True)
+        self.assertEqual((finding["kind"], finding["phase"], finding["last_input_id"]),
+                         ("no_input_or_workflow_recheck", "search result focus", "first"))
+        self.assertIsNone(review.no_input_finding(21, running=True))
+        review.observe({"kind": "workflow_refresh", "time": 21.5})
+        self.assertIsNone(review.no_input_finding(31, running=True))
+        self.assertEqual(review.no_input_finding(31.5, running=True)["seconds"], 21.5)
+
+    def test_repeated_opposite_swipes_report_once_until_new_verified_progress(self):
+        review = TraceReview()
+        findings = []
+        for i in range(7):
+            at = 100 + i
+            if i == 1:
+                review.observe({"kind": "progress", "time": at, "verified": True, "id": "receipt-1"})
+            if i == 3:
+                review.observe({"kind": "progress", "time": at, "verified": True, "id": "receipt-1"})
+            direction = [[.1, .2], [.1, .7]][::(-1 if i % 2 else 1)]
+            findings.extend(review.observe({"kind": "input", "time": at, "phase": "maintenance",
+                                            "operation": "swipe", "position": direction, "input_id": str(i)}))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["pattern"], "alternating")
+        self.assertEqual(findings[0]["input_ids"], ["1", "2", "3", "4"])
+
+    def test_monitor_keeps_failure_clip_when_runner_is_silent_and_exposes_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "watcher"
+            output.mkdir()
+            feed = ObserverFeed(root / ".tmp" / "observer-feed")
+            feed.capture(17, np.zeros((180, 320, 3), dtype=np.uint8), at=100, scene="map")
+            feed.event("input", at=101, input_id="last", operation="tap", frame=17, phase="search result focus")
+            self.assertTrue(feed.close())
+            atomic_json(root / "report.json", {"updated": "test", "state": "looking for a mob",
+                                               "observer": {"run_id": feed.run_id},
+                                               "runner_source": {"git_revision": "current"},
+                                               "effective_plan_revision": "wrong"})
+            with (
+                patch("observe_runner.time.monotonic", side_effect=[10, 10, 10.1, 12]),
+                patch("observe_runner.time.time", side_effect=[110.5, 111]),
+                patch("observe_runner.time.sleep"),
+            ):
+                monitor(root, output, duration=1, poll=0.1, expected_build="current", expected_plan="requested")
+            current = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(current["report"]["build"], "current")
+            mismatch, stall = current["findings"]
+            self.assertEqual(mismatch["identity"]["plan"], {"expected": "requested", "observed": "wrong"})
+            self.assertEqual(stall["kind"], "no_input_or_workflow_recheck")
+            clip = json.loads((output / stall["clip"]).read_text(encoding="utf-8"))
+            self.assertEqual(clip["finding"]["last_input_id"], "last")
+            self.assertTrue((output / clip["screenshots"][0]["file"]).is_file())
+
     def test_two_no_action_barracks_visits_are_distinct_from_submitted_visit(self):
         review = TraceReview()
 
@@ -32,7 +89,8 @@ class ObservationTests(unittest.TestCase):
         self.assertIn("repeated_maintenance_visits_without_observed_submission", [issue["kind"] for issue in second])
         frame(25, "Barracks")
         review.observe({"time": 27, "kind": "input", "mutation": True, "operation": "tap"})
-        self.assertNotIn("no_submission_observed_on_maintenance_visit", [issue["kind"] for issue in frame(29, "Map")])
+        self.assertEqual([issue["kind"] for issue in frame(29, "Map")],
+                         ["maintenance_submission_without_observed_receipt"])
 
     def test_direct_trace_keeps_repeated_changed_fingerprint_swipes_separate_from_input_failure(self):
         review = InputTraceReview()
