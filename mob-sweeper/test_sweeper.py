@@ -1286,6 +1286,33 @@ class SweepTests(unittest.TestCase):
         self.device.shot.assert_called_once()
         self.assertEqual(self.device.taps, [])
 
+    def test_due_native_maintenance_preempts_optional_fort_survey_during_empty_search(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN
+
+        plan = {**PLAN, "session_id": "native-timer", "forts": {"enabled": True},
+                "levy": {"enabled": True, "double_with_gems": True},
+                "apothecary": {**MAINTENANCE_PLAN["apothecary"], "speedups": {"enabled": False}}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.observer = Mock()
+        self.bot.to_map = Mock(side_effect=AssertionError("due timer should run before fort navigation"))
+        driver = RoutingMaintenanceDriver(self, {("levy", None): None, ("heal", None): None}, {})
+        driver.one_visit_per_cycle = True
+        self.bot.maintenance_driver = driver
+        schedule = self.bot.maintenance.updated_schedule(plan["session_id"], self.bot.revision, "levy",
+                                                         None, TIME + 1, "native timer", native_deadline=True)
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.assertFalse(self.bot.due_native_maintenance())
+        self.now += 2
+        self.bot.report = Mock()
+        self.assertFalse(self.bot.observe_forts_when_idle())
+        self.assertFalse(self.bot.idle_maintenance())
+
+        self.assertEqual(driver.observations, [("levy", None)])
+        self.bot.to_map.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+        self.assertFalse(self.bot.due_native_maintenance())
+
     def test_empty_search_rechecks_an_unsurveyed_owned_fort_at_the_workflow_wake(self):
         self.bot.plan["forts"] = {"enabled": True}
         self.bot.observer = Mock()

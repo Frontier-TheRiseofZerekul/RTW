@@ -5459,8 +5459,11 @@ class Sweeper:
             kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None
                  and "full_troops" not in self.maintenance.next_check(session_id, self.revision, kind, subject)]
 
+        def scheduled_entry(task):
+            return self.maintenance.next_check(session_id, self.revision, *task)
+
         def due(task):
-            return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
+            return scheduled_entry(task).get("at", 0)
 
         inspected = False
         started = self.monotonic()
@@ -5470,7 +5473,13 @@ class Sweeper:
         visited = []
         one_visit = getattr(driver, "one_visit_per_cycle", False) is True
         candidates = tasks if only is None else [task for task in tasks if task[0] == only]
-        for kind, subject in sorted(candidates, key=lambda task: (due(task), task[0] != "heal") if one_visit else (due(task),)):
+        def visit_priority(task):
+            entry = scheduled_entry(task)
+            deadline = entry.get("at", 0)
+            native_due = entry.get("native_deadline") is True and deadline <= visit_started
+            return not native_due, deadline, one_visit and task[0] != "heal"
+
+        for kind, subject in sorted(candidates, key=visit_priority):
             if due((kind, subject)) > self.now():
                 break
             inspected = True
@@ -5811,6 +5820,18 @@ class Sweeper:
             return True
         return False
 
+    def due_native_maintenance(self):
+        """Identify work with an elapsed in-game timer without inspecting another screen."""
+        session = self.plan.get("session_id")
+        if not session or not self.maintenance_driver:
+            return False
+        kinds, _ = self.maintenance_kinds()
+        entries = self.maintenance.schedule(session, self.revision)["entries"]
+        now = self.now()
+        return any(entry.get("native_deadline") is True and entry["at"] <= now
+                   and self.maintenance.unresolved_for(kind, subject) is None
+                   for kind in kinds for subject, entry in entries.get(kind, {}).items())
+
     def observe_forts_when_idle(self):
         """Survey the native list and a nearby owned fort without moving an army."""
         if (not self.plan.get("forts", {}).get("enabled") or not self.observer
@@ -5822,7 +5843,7 @@ class Sweeper:
             if not self.unsurveyed_owned_forts(catalog):
                 return False
             surveys = catalog.get("surveys", [])
-        if self.deferred_maintenance_at(12) is not None:
+        if self.deferred_maintenance_at(12) is not None or self.due_native_maintenance():
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
