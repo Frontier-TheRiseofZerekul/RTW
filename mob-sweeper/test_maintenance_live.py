@@ -1035,6 +1035,41 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertTrue(training_progress([("+0/300", 0, 0)], 300))
 
 
+class CapturedMaintenanceEntry(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_MAINTENANCE_MAP_ARCHIVE") and os.getenv("RTW_MAINTENANCE_FIXTURES"),
+                         "saved maintenance map and settlement were not supplied")
+    def test_native_map_uses_owned_entry_without_local_heading_probes(self):
+        with ZipFile(os.environ["RTW_MAINTENANCE_MAP_ARCHIVE"]) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            row = manifest["frames"][-1]
+            raw = np.frombuffer(archive.read(row["file"]), np.uint8)
+        overworld = recognition_frame(cv2.imdecode(raw, cv2.IMREAD_COLOR), 1920)
+        city = cv2.imread(str(Path(os.environ["RTW_MAINTENANCE_FIXTURES"]) / "settlement.png"))
+        reader = Reader(inference_threads=2, fast_scene=True)
+        bot = Mock(r=reader, last_im=overworld, frame_current=True)
+        bot.is_current_frame.side_effect = lambda image: image is bot.last_im
+        driver = GameMaintenance(bot, pt, (0, 0), home=("Fixture owner", (1, 2)))
+        building_pt = reader.find_text(city, "^Apothecary$", (750, 155, 1160, 250))
+        self.assertIsNotNone(building_pt)
+
+        def enter(frame, ready):
+            self.assertIs(frame, overworld)
+            bot.tap.assert_not_called()
+            self.assertEqual(ready(city), building_pt)
+            bot.last_im = city
+            return city
+
+        driver.enter_settlement = Mock(side_effect=enter)
+        driver.title = Mock(side_effect=AssertionError("No local title probe needed from the verified map"))
+        bot.wait_for.return_value = "apothecary"
+        self.assertEqual(driver.open("Apothecary"), "apothecary")
+        driver.enter_settlement.assert_called_once()
+        self.assertTrue(driver.enter_settlement.call_args.args[0] is overworld)
+        self.assertEqual(bot.tap.call_args.args[0], pt(building_pt[0], building_pt[1] - 75))
+        self.assertIs(bot.tap.call_args.kwargs["verified_frame"], city)
+        driver.title.assert_not_called()
+
+
 class CapturedGuardianCalibration(unittest.TestCase):
     @unittest.skipUnless(os.getenv("RTW_SHIFTED_TRAINING_ARCHIVE"), "shifted Conscript sequence was not supplied")
     def test_shifted_training_rail_can_move_below_its_old_floor(self):

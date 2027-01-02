@@ -54,27 +54,40 @@ class GameMaintenance:
 
     def open(self, label):
         frame = self.frame()
-        if self.title(frame, label):
-            self.opened = label
-            return frame
-        if self.opened == label:
-            return self.bot.wait_for(lambda im: self.title(im, label), limit=3)
-        if self.title(frame, "Conscript"):
-            self.opened = "Conscript"
-            if label == "Barracks":
-                self.bot.tap(self.back)
-                frame = self.bot.wait_for(lambda im: self.title(im, label), limit=4)
-                if frame is not None:
-                    self.opened = label
+        from_map = (self.home is not None and self.opened is None and isinstance(frame, np.ndarray)
+                    and self.bot.is_current_frame(frame) and self.reader.world_map_menu_visible(frame) is True)
+        if not from_map:
+            if self.title(frame, label):
+                self.opened = label
                 return frame
+            if self.opened == label:
+                return self.bot.wait_for(lambda im: self.title(im, label), limit=3)
+            if self.title(frame, "Conscript"):
+                self.opened = "Conscript"
+                if label == "Barracks":
+                    self.bot.tap(self.back)
+                    frame = self.bot.wait_for(lambda im: self.title(im, label), limit=4)
+                    if frame is not None:
+                        self.opened = label
+                    return frame
         box = {"Apothecary": (750, 155, 1160, 250), "Barracks": (105, 750, 360, 819),
                "Army": (1090, 400, 1250, 505)}[label]
-        if not self.settlement(frame):
-            frame = self.enter_settlement(frame, lambda im: self.text(im, label, box))
+        building = None
+
+        def find_building(im):
+            nonlocal building
+            building = self.text(im, label, box)
+            return building
+
+        # A current world-map menu bypasses local heading OCR. The existing
+        # native route must still verify the owned settlement and its Enter.
+        if from_map or not self.settlement(frame):
+            frame = self.enter_settlement(frame, find_building)
             if frame is None:
                 return None
+        else:
+            find_building(frame)
         self.opened = "settlement"
-        building = self.text(frame, label, box)
         if building is None:
             return None
         x, y = building
