@@ -1003,7 +1003,7 @@ class SweepTests(unittest.TestCase):
                  ("land", (322, 485), False, True, panel, False), ("unresolved", None, False, True, panel, False),
                  ("neutral", None, False, True, panel, True),
                  ("neutral", None, False, True, (40, (331, 480), None, None), False),
-                 ("neutral", None, True, False, (35, land, None, None), False))
+                 ("neutral", None, True, False, (35, land, None, None), True))
         for kind, coordinates, owned, menu, returned, allowed in cases:
             with self.subTest(kind=kind, coordinates=coordinates, owned=owned, returned=returned):
                 self.bot.home_coordinates = None
@@ -1028,6 +1028,76 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual(self.device.taps, [s.SEARCH] if verified_map else [])
                 self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if allowed else None)
                 self.assertIsNone(self.journal().get("pending"))
+
+    def test_widened_search_queries_the_new_bound_instead_of_reusing_a_smaller_empty_scope(self):
+        origin = (343, 489)
+        s.write_json("plan.json", {**PLAN, "local_search_radius": 40})
+        self.bot.reload()
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.low = 40
+        self.bot.empty_search_scopes[(origin, 40)] = self.now
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
+        self.device.frame = (40, origin, None, 0)
+        self.bot.shot()
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = (50, origin, None, None)
+
+        def search(panel):
+            self.assertEqual(panel, (50, origin, None, None))
+            return 50, origin, 1, 2
+
+        self.device.tap = tap
+        self.bot.search_once = Mock(side_effect=search)
+        self.assertEqual(self.bot.probe("current", 50), (50, 2))
+        self.assertEqual(self.device.taps, [s.PLUS])
+        self.assertEqual(self.bot.search_result, (50, origin, 1, 2))
+
+        self.device.frame = (40, origin, None, 0)
+        self.bot.shot()
+        self.bot.set_search_level = Mock(side_effect=lambda *_: self.bot.record_frame((50, (344, 489), None, None),
+                                                                                      self.now, 0, 0)[0])
+        self.bot.search_once.reset_mock()
+        self.assertIsNone(self.bot.probe("current", 50))
+        self.bot.search_once.assert_not_called()
+
+    def test_defender_above_the_plan_limit_does_not_open_each_commander_preview(self):
+        s.write_json("plan.json", {**PLAN, "safety": {"max_defender_power": 59_381,
+                                                     "allowed_difficulties": ["Evenly matched"]}})
+        self.bot.reload()
+        self.device.frame = "map"
+        self.reader.target_power = Mock(return_value=89_800)
+        self.bot.select_order = Mock(side_effect=AssertionError("unsafe target must not open an army row"))
+        self.bot.leave_army_search = Mock()
+
+        self.assertEqual(self.bot.try_send(MOB), "skip")
+        self.assertEqual(self.device.taps, [s.SWEEP])
+        self.bot.leave_army_search.assert_called_once_with("armies")
+        self.bot.select_order.assert_not_called()
+        self.assertIsNone(self.journal().get("pending"))
+
+    def test_disabled_difficulty_filter_accepts_only_an_otherwise_exact_safe_quote(self):
+        safety = {"difficulty_filter_enabled": False, "max_defender_power": 60_000,
+                  "min_power_percent_of_defender": 105}
+        s.write_json("plan.json", {**PLAN, "safety": safety})
+        self.bot.reload()
+        self.reader.row = {**ROW, "troop_count": 1000}
+        self.reader.difficulty_evidence = lambda frame: (None, True)
+        self.reader.encounter_difficulty = lambda frame: None
+        self.reader.target_power = lambda frame: 65_000
+        frame = self.bot.shot()
+        self.assertEqual(self.bot.commit_dispatch(frame, MOB, "Isildur", 279), "skip")
+        self.assertEqual(self.device.taps, [])
+        self.reader.target_power = lambda frame: 51_810
+        self.assertIs(self.bot.select_order(frame, "Isildur", MOB), frame)
+        self.assertEqual(self.bot.commit_dispatch(frame, MOB, "Isildur", 279), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertIsNone(self.journal()["pending"]["difficulty"])
+        self.assertEqual(self.journal()["pending"]["difficulty_status"], "disputed")
+        with self.assertRaisesRegex(ValueError, "requires defender power"):
+            validate_plan({**PLAN, "safety": {"difficulty_filter_enabled": False}})
 
     def test_local_start_refuses_map_navigation_while_order_footer_is_visible(self):
         self.device.frame = "map"

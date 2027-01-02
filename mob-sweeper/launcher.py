@@ -462,7 +462,7 @@ class Form(ttk.Frame):
             if variable is None:
                 widget.set(value)
             elif kind == "bool":
-                variable.set(bool(value))
+                variable.set(bool(values.get(key, key == "difficulty_filter_enabled")))
             elif kind == "ratio_basis":
                 variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
             elif kind == "commander_limit" and value is None:
@@ -477,6 +477,10 @@ class Form(ttk.Frame):
             value = widget.get() if variable is None else variable.get()
             if kind in {"difficulty_override", "troop_ratio_override"}:
                 if value is not None:
+                    values[key] = value
+                continue
+            if key == "difficulty_filter_enabled":
+                if not value or key in self.original:
                     values[key] = value
                 continue
             if (value == "" or (value is False and key not in self.original and key != "search_from_stationed_armies")

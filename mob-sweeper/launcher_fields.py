@@ -53,12 +53,14 @@ PAGES = {
     },
     "Risk & rewards": {
         "safety": {
+            "difficulty_filter_enabled": ("Require a verified difficulty label", "bool"),
             "allowed_difficulties": ("Allowed difficulty labels", "difficulty"),
             "min_verified_battles": ("Minimum comparable battles", "int"),
             "min_supported_win_percent": ("Minimum supported win rate (%)", "int"),
             "max_losses_per_battle": ("Maximum troops lost per battle", "int"),
             "max_session_losses": ("Session loss limit", "int"),
             "max_defender_power": ("Maximum defender power", "int"),
+            "min_power_percent_of_defender": ("Minimum army power as % of defender", "int"),
         },
         "scoring": {
             "min_verified_battles": ("Minimum comparable reward reports", "int"),
@@ -162,7 +164,8 @@ TOOLTIPS = {
     "max_total_commanders": "Automatic fill needs a session ID and either a positive whole number or Unlimited. A numeric limit reserves places for named commanders.",
     "max_concurrent": "Default allows one march. Enter a positive whole number or choose Unlimited to use eligible game slots. Every march still requires verification.",
     "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
-    "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
+    "difficulty_filter_enabled": "On by default. Turning it off requires a defender power limit and a current army power ratio.",
+    "allowed_difficulties": "Only Evenly matched has been qualified. With the filter enabled, unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
     "ratio_basis": "Headcount uses actual troop numbers. Command capacity weights each troop by its command cost.",

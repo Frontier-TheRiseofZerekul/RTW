@@ -44,7 +44,13 @@ def validate_difficulties(difficulties, label):
             raise ValueError(f"difficulty label has no verified observation: {difficulty}")
 
 
+def difficulty_filter_enabled(plan):
+    return plan.get("safety", {}).get("difficulty_filter_enabled", True)
+
+
 def encounter_allowed(plan, commander, difficulty):
+    if not difficulty_filter_enabled(plan):
+        return True
     if difficulty not in VERIFIED_DIFFICULTIES:
         return False
     default = plan.get("safety", {}).get("allowed_difficulties", VERIFIED_DIFFICULTIES)
@@ -95,7 +101,9 @@ def check_policy(plan, check_sweep_rule):
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
         safety = plan.get("safety", {})
-        current_army = {"allowed_difficulties", "max_defender_power", "min_power_percent_of_defender"}
+        current_army = {"max_defender_power", "min_power_percent_of_defender"}
+        if difficulty_filter_enabled(plan):
+            current_army.add("allowed_difficulties")
         if (not isinstance(safety, dict)
                 or not (required <= safety.keys() or (current_army <= safety.keys() and "min_troops" in auto))):
             raise ValueError("auto_fill requires exact historical risk limits or current troop, difficulty and power limits")
@@ -126,7 +134,10 @@ def check_policy(plan, check_sweep_rule):
     safety = plan.get("safety", {})
     fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
                     "max_session_losses", "max_defender_power", "min_power_percent_of_defender",
-                    "allowed_difficulties"}, "safety")
+                    "allowed_difficulties", "difficulty_filter_enabled"}, "safety")
+    enabled(difficulty_filter_enabled(plan), "difficulty_filter_enabled")
+    if not difficulty_filter_enabled(plan) and not {"max_defender_power", "min_power_percent_of_defender"} <= safety.keys():
+        raise ValueError("disabling the difficulty filter requires defender power and current army ratio limits")
     for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
                          ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000),
                          ("max_defender_power", 1_000_000_000)):
@@ -134,7 +145,7 @@ def check_policy(plan, check_sweep_rule):
             integer(safety[key], 1 if key == "min_verified_battles" else 0, maximum, key)
     if "min_power_percent_of_defender" in safety:
         integer(safety["min_power_percent_of_defender"], 100, 1_000, "min_power_percent_of_defender")
-    if safety:
+    if (safety and difficulty_filter_enabled(plan)) or "allowed_difficulties" in safety:
         allowed = safety.get("allowed_difficulties")
         if not isinstance(allowed, list) or not allowed:
             raise ValueError("safety requires allowed_difficulties")

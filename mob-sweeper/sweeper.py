@@ -32,7 +32,7 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
-from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, encounter_allowed, exclusions, historical_gate,
+from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, difficulty_filter_enabled, encounter_allowed, exclusions, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals,
                     roster_status, selection_lists, target_score, troop_key)
@@ -2237,10 +2237,11 @@ class Sweeper:
         panel = self.r.panel(frame)
         actual_level, origin, _, _ = panel
         radius = self.plan.get("local_search_radius", 0)
-        if (actual_level != level or origin is None
-                or (origin[0] - home[0]) ** 2 + (origin[1] - home[1]) ** 2 > radius ** 2):
+        in_scope = origin is not None and (origin[0] - home[0]) ** 2 + (origin[1] - home[1]) ** 2 <= radius ** 2
+        minimum = min((rule["min_level"] for rule in self.rules()), default=level)
+        if actual_level is None or not minimum <= actual_level <= level or not in_scope:
             self.local_search_issue = (f"native search shows level {actual_level} at {origin}; "
-                                       f"expected level {level} within {radius} map units of {home}")
+                                       f"expected levels {minimum}–{level} within {radius} map units of {home}")
             return None
         if self.home_coordinates != home:
             self.home_coordinates = home
@@ -2326,9 +2327,19 @@ class Sweeper:
             scene = self.search_scene(frame)
             if scene == "search":
                 lv, origin, index, count = self.r.panel(frame)
-                if self.local_scope_allows(origin) and index and count and lv is not None and self.low <= lv <= top:
-                    self.search_result = (lv, origin, index, count)
-                    return lv, count
+                if self.local_scope_allows(origin) and lv is not None:
+                    if index and count and self.low <= lv <= top:
+                        self.search_result = (lv, origin, index, count)
+                        return lv, count
+                    if lv < top:
+                        self.set_search_level(frame, top)
+                        current = self.last_im
+                        if not self.is_current_frame(current) or self.search_scene(current) != "search":
+                            return None
+                        lv, adjusted_origin, _, _ = self.r.panel(current)
+                        if lv is None or lv < self.low or adjusted_origin != origin:
+                            self.search_probe_reason = "search level or origin could not be verified after raising the level"
+                            return None
             elif scene == "map" or self.leave_known_screen(frame) is not None:
                 lv = self.open_search(top, frame=self.last_im)
             else:
@@ -2888,7 +2899,8 @@ class Sweeper:
                 why = "mob level"
             elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
                 why = "mob type"
-        if not why and ("min_troops" in rule or old is not None or self.plan.get("refill", {}).get("enabled")):
+        if not why and ("min_troops" in rule or old is not None or self.plan.get("refill", {}).get("enabled")
+                        or not difficulty_filter_enabled(self.plan)):
             if row.get("troop_count") is None:
                 why = "current troop count unreadable"
             elif row["troop_count"] < rule.get("min_troops", 1):
@@ -2926,6 +2938,14 @@ class Sweeper:
         if im is None:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
             return "unreadable"
+        defense_limit = self.plan.get("safety", {}).get("max_defender_power")
+        if (defense_limit is not None and self.is_current_frame(im)
+                and self.r.sweep_target(im) == (mob[0], list(mob[1]))):
+            defense = self.r.target_power(im)
+            if type(defense) is int and defense > defense_limit:
+                self.log(f"Sweep skipped at {mob[1]}: defender power {defense:,} exceeds {defense_limit:,}")
+                self.leave_army_search(im)
+                return "skip"
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         refill_candidates = []
         refill_due = False
@@ -3204,6 +3224,7 @@ class Sweeper:
         fast_location = getattr(self.r, "fast_sweep_location", None)
         read_locations = getattr(self.r, "sweep_locations", None)
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
+        require_difficulty = difficulty_filter_enabled(self.plan)
 
         fields = {}
 
@@ -3222,9 +3243,10 @@ class Sweeper:
                 reason = "target coordinates changed"
                 return "target_changed"
             difficulty = None
+            banner_disputed = False
             if authoritative and read_difficulty:
-                difficulty, conflict = read_difficulty(im)
-                if conflict:
+                difficulty, banner_disputed = read_difficulty(im)
+                if banner_disputed and require_difficulty:
                     reason = "difficulty readers disagree on the displayed quote"
                     return "difficulty_conflict"
             selected = self.highlighted_army_rows(im)
@@ -3260,24 +3282,31 @@ class Sweeper:
             if can_send:
                 # All fields, including the transient banner, come from this one capture.
                 if not authoritative and read_difficulty:
-                    difficulty, conflict = read_difficulty(im)
-                    if conflict:
+                    difficulty, banner_disputed = read_difficulty(im)
+                    if banner_disputed and require_difficulty:
                         reason = "difficulty readers disagree on the displayed quote"
                         return "difficulty_conflict"
                 elif not read_difficulty:
                     difficulty = self.r.encounter_difficulty(im)
                 banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
-                if banner is not None and banner != difficulty:
+                banner_disputed |= banner is not None and banner != difficulty
+                if banner_disputed and require_difficulty:
                     reason = "difficulty readers disagree on the displayed quote"
                     return "difficulty_conflict"
                 power = self.r.target_power(im)
                 conflicts = self.quote_disagreements(im, target, selected[0]["stamina"], seconds, cost, power, difficulty)
-                fields.update(defender_power=power, difficulty=difficulty, conflicting_fields=conflicts)
+                if not require_difficulty:
+                    banner_disputed |= "difficulty" in conflicts
+                    conflicts = tuple(field for field in conflicts if field != "difficulty")
+                if banner_disputed:
+                    difficulty = None
+                fields.update(defender_power=power, difficulty=difficulty, difficulty_disputed=banner_disputed,
+                              conflicting_fields=conflicts)
                 if conflicts:
                     reason = f"the two preview readers disagree on {', '.join(conflicts)}"
                     self.observe_event("order_conflict", fields=list(conflicts))
                     return "quote_conflict"
-                if difficulty is None:
+                if difficulty is None and require_difficulty:
                     reason = "difficulty banner unreadable on the displayed quote"
                     return "difficulty_unreadable"
                 if power is None:
@@ -3367,14 +3396,21 @@ class Sweeper:
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
         difficulty, conflict = read_difficulty(im) if read_difficulty else (self.r.encounter_difficulty(im), False)
         banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
-        if conflict or (banner is not None and banner != difficulty):
+        require_difficulty = difficulty_filter_enabled(self.plan)
+        banner_disputed = conflict or (banner is not None and banner != difficulty)
+        if banner_disputed and require_difficulty:
             self.log("Dispatch skipped: the two difficulty readers disagree")
             return "error"
-        if difficulty is None or defender_power is None:
+        if (difficulty is None and require_difficulty) or defender_power is None:
             self.log("Dispatch skipped: full quote is unreadable")
             return "skip"
         conflicts = self.quote_disagreements(im, (level, list(coordinates)), row["stamina"], seconds, cost,
                                             defender_power, difficulty)
+        if not require_difficulty:
+            banner_disputed |= "difficulty" in conflicts
+            conflicts = tuple(field for field in conflicts if field != "difficulty")
+        if banner_disputed:
+            difficulty = None
         if conflicts:
             self.log(f"Dispatch skipped: the two preview readers disagree on {', '.join(conflicts)}")
             self.observe_event("order_conflict", fields=list(conflicts))
@@ -3423,6 +3459,7 @@ class Sweeper:
                   "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
                   "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
+                  "difficulty_status": "disputed" if banner_disputed else "unreadable" if difficulty is None else "read",
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
         self.save_journal(intent, self.journal["receipts"], sessions, marches=remaining_marches)
