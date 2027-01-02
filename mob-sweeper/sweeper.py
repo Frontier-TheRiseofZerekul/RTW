@@ -3682,7 +3682,7 @@ class Sweeper:
             state = limit or "waiting for confirmed marches"
             self.report(f"{state}; next completion observation in {wait_seconds:.0f}s" if next_check is not None else
                         f"{state}; exact battle receipt unavailable")
-            if (self.once or limit) and self.now() > oldest["eta_at"] + 120:
+            if next_check is None or ((self.once or limit) and self.now() > oldest["eta_at"] + 120):
                 self.finished_once, self.exit_code = True, 1
             else:
                 self.nap_until_work(max(1, min(30, wait_seconds)))
@@ -3836,6 +3836,11 @@ class Sweeper:
         self.action_allowed()
         now = self.now()
         march = {**pending, "eta_at": now + observation["remaining_seconds"]}
+        read_badge = getattr(self.r, "report_badge", None)
+        if march.get("report_badge_before") is None and read_badge:
+            badge = read_badge(self.last_im)
+            if badge is not None:
+                march["report_badge_before"] = badge
         identify = getattr(self.r, "outbound_shortcut_portrait", None)
         if identify:
             portrait = identify(self.last_im, observation["remaining_seconds"])

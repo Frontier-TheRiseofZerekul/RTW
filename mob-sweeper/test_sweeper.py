@@ -2149,9 +2149,11 @@ class SweepTests(unittest.TestCase):
         self.reader.observed_sweeping_marches = lambda frame: [
             {"commander": "Isildur", "coordinates": [120, 340], "remaining_seconds": 82},
         ]
+        self.reader.report_badge = Mock(return_value=10)
         self.bot.reconcile_dispatch(self.journal()["pending"])
         self.assertIsNone(self.journal()["pending"])
         self.assertEqual(len(self.journal()["marches"]), 1)
+        self.assertEqual(self.journal()["marches"][0]["report_badge_before"], 10)
         self.device.frame = "armies"
         self.assertEqual(self.commit(), "error")
         self.reader.target = (40, [121, 340])
