@@ -191,6 +191,47 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(receipt["casualties"]["wounded"], 4)
         self.assertEqual(self.bot.session()["totals"]["dead"]["known_total"], 7)
 
+    def test_recovery_pages_require_fresh_settled_report_list(self):
+        self.device.frame = "first"
+        self.device.swipe = Mock()
+        self.reader.screen = lambda frame: "reports"
+        self.reader.read = lambda frame, *box: [("Victory", 190, 180), ("Defeat", 190, 270), (frame, 300, 195)]
+        first = self.bot.shot()
+        candidates = iter(("first", "moving", "older", "older"))
+
+        def wait(predicate, limit):
+            for state in candidates:
+                self.device.frame = state
+                frame = self.bot.shot()
+                if predicate(frame):
+                    return frame
+            return None
+
+        self.bot.wait_for = wait
+        visited = set()
+        self.assertEqual(self.bot.next_report_page(first, visited), "older")
+        self.assertIsNone(self.bot.next_report_page(first, visited))
+        self.device.swipe.assert_called_once()
+
+    def test_recover_only_exact_durable_targets_and_preserve_unknown_losses(self):
+        orders = [{"binding": self.bot.binding, "commander": name, "level": 40, "coordinates": [x, y],
+                   "reported_at": timestamp, "attempted_at": TIME, "cost": 10,
+                   "result": "victory", "losses": None, "loss_review_pending": True}
+                  for x, y, timestamp, name in ((120, 340, TIME + 1, "Isildur"),
+                                                (121, 340, TIME + 2, "Balin"))]
+        self.bot.save_journal(None, orders)
+        self.bot.check_reports = Mock(side_effect=[True, False])
+        self.assertEqual(self.bot.recover_casualties([(120, 340, TIME)]), 1)
+        self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.bot.recover_casualties([(120, 340, TIME + 1), (121, 340, TIME + 2)]), 1)
+        self.assertEqual([entry.args[0] for entry in self.bot.check_reports.call_args_list], orders[::-1])
+        self.assertEqual(self.journal()["receipts"], orders)
+        self.assertFalse(self.bot.add_casualties(orders[0], {"wounded": 48, "dead": 74, "removed_from_army": 121}))
+        self.assertTrue(self.bot.add_casualties(orders[0], {"wounded": 48, "dead": 74, "removed_from_army": 122}))
+        self.assertFalse(self.bot.add_casualties(orders[0], {"wounded": 48, "dead": 74, "removed_from_army": 122}))
+        self.assertEqual(self.journal()["receipts"][0]["losses"], 122)
+        self.assertIsNone(self.journal()["receipts"][1]["losses"])
+
     def test_quick_report_defers_the_chart_and_blocks_only_that_commander(self):
         plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]},
                 "apothecary": {"enabled": True, "threshold_percent": 0, "max_resource_spend": {"grain": 1000}}}

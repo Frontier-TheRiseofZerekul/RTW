@@ -2892,7 +2892,7 @@ class Sweeper:
         return c.size > 0 and float(c.mean(axis=2).max(axis=1).mean()) > 150
 
     # -- battle reports
-    def check_reports(self, pending=None, *, quick=False, review=False, initial_frame=None):
+    def check_reports(self, pending=None, *, quick=False, review=False, initial_frame=None, review_pages=1):
         if pending is None:
             pending = self.journal["pending"]
         if pending is None or pending.get("binding") != self.binding:
@@ -2904,9 +2904,9 @@ class Sweeper:
         quick = quick and not require_losses
         started = self.monotonic()
         self.quick_report_open_at = None
-        with self.watch_screen("battle report", 14 if quick else 35):
+        with self.watch_screen("battle report", 110 if review_pages > 1 else 14 if quick else 35):
             result = self.find_report(pending, quick=quick, review=review, initial_frame=initial_frame,
-                                      require_losses=require_losses)
+                                      require_losses=require_losses, review_pages=review_pages)
         if quick or (initial_frame is not None and not result):
             frame = self.last_im
             needs_exit = self.frame_current and frame is not None and self.r.screen(frame) == "reports"
@@ -2923,7 +2923,8 @@ class Sweeper:
         if self.quick_report_open_at is not None:
             self.report_open_to_exit_ms.append((exit_ready - self.quick_report_open_at) * 1000)
 
-    def find_report(self, pending, *, quick=False, review=False, initial_frame=None, require_losses=False):
+    def find_report(self, pending, *, quick=False, review=False, initial_frame=None, require_losses=False,
+                    review_pages=1):
         im = initial_frame if self.is_current_frame(initial_frame) else self.shot()
         screen = self.r.screen(im)
         if screen in ("reports", "search", "map", "armies"):
@@ -2955,6 +2956,18 @@ class Sweeper:
 
         if quick:
             self.quick_report_open_at = self.monotonic()
+        seen = set()
+        for page in range(review_pages):
+            outcome = self.scan_report_page(im, pending, quick, review, require_losses)
+            if outcome is not None:
+                return outcome
+            if page + 1 < review_pages:
+                im = self.next_report_page(self.last_im, seen)
+                if im is None:
+                    break
+        return False
+
+    def scan_report_page(self, im, pending, quick, review, require_losses):
         rows = self.report_rows(im)
         if quick:
             rows = sorted(rows, key=lambda row: not self.report_highlighted(im, row[0]))[:2]
@@ -2962,7 +2975,7 @@ class Sweeper:
             timeout = 2.5 if quick else 6
             if not self.report_highlighted(im, y):
                 previous = self.r.battle_detail(im)
-                self.tap(pt(235, y + 24))
+                self.tap(pt(235, y + 24), verified_frame=im)
                 im = self.wait_for(lambda frame: self.report_row_ready(frame, y, result, previous), limit=timeout)
                 if im is None:
                     return False
@@ -2988,7 +3001,30 @@ class Sweeper:
                 self.action_allowed()
                 self.record_receipt(pending, battle, result, rewards, losses, casualties)
                 return True
-        return False
+        return None
+
+    def next_report_page(self, im, seen):
+        def signature(frame):
+            if self.r.screen(frame) != "reports" or len(self.report_rows(frame)) < 2:
+                return None
+            tokens = self.r.read(frame, 65, 145, 438, 650)
+            return tuple(text.strip().casefold() for text, _, _ in sorted(tokens, key=lambda row: row[2]))
+
+        before = signature(im) if self.is_current_frame(im) else None
+        if not before or before in seen:
+            return None
+        seen.add(before)
+        self.input(self.d.swipe, pt(320, 574), pt(320, 230), 350, verified_frame=im)
+        candidate = None
+
+        def settled(frame):
+            nonlocal candidate
+            key = signature(frame)
+            stable = bool(key and key == candidate and key not in seen)
+            candidate = key
+            return stable
+
+        return self.wait_for(settled, limit=5)
 
     def report_row_ready(self, frame, y, result, previous):
         if self.r.screen(frame) != "reports" or not self.report_highlighted(frame, y):
@@ -3023,8 +3059,15 @@ class Sweeper:
         return plain(row["commander"]), row["level"], row["coordinates"], row["reported_at"]
 
     def add_casualties(self, receipt, casualties):
-        if not casualties or receipt.get("losses") is not None:
+        if (not casualties or receipt.get("losses") is not None
+                or self.journal["receipts"].count(receipt) != 1):
             return False
+        wounded, dead = casualties.get("wounded"), casualties.get("dead")
+        if any(type(value) is not int or value < 0 for value in (wounded, dead)):
+            return False
+        if casualties.get("removed_from_army") != wounded + dead:
+            return False
+        self.action_allowed()
         updated = {**receipt, "casualties": casualties, "losses": casualties["removed_from_army"],
                    "loss_review_pending": False}
         sessions = deepcopy(self.journal["sessions"])
@@ -3758,6 +3801,28 @@ class Sweeper:
                     self.report("stopped: observer evidence incomplete")
         return 1 if incomplete and result in (0, 3) else result
 
+    def recover_casualties(self, targets):
+        self.reload()
+        self.action_allowed()
+        if self.journal["pending"] or self.journal["marches"] or self.maintenance.pending:
+            self.report("casualty recovery requires no unresolved march or maintenance action")
+            return 1
+        orders = []
+        for x, y, timestamp in targets:
+            matches = [receipt for receipt in self.journal["receipts"] if receipt["binding"] == self.binding
+                       and receipt["coordinates"] == [x, y] and receipt["reported_at"] == timestamp]
+            if len(matches) != 1:
+                self.report("casualty recovery target has no unique bound receipt")
+                return 1
+            orders.extend(row for row in matches if row.get("losses") is None)
+        for order in sorted(orders, key=lambda row: row["reported_at"], reverse=True):
+            if not self.check_reports(order, review=True, review_pages=6):
+                self.report(f"exact casualties remain unavailable for {order['commander']}")
+                return 1
+            self.log(f"Verified archived report casualties for {order['commander']}")
+        self.report("requested casualty receipts verified")
+        return 0
+
     def run_continuous(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
@@ -4012,11 +4077,13 @@ def main(argv=None):
     modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--heal-once", action="store_true", help="Run one observed Apothecary visit from the healing plan")
+    modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
+                       help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
     parser.add_argument("--early-report-badge", action="store_true",
                         help="Supervised trial of an early report check after the unread badge increases")
-    parser.add_argument("--plan-file", help="Use a separate plan file for an observed --heal-once visit")
+    parser.add_argument("--plan-file", help="Use a separate plan for an observed heal or casualty recovery")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -4031,15 +4098,27 @@ def main(argv=None):
         parser.error("--early-report-badge requires --once and RTW_SWEEPER_OBSERVER=1")
     if args.heal_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("--heal-once requires RTW_SWEEPER_OBSERVER=1")
-    if args.plan_file and not args.heal_once:
-        parser.error("--plan-file requires --heal-once")
+    recovery_targets = []
+    if args.recover_casualties:
+        if (os.environ.get("RTW_SWEEPER_OBSERVER") != "1" or not args.plan_file
+                or os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json"))):
+            parser.error("--recover-casualties requires the observer and a separate --plan-file")
+        for target in args.recover_casualties:
+            match = re.fullmatch(r"(\d{1,4}),(\d{1,4})@(\d{10})", target)
+            if not match:
+                parser.error("casualty targets must use X,Y@UTC_EPOCH")
+            recovery_targets.append(tuple(map(int, match.groups())))
+        if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
+            parser.error("specify one or two distinct casualty targets")
+    if args.plan_file and not (args.heal_once or recovery_targets):
+        parser.error("--plan-file requires --heal-once or --recover-casualties")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
-    if args.allow_commands and (args.once or args.heal_once or read_only):
+    if args.allow_commands and (args.once or args.heal_once or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or args.heal_once or read_only):
+    if args.live_maintenance and (args.once or args.heal_once or read_only or recovery_targets):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -4083,15 +4162,20 @@ def main(argv=None):
             print("Connecting to the emulator for a read-only screen check...", flush=True)
             check(Device(cfg), Reader(), cfg.get("ocr_width"))
             return 0
-        if args.jpeg_first_order:
-            from capture_transport import check_capture_endpoint
+        if args.jpeg_first_order or recovery_targets:
             from window_capture import canonical_runner_files
 
             lock_path, _ = canonical_runner_files(HERE, HERE)
         else:
             lock_path = P("runner.lock")
-        with runner_lock(lock_path, existing=args.jpeg_first_order):
+        with runner_lock(lock_path, existing=bool(args.jpeg_first_order or recovery_targets)):
+            if recovery_targets:
+                plan = load_plan(args.plan_file)
+                if plan.get("paused"):
+                    raise ControlChanged("Casualty recovery plan is paused")
             if args.jpeg_first_order:
+                from capture_transport import check_capture_endpoint
+
                 cfg = load_config()
                 check_capture_endpoint(cfg.get("adb_serial"), cfg.get("adb_server_port"))
                 adb = cfg.get("adb_path", "")
@@ -4116,6 +4200,8 @@ def main(argv=None):
                 from maintenance_live import GameMaintenance
 
                 bot.maintenance_driver = GameMaintenance(bot, pt, BACK)
+            if recovery_targets:
+                return bot.run(lambda: bot.recover_casualties(recovery_targets))
             return bot.run(bot.heal_once if args.heal_once else None)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
