@@ -1073,6 +1073,12 @@ class CapturedScreens(unittest.TestCase):
         bot = Mock(r=self.reader, last_im=self.frame("settlement"), frame_current=True, last_frame_at=100)
         driver = GameMaintenance(bot, pt, (0, 0))
         self.assertEqual(driver.inspect_levy()["panel"], "gold_levy_entry")
+        state = driver.levy_entry_state(bot.last_im)
+        self.assertEqual(state["claims_remaining"], 5)
+        self.assertGreater(state["gems_owned"], 0)
+        self.assertRegex(state["gold_display"], r"\d+(?:\.\d+)?[KkMm]")
+        self.assertAlmostEqual(state["entry"][0], .28, places=2)
+        self.assertAlmostEqual(state["entry"][1], .51, places=2)
         bot.tap.assert_not_called()
         evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
         if not evidence:

@@ -1,6 +1,7 @@
 """Maintenance driver using the runner's guarded inputs and current Android frame."""
 
 from decimal import Decimal
+import re
 
 import cv2
 import numpy as np
@@ -275,19 +276,79 @@ class GameMaintenance:
                     "visible_text": [{"text": text, "position": [round(x), round(y)]} for text, x, y in tokens],
                     "needed": ["exact free and gem offers", "matching gold, claims and gem balances"]}
 
-        def levy_entry(image):
-            if self.settlement(image):
-                return self.text(image, "Gold Levy", (300, 445, 510, 540))
-            return None
-
-        if not levy_entry(frame) and not self.settlement(frame):
-            frame = self.enter_settlement(frame, levy_entry)
-        entry = levy_entry(frame) if frame is not None else None
+        if not self.levy_entry(frame) and not self.settlement(frame):
+            frame = self.enter_settlement(frame, self.levy_entry)
+        entry = self.levy_entry(frame) if frame is not None else None
         if not entry:
             return None
         return {"panel": "gold_levy_entry", "observed_at": self.bot.last_frame_at,
                 "entry_position": [round(x) for x in entry],
                 "needed": ["evidence that opening the entry does not claim gold", "exact offer and wallet readback"]}
+
+    def levy_entry(self, frame):
+        if self.settlement(frame):
+            return self.text(frame, "Gold Levy", (300, 445, 510, 540))
+        return None
+
+    def levy_entry_state(self, frame):
+        """Read the city's red availability badge and the top-bar wallet before an entry attempt."""
+        entry = self.levy_entry(frame)
+        if entry is None:
+            return None
+        x, y = map(round, entry)
+        box = (x + 19, y - 129, x + 55, y - 86)
+        height, width = frame.shape[:2]
+        (left, top), (right, bottom) = self.point(*box[:2]), self.point(*box[2:])
+        badge = frame[round(top * height):round(bottom * height), round(left * width):round(right * width)]
+        if not badge.size:
+            return None
+        hue = cv2.cvtColor(badge, cv2.COLOR_BGR2HSV)
+        red = cv2.inRange(hue, (0, 95, 115), (14, 255, 255)) | cv2.inRange(hue, (169, 95, 115), (179, 255, 255))
+        if np.count_nonzero(red) < red.size * .15:
+            return None
+        count = self.reader.read_fixed_line(frame, box, minimum_score=.8, scale=3)
+        if not isinstance(count, str) or re.fullmatch(r"[1-9]\d*", count) is None:
+            return None
+        tokens = self.reader.read(frame, 770, 1, 1182, 46)
+        gems = [int(token.replace(",", "")) for token, tx, _ in tokens if 1055 <= tx <= 1128
+                and re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)", token)]
+        gold = [token.rstrip("+") for token, tx, _ in tokens if 925 <= tx <= 994
+                and re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?[KkMm])\+?", token)]
+        if len(gems) != 1 or len(gold) != 1:
+            return None
+        return {"claims_remaining": int(count), "gems_owned": gems[0], "gold_display": gold[0],
+                "entry": self.point(x, y - 75), "observed_at": self.bot.last_frame_at}
+
+    def qualify_levy_entry(self):
+        frame = self.frame()
+        if not self.settlement(frame):
+            frame = self.enter_settlement(frame, self.levy_entry)
+        before = self.levy_entry_state(frame) if frame is not None else None
+        if before is None:
+            return None
+        self.bot.annotate_decision_frame(frame, "gold_levy_entry_before", **before)
+        if not self.bot.maintenance.open_levy_entry_once(
+            self.bot.plan, self.bot.revision, before, self.bot.action_allowed,
+            lambda: self.bot.tap(before["entry"], mutation=True, verified_frame=frame),
+        ):
+            return None
+
+        def changed(image):
+            if self.title(image, "Gold Levy"):
+                return True
+            current = self.levy_entry_state(image)
+            return bool(current and current["claims_remaining"] < before["claims_remaining"])
+
+        after = self.bot.wait_for(changed, limit=3)
+        after = after if after is not None else self.frame()
+        native_state = self.levy_entry_state(after)
+        tokens = self.reader.read(after, 144, 45, 1375, 790)
+        observation = {"before": before, "city_after": native_state,
+                       "levy_heading": self.title(after, "Gold Levy"),
+                       "visible_text": [{"text": text, "position": [round(x), round(y)]} for text, x, y in tokens]}
+        self.bot.annotate_decision_frame(after, "gold_levy_entry_after", **observation)
+        self.bot.retain_decision_evidence("levy-entry", "one authorized Gold Levy entry with before and after frames")
+        return observation
 
     def inspect_recall(self, commander, expected, portrait):
         """Focus one known return using its portrait and confirm its exact reverse route."""

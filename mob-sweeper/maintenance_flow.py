@@ -5,7 +5,7 @@ from math import isfinite
 from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
-    eligible_treatment, levy_limit, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
+    eligible_treatment, levy_limit, recall_rules, reconcile_training, required_levy_mode, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -364,6 +364,8 @@ def confirmation(intent, observed):
         return None
 
     if kind == "levy":
+        if intent["mode"] == "entry":
+            return None
         receipt = observed.get("levy_receipt")
         if (not isinstance(receipt, dict) or not name(receipt.get("id"))
                 or receipt.get("offer_id") != intent["offer_id"]
@@ -465,6 +467,9 @@ def valid_intent(value):
     kind = value["kind"]
     native = kind == "refill" and value.get("native") is True
     required = {"commander", "capacity", "command_before", "troops_before", "max_gain"} if native else INTENT_FIELDS[kind]
+    levy_entry = kind == "levy" and value.get("mode") == "entry"
+    if levy_entry:
+        required = {"queue_id", "claims_before", "gems_before", "gold_display_before"}
     if not (required <= value.keys() and name(value.get("session_id"))
             and type(value.get("at")) in (int, float) and isfinite(value["at"])
             and isinstance(value.get("binding"), list) and len(value["binding"]) == 3
@@ -475,6 +480,10 @@ def valid_intent(value):
     if (type(retry_at) not in (int, float) or not isfinite(retry_at) or retry_at < 0
             or type(misses) is not int or misses < 0):
         return False
+    if levy_entry:
+        return (value["queue_id"] == LEVY_QUEUE and type(value["claims_before"]) is int
+                and value["claims_before"] > 0 and type(value["gems_before"]) is int
+                and value["gems_before"] >= 0 and name(value["gold_display_before"]))
     if native:
         estimate = value["max_gain"]
         return (name(value["commander"])
@@ -600,6 +609,36 @@ class MaintenanceFlow:
             elif kind == pending_kind and (kind != "training" or intent["queue_id"] == subject):
                 return intent
         return None
+
+    def open_levy_entry_once(self, plan, revision, proof, check_control, tap):
+        """Reserve one uncertain Gold Levy entry across restart before the game receives it."""
+        session = plan.get("session_id")
+        settings = plan.get("levy", {})
+        claims = self.totals(session)["levy_claims"]
+        mode = required_levy_mode(settings, claims)
+        free_authorized = mode == "free" or (mode is None and not settings.get("double_with_gems"))
+        if (self.pending is not None or self.unresolved_for("levy", None) is not None
+                or not name(session) or plan.get("paused") or not settings.get("enabled")
+                or claims >= levy_limit(settings, "max_claims_per_session") or not free_authorized
+                or not fresh(proof, self.now())):
+            return False
+        intent = {"kind": "levy", "mode": "entry", "queue_id": LEVY_QUEUE,
+                  "session_id": session, "revision": revision, "binding": self.binding, "at": self.now(),
+                  "claims_before": proof.get("claims_remaining"), "gems_before": proof.get("gems_owned"),
+                  "gold_display_before": proof.get("gold_display")}
+        if not valid_intent(intent):
+            return False
+        check_control()
+        before = self.data
+        self.save({**before, "unresolved": [*before["unresolved"], intent]})
+        try:
+            if not fresh(proof, self.now()):
+                raise InputNotInvoked("Gold Levy city-entry evidence expired before input")
+            tap()
+        except InputNotInvoked:
+            self.save(before)
+            raise
+        return True
 
     def isolate_pending(self):
         """Reserve the affected action while permitting independent maintenance."""

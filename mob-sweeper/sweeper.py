@@ -5816,6 +5816,8 @@ class Sweeper:
                 observation = driver.survey_heal()
             elif kind == "levy":
                 observation = driver.inspect_levy()
+            elif kind == "levy entry":
+                observation = driver.qualify_levy_entry()
             else:
                 self.home_coordinates = driver.home[1]
                 order = self.current_return_orders().get(normalized(commander))
@@ -5833,6 +5835,9 @@ class Sweeper:
             self.report(f"{kind} survey stopped; no exact view could be verified")
             return 1
         print(json.dumps(observation, ensure_ascii=True), flush=True)
+        if kind == "levy entry":
+            self.report("Gold Levy entry attempted once; review native offer or receipt before another levy")
+            return 0
         if kind == "heal":
             with self.watch_screen("leave inspected Apothecary", 12):
                 if not driver.return_to_sweep(self.action_allowed):
@@ -6251,6 +6256,8 @@ def main(argv=None):
     modes.add_argument("--survey-heal", action="store_true",
                        help="Read the Apothecary Select All quote and roster without submitting a treatment")
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
+    modes.add_argument("--levy-entry-once", action="store_true",
+                       help="Record and open the available Gold Levy entry once when a free claim is authorized")
     modes.add_argument("--return-to-map", action="store_true",
                        help="Use verified navigation and stop after reaching the world map")
     modes.add_argument("--recover-expired-dispatch", action="store_true",
@@ -6282,7 +6289,8 @@ def main(argv=None):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
     survey = ("refill" if args.survey_refill is not None else "recall" if args.survey_recall is not None
-              else "heal" if args.survey_heal else "levy" if args.survey_levy else "map" if args.return_to_map
+              else "heal" if args.survey_heal else "levy" if args.survey_levy else "levy entry" if args.levy_entry_once
+              else "map" if args.return_to_map
               else "expired dispatch" if args.recover_expired_dispatch else None)
     if (maintenance_once or survey) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")
@@ -6298,6 +6306,8 @@ def main(argv=None):
         parser.error("Maintenance surveys require a verified --maintenance-home and a separate --plan-file")
     if args.recover_expired_dispatch and not args.expect_revision:
         parser.error("--recover-expired-dispatch requires a verified --expect-revision")
+    if args.levy_entry_once and not args.expect_revision:
+        parser.error("--levy-entry-once requires a verified --expect-revision")
     if survey in ("refill", "recall") and not (args.survey_refill or args.survey_recall or "").strip():
         parser.error("Refill and recall surveys require an exact commander name")
     stock_troop = None

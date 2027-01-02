@@ -280,6 +280,7 @@ class FlowTests(unittest.TestCase):
         for changed in ({"double_cost_gems": None}, {"gems_owned": 39}, {"double_gold": 0}):
             with self.subTest(changed=changed):
                 self.assertEqual(proposal("levy", plan, {**LEVY, **changed}, total)["mode"], "free")
+        self.assertEqual(proposal("levy", plan, {**LEVY, "double_gold": 2501}, total)["gold"], 2501)
         self.assertIsNone(proposal("levy", plan, LEVY, {**total, "levy_claims": 1}))
         self.assertEqual(proposal("levy", plan, LEVY, {**total, "levy_gems": 1})["mode"], "free")
         free_plan = validate_plan({**PLAN, "levy": {"enabled": True}})
@@ -327,6 +328,24 @@ class FlowTests(unittest.TestCase):
                        {"claim_sequence": ["double"]}, {"require_double": True}):
             with self.subTest(policy=policy), self.assertRaises(ValueError):
                 validate_plan({**PLAN, "levy": {"enabled": True, **policy}})
+
+    def test_gold_levy_entry_requires_free_authorization_and_reserves_against_repeat(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "claim_sequence": ["free", "double"],
+                                                "require_double": True, "double_with_gems": True}})
+        double = {**plan, "levy": {**plan["levy"], "claim_sequence": ["double"]}}
+        flow = self.journal()
+        proof = {"claims_remaining": 5, "gems_owned": 40, "gold_display": "112.3k", "observed_at": flow.now()}
+        inputs = []
+
+        def tap():
+            self.assertEqual(self.journal().unresolved_for("levy", None)["mode"], "entry")
+            inputs.append("entry")
+
+        self.assertFalse(flow.open_levy_entry_once(double, "rev", proof, lambda: None, tap))
+        self.assertTrue(flow.open_levy_entry_once(plan, "rev", proof, lambda: None, tap))
+        self.assertFalse(self.journal().open_levy_entry_once(plan, "rev", proof, lambda: None, tap))
+        self.assertEqual(inputs, ["entry"])
+        self.assertEqual(self.journal().totals(plan["session_id"])["levy_claims"], 0)
 
     def test_gold_levy_reconciles_exactly_after_restart_without_retrying_the_claim(self):
         plan = validate_plan({**PLAN, "levy": LEVY_POLICY})
