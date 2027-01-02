@@ -49,6 +49,8 @@ Add `--survey-refill-stock TROOP` to verify the named reserve on its Barracks ca
 
 `--return-to-map` verifies the world map or leaves the exact Conscript exit prompt for an unsubmitted draft, then stops. It uses the same supervised requirements and refuses to proceed while a march submission or maintenance receipt is unresolved.
 
+`--recover-expired-dispatch` uses the same supervised requirements, a pinned `--expect-revision`, and the original session ID. After the estimated round trip and a 30-second buffer, it checks for the exact commander's Outfit at the recorded settlement and returns to the map. Successful recovery keeps the old outcome and losses unknown, preserves reserved stamina, and blocks replay of the unresolved target. An unmatched commander or unreadable exit leaves the original intent pending.
+
 ## Headless commands
 
 Run these from the sweeper folder. None opens the settings window.

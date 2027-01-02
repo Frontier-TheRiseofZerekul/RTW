@@ -2541,10 +2541,17 @@ class Sweeper:
                 return "next native search result could not be verified"
         return "native search changed before the result list was exhausted"
 
+    def unresolved_dispatch_target(self, coordinates):
+        return any(entry.get("dispatch_unverified") and entry.get("binding") == self.binding
+                   and tuple(entry["coordinates"]) == tuple(coordinates)
+                   for session in self.journal["sessions"].values()
+                   for entry in session.get("unverified_battles", ()))
+
     def search_target_blocked(self, coordinates):
         pending = self.journal["pending"]
         if (occupied(self.journal["marches"], coordinates=coordinates)
-                or pending and tuple(pending["coordinates"]) == coordinates):
+                or pending and tuple(pending["coordinates"]) == coordinates
+                or self.unresolved_dispatch_target(coordinates)):
             self.occupied_search_skips += 1
             return True
         return self.now() <= self.used.get(coordinates, 0)
@@ -3239,6 +3246,9 @@ class Sweeper:
             self.log("Dispatch skipped: preview frame is stale")
             return "error"
         level, coordinates, name = mob
+        if self.unresolved_dispatch_target(coordinates):
+            self.log("Dispatch skipped: a previous submission at this target remains unverified")
+            return "skip"
         if not name.strip() or not self.is_army_screen(im) or self.r.sweep_target(im) != (level, list(coordinates)):
             self.log("Dispatch skipped: exact army screen and target could not be matched")
             return "error"
@@ -4553,6 +4563,54 @@ class Sweeper:
     def heal_once(self):
         return self.maintenance_once("heal")
 
+    def recover_expired_dispatch(self, owner, home):
+        """Release an expired intent only after fresh evidence of its army in town."""
+        self.reload()
+        self.action_allowed()
+        pending = self.journal["pending"]
+        session_id = self.plan.get("session_id")
+        session = self.session()
+        if (not pending or not self.observer or not session or self.maintenance.pending
+                or pending.get("binding") != self.binding or pending.get("session_id") != session_id
+                or pending.get("home") != list(home) or pending.get("requires_exact_losses")
+                or "max_session_losses" in self.plan.get("safety", {})
+                or occupied(self.journal["marches"], commander=pending["commander"])
+                or type(pending.get("march_seconds")) is not int or pending["march_seconds"] <= 0
+                or self.now() < pending["attempted_at"] + 2 * pending["march_seconds"] + 30):
+            self.report("expired dispatch recovery requires its original settlement and an elapsed round trip")
+            return 1
+
+        driver = self.maintenance_driver
+        with self.watch_screen("verify settlement for expired dispatch", 16):
+            if not self.go_anchor("home", owner=owner, expected_home=home):
+                self.report("expired dispatch retained; original settlement could not be verified")
+                return 1
+        self.local_owner = owner
+        self.local_home = self.home_coordinates = home
+        with self.watch_screen("verify the pending commander's Outfit", 26):
+            observation = driver.inspect_outfit(pending["commander"])
+        if (not observation or observation.get("panel") != "outfit_reserves"
+                or normalized(observation["commander"]) != normalized(pending["commander"])
+                or driver.opened != "Outfit"):
+            self.report("expired dispatch retained; matching in-town Outfit could not be verified")
+            return 1
+        observed_at = self.last_frame_at
+        with self.watch_screen("return to map after expired dispatch recovery", 16):
+            if not driver.return_to_sweep(self.action_allowed):
+                self.report("expired dispatch retained; map exit could not be verified")
+                return 1
+        self.action_allowed()
+        if self.observer.status()["gap"] is not None:
+            raise ObserverUnavailable("Observer evidence incomplete")
+        sessions = deepcopy(self.journal["sessions"])
+        sessions[session_id].setdefault("unverified_battles", []).append({
+            **pending, "outcome": None, "losses": None, "dispatch_unverified": True,
+            "own_outfit_observed_at": observed_at,
+        })
+        self.save_journal(None, self.journal["receipts"], sessions)
+        self.report(f"{pending['commander']} verified in town; expired dispatch remains unverified")
+        return 0
+
     def survey_refill(self, commander, stock_troop=None):
         """Gather current named reserve and command evidence with no draft or receipt mutation."""
         self.reload()
@@ -5036,6 +5094,8 @@ def main(argv=None):
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
     modes.add_argument("--return-to-map", action="store_true",
                        help="Leave an exact unsubmitted Conscript draft and stop once the world map is verified")
+    modes.add_argument("--recover-expired-dispatch", action="store_true",
+                       help="Observe the pending army in town after a full round trip, preserving its unknown outcome")
     modes.add_argument("--survey-recall", metavar="COMMANDER",
                        help="Observe a verified returning army without using a speedup")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
@@ -5063,7 +5123,8 @@ def main(argv=None):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
     survey = ("refill" if args.survey_refill is not None else "recall" if args.survey_recall is not None
-              else "levy" if args.survey_levy else "map" if args.return_to_map else None)
+              else "levy" if args.survey_levy else "map" if args.return_to_map
+              else "expired dispatch" if args.recover_expired_dispatch else None)
     if (maintenance_once or survey) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")
     maintenance_home = None
@@ -5076,6 +5137,8 @@ def main(argv=None):
     if survey and (not maintenance_home or not args.plan_file
                    or os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json"))):
         parser.error("Maintenance surveys require a verified --maintenance-home and a separate --plan-file")
+    if args.recover_expired_dispatch and not args.expect_revision:
+        parser.error("--recover-expired-dispatch requires a verified --expect-revision")
     if survey in ("refill", "recall") and not (args.survey_refill or args.survey_recall or "").strip():
         parser.error("Refill and recall surveys require an exact commander name")
     stock_troop = None
@@ -5226,6 +5289,8 @@ def main(argv=None):
                 return bot.run(lambda: bot.maintenance_once(maintenance_once))
             if survey == "refill":
                 return bot.run(lambda: bot.survey_refill(args.survey_refill, stock_troop))
+            if args.recover_expired_dispatch:
+                return bot.run(lambda: bot.recover_expired_dispatch(*maintenance_home))
             if survey:
                 return bot.run(lambda: bot.survey_maintenance(survey, args.survey_recall))
             return bot.run()

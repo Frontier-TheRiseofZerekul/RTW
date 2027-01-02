@@ -2857,6 +2857,47 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(saved, {**old, "outcome": None, "losses": None, "requalified_at": TIME})
         self.assertEqual(data["sessions"]["old"]["reserved_stamina"], 10)
 
+    def test_expired_pending_dispatch_requires_matching_in_town_evidence_and_keeps_reservation(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "original"})
+        self.bot.reload()
+        pending = {"binding": self.bot.binding, "session_id": "original", "commander": "Isildur",
+                   "coordinates": list(MOB[1]), "home": list(FIXTURE_HOME), "cost": 20,
+                   "attempted_at": TIME - 600, "march_seconds": 279}
+        self.bot.save_journal(pending, [], {"original": {"binding": self.bot.binding, "reserved_stamina": 20}})
+        self.bot.observer = Mock()
+        self.bot.observer.status.return_value = {"gap": None}
+        self.bot.go_anchor = Mock(return_value=True)
+        self.bot.report = Mock()
+        self.bot.last_frame_at = TIME
+        driver = self.bot.maintenance_driver = Mock(opened="Outfit")
+        driver.inspect_outfit.return_value = {"panel": "outfit_reserves", "commander": "Balin"}
+
+        self.now = TIME - 20
+        self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
+        self.bot.go_anchor.assert_not_called()
+        self.now = TIME
+        self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
+        driver.return_to_sweep.assert_not_called()
+        self.assertEqual(self.journal()["pending"], pending)
+        driver.inspect_outfit.return_value["commander"] = "Isildur"
+        driver.return_to_sweep.return_value = False
+        self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
+        self.assertEqual(self.journal()["pending"], pending)
+
+        driver.return_to_sweep.return_value = True
+        self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 0)
+        journal = self.journal()
+        self.assertIsNone(journal["pending"])
+        self.assertEqual(journal["receipts"], [])
+        session = journal["sessions"]["original"]
+        self.assertEqual(session["reserved_stamina"], 20)
+        self.assertEqual(session["unverified_battles"], [{**pending, "outcome": None, "losses": None,
+                                                         "dispatch_unverified": True, "own_outfit_observed_at": TIME}])
+        self.bot.observer = None
+        self.assertTrue(self.bot.search_target_blocked(MOB[1]))
+        self.assertEqual(self.commit(), "skip")
+        self.assertEqual(self.device.taps, [])
+
     def test_expired_current_order_keeps_the_stamina_reservation_when_requalified(self):
         plan = {**PLAN, "session_id": "current", "caps": {"max_stamina": 30}}
         s.write_json("plan.json", plan)
