@@ -139,10 +139,21 @@ class GameMaintenance:
         self.bot.tap(self.point(button[0], button[1] - 65), verified_frame=frame)
         stock = None
 
+        def paired(value):
+            return bool(value and normalized(value["commander"]) == normalized(commander))
+
+        def explain(value):
+            if not value:
+                return False, "Outfit commander or reserve rows unreadable"
+            return paired(value), f'Expected {commander}, Outfit identifies {value["commander"]}'
+
         def selected_stock(im):
             nonlocal stock
-            stock = self.reader.outfit_reserve_status(im)
-            return bool(stock and normalized(stock["commander"]) == normalized(commander))
+            if isinstance(im, np.ndarray) and self.bot.decision_evidence is not None:
+                stock = self.bot.read_decision_gate(im, "refill_outfit_stock", lambda: self.reader.outfit_reserve_status(im), explain)
+            else:
+                stock = self.reader.outfit_reserve_status(im)
+            return paired(stock)
 
         confirmed = self.bot.wait_for(selected_stock, limit=4)
         if confirmed is None:

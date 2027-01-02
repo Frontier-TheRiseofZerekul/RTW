@@ -245,6 +245,44 @@ class SweepTests(unittest.TestCase):
         self.bot.retain_decision_evidence.assert_called_once_with(
             "training-refused", reason, kind="training", subject="upper_left", pending=None)
 
+    @unittest.skipUnless(os.getenv("RTW_MAINTENANCE_FIXTURES"), "saved Outfit frames were not supplied")
+    def test_wrong_outfit_row_retains_the_examined_identity_regions_without_refilling(self):
+        from decision_evidence import DecisionEvidence
+        from maintenance_live import GameMaintenance
+
+        root = Path(os.environ["RTW_MAINTENANCE_FIXTURES"])
+        army, wrong = (s.cv2.imread(str(root / name)) for name in ("all_armies.png", "dain.png"))
+        self.assertTrue(all(frame is not None for frame in (army, wrong)))
+        evidence = self.bot.decision_evidence = DecisionEvidence(Path(s.P(".tmp/decision-evidence")))
+        self.addCleanup(evidence.close)
+        self.bot.r = s.Reader(inference_threads=2)
+        driver = GameMaintenance(self.bot, s.pt, s.BACK)
+        driver.text = Mock(return_value=(1336, 753))
+        self.device.frame = army
+
+        def tap(*point):
+            self.device.taps.append(point)
+            self.device.frame = wrong
+
+        def capture():
+            self.now += 1.1
+            return self.device.frame
+
+        self.device.tap, self.device.shot = tap, capture
+        self.assertIsNone(driver.open_selected_outfit(self.bot.shot(), "Isildur"))
+        self.assertEqual(len(self.device.taps), 1)
+        self.assertIsNone(driver.prepared)
+        self.bot.observe_maintenance("refill", "Isildur", "named Outfit reserves unavailable")
+        evidence.close()
+        with ZipFile(evidence.directory / "maintenance-refused.zip") as bundle:
+            frame = json.loads(bundle.read("manifest.json"))["frames"][-1]
+            gate = frame["gates"]["refill_outfit_stock"]
+            self.assertEqual(frame["first_unmet_gate"], "refill_outfit_stock")
+            self.assertFalse(gate["matched"])
+            self.assertEqual(gate["interpretation"], "Expected Isildur, Outfit identifies Dáin Ironfoot")
+            self.assertIn(frame["annotated_file"], bundle.namelist())
+            self.assertTrue(gate["regions"])
+
     def test_unknown_navigation_uses_only_verified_back_and_stops_at_the_map(self):
         self.device.frame = "outer"
         back = (0.04, 0.04)
@@ -4199,6 +4237,24 @@ class SweepTests(unittest.TestCase):
         self.bot.refresh_stalled_workflow()
         self.assertEqual(self.bot.capture_count, 1)
 
+    def test_idle_watchdog_schedules_from_start_even_with_native_capture_latency(self):
+        self.device.frame = "map"
+        self.bot.observe_event = Mock()
+
+        def capture():
+            self.now += 1.286
+            return self.device.frame
+
+        self.device.shot = capture
+        for elapsed in (10, 20, 30):
+            self.now = TIME + elapsed
+            self.assertTrue(self.bot.refresh_stalled_workflow())
+            self.assertEqual(self.bot.workflow_check_at(), TIME + elapsed + 10)
+        starts = [call.kwargs["at"] for call in self.bot.observe_event.call_args_list
+                  if call.args == ("workflow_check_started",)]
+        self.assertEqual(starts, [TIME + 10, TIME + 20, TIME + 30])
+        self.assertEqual(self.device.taps, [])
+
     def test_nested_idle_recovers_by_advancing_native_search_before_resuming_work(self):
         start = (40, FIXTURE_HOME, 1, 3)
         next_result = (40, FIXTURE_HOME, 2, 3)
@@ -4827,6 +4883,34 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.journal()["receipts"], [])
         self.bot.try_send.assert_called_once_with(MOB)
         self.assertEqual(self.device.taps, [s.SEND])
+
+    @unittest.skipUnless(os.getenv("RTW_RAIL_STATUS_FIXTURES"), "saved draw rail was not supplied")
+    def test_native_draw_retains_the_bound_badge_region_without_focusing_the_row(self):
+        from decision_evidence import DecisionEvidence
+
+        root = Path(os.environ["RTW_RAIL_STATUS_FIXTURES"])
+        self.device.frame = s.cv2.imread(str(root / "shire-sweep-priority-f20138b/frame-11.jpg"))
+        self.assertIsNotNone(self.device.frame)
+        evidence = self.bot.decision_evidence = DecisionEvidence(Path(s.P(".tmp/decision-evidence")))
+        self.addCleanup(evidence.close)
+        self.bot.r = s.Reader(inference_threads=2)
+        frame = self.bot.shot()
+        row, seconds, _ = next(rail for rail in self.bot.r.march_rail_activity(frame) if rail[2] == "draw")
+        portrait = self.bot.r.march_shortcut_portrait(frame, row)
+        order = {"commander": "Isildur", "binding": self.bot.binding, "attempted_at": TIME - 100,
+                 "eta_at": TIME - 1, "coordinates": [120, 340], "shortcut_portrait": portrait,
+                 "session_id": self.bot.plan.get("session_id")}
+        self.bot.journal["marches"] = [order]
+        self.bot.observe_march_rail_due()
+        self.assertEqual(self.bot.journal["marches"][0]["engaged_until"], TIME + seconds)
+        self.assertEqual(self.device.taps, [])
+        evidence.close()
+        with ZipFile(evidence.directory / "return-refused.zip") as bundle:
+            recorded, = json.loads(bundle.read("manifest.json"))["frames"]
+            self.assertEqual(recorded["first_unmet_gate"], "return_rail_status")
+            self.assertEqual(recorded["gates"]["return_rail_status"]["regions"],
+                             [["Status badge", *self.bot.r.march_shortcut_badge_bounds(frame, row)]])
+            self.assertIn(recorded["annotated_file"], bundle.namelist())
 
     def test_rail_timer_does_not_postpone_unmatched_completion(self):
         self.device.frame = "map"

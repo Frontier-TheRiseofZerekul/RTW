@@ -55,6 +55,8 @@ Add `--survey-refill-stock TROOP` to verify the named reserve on its Barracks ca
 
 Observed runs keep local replay bundles in `.tmp/decision-evidence`. Each ZIP contains lossless native frames and a `manifest.json` with the capture IDs, linked inputs, build, plan revision, and recognized fields behind the decision. Refused healing, refused training, refused dispatches and submitted actions have separate slots. The latest bundle replaces the previous one in its slot, with a 24 MiB limit per bundle. `decision_evidence` in the report shows missing frames and writer failures. Keep these bundles private because native frames can contain account information.
 
+Outfit stock pairing and march return checks record the examined regions and the first unmet check on each relevant frame. The archive worker projects those regions from recognition pixels into a `marked-*.jpg` preview using the viewport listed in the manifest. It keeps up to two distinct marked previews per refusal bundle alongside the original native images. A draw stays scheduled for the next round and its badge evidence is retained under `return-refused.zip`.
+
 ## Headless commands
 
 Run these from the sweeper folder. None opens the settings window.

@@ -73,6 +73,36 @@ class DecisionEvidenceTests(unittest.TestCase):
                 np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), native)
             self.assertEqual(evidence.status()["incomplete"], 0)
 
+    def test_failed_gate_overlay_projects_from_recognition_pixels_and_deduplicates(self):
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            native = np.zeros((720, 1280, 3), dtype=np.uint8)
+            region = ("OCR", 32, 40, 220, 180)
+            for frame_id in (17, 18):
+                evidence.capture(frame_id, native, (360, 640, 3), at=123, phase="maintenance", after_input=None)
+                evidence.record_gate(frame_id, "refill_outfit_stock", matched=False,
+                                     interpretation="Expected Isildur, Outfit identifies Balin", regions=(region, region))
+                evidence.record_gate(frame_id, "later_gate", matched=False,
+                                     interpretation="Another gate", regions=(region,))
+            self.assertTrue(evidence.retain("maintenance-refused", {"reason": "wrong army"}, first_frame=17, last_frame=18))
+            evidence.close()
+
+            with ZipFile(Path(directory) / "maintenance-refused.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                first, latest = manifest["frames"]
+                self.assertNotIn("annotated_file", first)
+                self.assertEqual(latest["annotated_file"], "marked-18.jpg")
+                self.assertEqual(latest["first_unmet_gate"], "refill_outfit_stock")
+                self.assertEqual(latest["viewport"], {"native_px": [0, 0, 1280, 720], "recognition_px": [0, 0, 640, 360]})
+                self.assertEqual(latest["gates"]["refill_outfit_stock"]["regions"], [list(region)])
+                overlay = cv2.imdecode(np.frombuffer(archive.read(latest["annotated_file"]), np.uint8), cv2.IMREAD_COLOR)
+                original = cv2.imdecode(np.frombuffer(archive.read(latest["file"]), np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(overlay.shape, (405, 720, 3))
+                self.assertGreater(int(overlay[110, 36, 2]), 160)
+                self.assertLess(int(overlay[110, 32, 2]), 55)
+                np.testing.assert_array_equal(original, native)
+
     def test_bounded_archive_names_and_byte_limit_report_omissions(self):
         with TemporaryDirectory() as directory, patch("decision_evidence.MAX_ARCHIVE_BYTES", MANIFEST_BYTES + 4096):
             evidence = DecisionEvidence(directory)

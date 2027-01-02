@@ -30,6 +30,7 @@ SOURCE_FOLDER = Path(__file__).resolve().parent
 SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 
 import cv2, numpy as np
+from decision_evidence import MAX_EXAMINED_REGIONS
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
 from navigation import (LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
@@ -122,6 +123,7 @@ def battle_report_rows(tokens, *, left_column=True):
 
 
 class Reader:
+    examined_regions = None
     shared_order_ocr = False
     fast_report_ocr = False
     scene_ocr = None
@@ -206,8 +208,32 @@ class Reader:
         key = area, scene
         if key not in self.crops:
             self.crops[key] = self._recognize(im, *area, scene=scene)
+        if self.examined_regions is not None:
+            self.record_ocr_region(im, area, "OCR", int)
         return self.crops[key]
 
+    @contextmanager
+    def collect_examined_regions(self):
+        previous = self.examined_regions
+        collected = {}
+        self.examined_regions = collected
+        try:
+            yield collected
+        finally:
+            self.examined_regions = previous
+
+    def record_ocr_region(self, im, box, name, round_pixel):
+        height, width = im.shape[:2]
+        left, top, right, bottom = box
+        left, right = max(0, round_pixel(fx(left) * width)), min(width, round_pixel(fx(right) * width))
+        top, bottom = max(0, round_pixel(fy(top) * height)), min(height, round_pixel(fy(bottom) * height))
+        if left < right and top < bottom:
+            self.record_examined_region(name, (left, top, right, bottom))
+
+    def record_examined_region(self, name, rectangle):
+        regions = self.examined_regions
+        if regions is not None and rectangle is not None and len(regions) < MAX_EXAMINED_REGIONS:
+            regions[(name, *rectangle)] = None
     def _recognize(self, im, x0, y0, x1, y1, *, scene=False):
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
@@ -528,6 +554,8 @@ class Reader:
                 return None
 
             self.crops[key] = self.reuse_exact_crop((key, h, w), region, recognize) if region.size else None
+        if self.examined_regions is not None:
+            self.record_ocr_region(im, box, "Fixed OCR", round)
         return self.crops[key]
 
     def shared_order_header(self, im):
@@ -1683,8 +1711,7 @@ class Reader:
         return self._march_rail_frame[1]
 
     @staticmethod
-    def march_shortcut_status(im, y):
-        """Read the native badge above the aligned timer. Unclear marks remain unknown."""
+    def march_shortcut_badge_bounds(im, y):
         if not isinstance(im, np.ndarray) or im.ndim != 3 or im.shape[0] < 360:
             return None
         height, width = im.shape[:2]
@@ -1693,6 +1720,15 @@ class Reader:
         top, bottom = (round((center + dy / 360) * height) for dy in (-17, -2))
         if not 0 <= top < bottom <= height or right <= left:
             return None
+        return left, top, right, bottom
+
+    @staticmethod
+    def march_shortcut_status(im, y):
+        """Read the native badge above the aligned timer. Unclear marks remain unknown."""
+        box = Reader.march_shortcut_badge_bounds(im, y)
+        if box is None:
+            return None
+        left, top, right, bottom = box
         badge = cv2.resize(im[top:bottom, left:right], (12, 15), interpolation=cv2.INTER_AREA)
         hue, saturation, light = cv2.split(cv2.cvtColor(badge, cv2.COLOR_BGR2HSV))
         inner = np.s_[2:11, 3:9]
@@ -2084,6 +2120,7 @@ class Sweeper:
         self.maintenance_return_windows = {}
         self.early_return_focus = set()
         self.focused_return_orders = set()
+        self.return_status_archives = deque(maxlen=32)
         self.return_rail_reveals = set()
         self.recall_offer_checks = set()
         self.fort_catalog = None
@@ -2394,12 +2431,24 @@ class Sweeper:
             self.decision_evidence.annotate(self.trace_epoch + self.capture_count, key, fields,
                                             keep_for_phase=keep_for_phase)
 
-    def retain_decision_evidence(self, slot, reason, **fields):
+    def read_decision_gate(self, frame, name, read, describe):
+        collect = getattr(self.r, "collect_examined_regions", None)
+        if self.decision_evidence is None or collect is None or not self.is_current_frame(frame):
+            return read()
+        frame_id = self.trace_epoch + self.capture_count
+        with collect() as regions:
+            result = read()
+        if self.is_current_frame(frame):
+            matched, interpretation = describe(result)
+            self.decision_evidence.record_gate(frame_id, name, matched=matched, interpretation=interpretation, regions=regions)
+        return result
+
+    def retain_decision_evidence(self, slot, reason, *, current_only=False, **fields):
         if not self.decision_evidence:
             return
         phase = self.watch_phase or {}
         last = self.trace_epoch + self.capture_count
-        first = phase.get("first_frame", last)
+        first = last if current_only else phase.get("first_frame", last)
         source = self.source or {}
         case = {"at": self.now(), "reason": reason, "phase": phase.get("phase"), "run_id": self.run_id,
                 "git_revision": source.get("git_revision"), "source_sha256": source.get("source_sha256"),
@@ -5433,6 +5482,7 @@ class Sweeper:
             expected = self.sweep_completion_eta(order)
             if (status == "draw" and expected is not None and expected <= self.last_frame_at
                     and order.get("session_id") == self.plan.get("session_id")):
+                self.record_return_status(self.last_im, order, row, status, matched=False)
                 next_rounds[key] = self.record_next_battle_round(order, self.last_frame_at, seconds)
                 self.march_rail_due[key] = self.frame_received_at + max(0, seconds - 2)
                 continue
@@ -5503,9 +5553,29 @@ class Sweeper:
             return None
         activity = getattr(self.r, "march_rail_activity", None)
         status = next((state for y, _, state in activity(frame) if y == row), None) if activity else None
-        if status in ("marching", "draw") or (status is None and now < eta - 2):
-            return None
-        return row
+        accepted = status not in ("marching", "draw") and (status is not None or now >= eta - 2)
+        self.record_return_status(frame, order, row, status, matched=accepted)
+        return row if accepted else None
+
+    def record_return_status(self, frame, order, row, status, *, matched):
+        if self.decision_evidence is None or not self.is_current_frame(frame):
+            return
+        box = Reader.march_shortcut_badge_bounds(frame, row)
+        if box is None:
+            return
+        interpretation = {"draw": "Crossed flags indicate another battle round",
+                          "marching": "Countdown has no return badge",
+                          "returning_victory": "Green sword indicates a victorious return",
+                          "returning_defeat": "Red sword indicates a defeated return"}.get(status, "Return badge unreadable")
+        if matched and status is None:
+            interpretation = "Return candidate by timer with an unreadable badge"
+        self.decision_evidence.record_gate(self.trace_epoch + self.capture_count, "return_rail_status", matched=matched,
+                                           interpretation=interpretation, regions=(("Status badge", *box),))
+        identity = order["attempted_at"], status
+        if not matched and identity not in self.return_status_archives:
+            self.return_status_archives.append(identity)
+            self.retain_decision_evidence("return-refused", interpretation, current_only=True,
+                                          commander=order["commander"], rail_row=row, rail_status=status)
 
     def focus_due_return(self, frame, order):
         """Inspect a known army once and require its exact return route before reading a report."""
@@ -5772,18 +5842,25 @@ class Sweeper:
             latest = min(latest, phase["progress_at"])
         return max(latest, self.last_workflow_check) + 10
 
-    def refresh_stalled_workflow(self, frame=None, *, force=False):
+    def refresh_stalled_workflow(self, frame=None, *, force=False, fresh_capture=False):
         """Wake the scheduler from a long idle without issuing an input to test readiness."""
-        if not force and self.monotonic() < self.workflow_check_at():
+        started = self.monotonic()
+        if not force and started < self.workflow_check_at():
             return False
+        started_at = self.now()
+        self.last_workflow_check = started
+        self.observe_event("workflow_check_started", at=started_at, frame=None)
         self.action_allowed()
-        if not self.is_current_frame(frame):
+        if fresh_capture:
+            frame = self.shot()
+        elif not self.is_current_frame(frame):
             frame = self.last_im if self.has_fresh_frame() else self.shot()
         scene = self.search_scene(frame)
-        self.last_workflow_check = self.monotonic()
         self.observe_scene(frame, scene)
         self.observe_march_rail_due()
-        self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without input or verified progress")
+        self.observe_event("workflow_refresh", scene=scene, started_at=started_at,
+                           elapsed_ms=round((self.monotonic() - started) * 1000, 3),
+                           reason="ten seconds without input or verified progress")
         return True
 
     def recover_stalled_workflow(self, *, refresh=False):
@@ -5791,9 +5868,11 @@ class Sweeper:
         self.workflow_recovering = True
         try:
             observing_edge = self.navigation_edge is not None
-            frame = self.last_im if not observing_edge and self.has_fresh_frame() else self.shot()
             if refresh:
-                self.refresh_stalled_workflow(frame, force=True)
+                self.refresh_stalled_workflow(force=True, fresh_capture=observing_edge)
+                frame = self.last_im
+            else:
+                frame = self.last_im if not observing_edge and self.has_fresh_frame() else self.shot()
             if observing_edge:
                 return self.recover_native_map(frame, preserve_search=True) is not None
             scene = self.search_scene(frame)

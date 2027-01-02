@@ -49,6 +49,15 @@ class ObservationTests(unittest.TestCase):
         self.assertIsNone(review.no_input_finding(31, running=True))
         self.assertEqual(review.no_input_finding(31.5, running=True)["seconds"], 21.5)
 
+    def test_native_recheck_start_and_completion_share_one_watchdog_tick(self):
+        review = TraceReview()
+        review.observe({"kind": "input", "time": 10, "phase": "search result focus", "input_id": "first"})
+        review.observe({"kind": "workflow_check_started", "time": 20})
+        self.assertIsNone(review.no_input_finding(20.9, running=True))
+        review.observe({"kind": "workflow_refresh", "time": 21.286, "started_at": 20})
+        self.assertIsNone(review.no_input_finding(29.9, running=True))
+        self.assertEqual(review.no_input_finding(30, running=True)["kind"], "no_input_or_workflow_recheck")
+
     def test_repeated_opposite_swipes_report_once_until_new_verified_progress(self):
         review = TraceReview()
         findings = []

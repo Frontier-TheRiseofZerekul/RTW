@@ -154,8 +154,11 @@ class TraceReview:
             return []
         if self.first_observed is None:
             self.first_observed = at
-        if kind == "workflow_refresh":
-            self.last_refresh = at
+        if kind in ("workflow_check_started", "workflow_refresh"):
+            started = event.get("started_at")
+            if not isinstance(started, (int, float)) or not 0 <= started <= at:
+                started = at
+            self.last_refresh = max(self.last_refresh or started, started)
             return []
         if kind in ("progress", "maintenance_observation"):
             identity = event.get("id")
