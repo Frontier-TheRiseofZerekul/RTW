@@ -3611,7 +3611,8 @@ class Sweeper:
             self.search_observed_results = True
             self.top_seen = max(self.top_seen, lv)
             result = self.search_result
-            if result is not None:
+            searched_nearby = False
+            while result is not None:
                 examined_scopes.add(result[:2])
                 issue = yield from self.search_candidates(a, result, tried)
                 if issue:
@@ -3631,16 +3632,18 @@ class Sweeper:
                             self.search_issue = f"{issue}; the previous result list was not exhausted"
                             self.search_cursor_issue = None
                             queue.insert(0, ("current", upper))
-                            continue
+                            break
                     return
-                if (a == "current" and self.search_remaining == 0 and not self.scheduled_work_due()
-                        and self.local_home is not None and self.can_inspect_sweeps()):
-                    with self.watch_screen("search next eligible scope", 27):
-                        nearby = self.probe_nearby_after_empty(top, exhausted_origin=result[1])
-                    if nearby and self.search_result and self.search_result[:2] not in examined_scopes:
-                        _, origin, _, count = self.search_result
-                        self.log(f"Search continued to {count} result(s) from {origin}")
-                        self.search_issue = yield from self.search_candidates("current", self.search_result, tried)
+                if (searched_nearby or a != "current" or self.search_remaining != 0 or self.scheduled_work_due()
+                        or self.local_home is None or not self.can_inspect_sweeps()):
+                    break
+                with self.watch_screen("search next eligible scope", 27):
+                    nearby = self.probe_nearby_after_empty(top, exhausted_origin=result[1])
+                result = self.search_result if nearby else None
+                if result is None or result[:2] in examined_scopes:
+                    break
+                searched_nearby = True
+                self.log(f"Search continued to {result[3]} result(s) from {result[1]}")
 
     def record_search_probe_failure(self):
         if self.search_probe_empty:

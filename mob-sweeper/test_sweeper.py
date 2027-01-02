@@ -1458,6 +1458,52 @@ class SweepTests(unittest.TestCase):
     def test_search_continues_in_a_new_verified_scope_and_cannot_loop_back_to_the_old_one(self):
         self.assert_search_scope_continuation(None, 45, 45)
 
+    def test_nearby_search_cursor_drift_continues_without_an_idle_cycle(self):
+        self.bot.local_home = (566, 930)
+        self.bot.plan["local_search_radius"] = 40
+        self.bot.low = 40
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
+        first = (45, (572, 921), 1, 1)
+        nearby = (45, (571, 921), 1, 2)
+        recentered = (45, (570, 919), 1, 2)
+        target = (45, (573, 924), "Fellbeast")
+        observations = []
+        probe = self.bot.probe
+        self.device.frame = first
+        self.bot.shot()
+
+        def query(anchor, upper):
+            observations.append((anchor, upper))
+            return probe(anchor, upper)
+
+        def probe_nearby(upper, *, exhausted_origin):
+            self.assertEqual((upper, exhausted_origin), (50, first[1]))
+            self.bot.search_result = nearby
+            return 45, 2
+
+        def candidates(anchor, scope, visited):
+            if scope == nearby:
+                self.bot.search_remaining = 1
+                self.device.frame = recentered
+                self.bot.shot()
+                self.bot.record_search_cursor_drift(scope, recentered)
+                return self.bot.search_cursor_issue
+            if scope == recentered:
+                self.bot.search_remaining = 1
+                yield target
+            else:
+                self.bot.search_remaining = 0
+
+        self.bot.probe = query
+        self.bot.probe_nearby_after_empty = Mock(side_effect=probe_nearby)
+        self.bot.search_candidates = candidates
+        self.bot.can_inspect_sweeps = Mock(return_value=True)
+        self.assertEqual(list(self.bot.find(50)), [target])
+        self.assertEqual(observations, [("current", 50), ("current", 50)])
+        self.bot.probe_nearby_after_empty.assert_called_once()
+        self.assertEqual(self.device.taps, [])
+
     def test_over_limit_defender_prioritizes_a_lower_query_in_a_new_verified_scope(self):
         self.assert_search_scope_continuation(45, 44, 40)
 
