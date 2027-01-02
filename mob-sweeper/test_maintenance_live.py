@@ -1123,9 +1123,10 @@ class CapturedScreens(unittest.TestCase):
                 self.assertTrue(driver.title(draft, "Apothecary"))
                 self.assertEqual(self.reader.maintenance_status(draft)["draft"]["grain_cost"], 2292)
 
-                def read_full_roster(frame, *, draft, complete, desired):
+                def read_full_roster(frame, *, draft, complete, desired, complete_at_end):
                     self.assertTrue(draft)
                     self.assertIsNone(desired)
+                    self.assertTrue(callable(complete_at_end))
                     self.assertEqual(len(driver.read_treatment_rows(frame, draft=True)), 4)
                     self.assertFalse(complete({name: counts for name, counts in rows.items() if name != "knight"}))
                     self.assertTrue(complete(rows))
