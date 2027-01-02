@@ -1258,7 +1258,8 @@ class Sweeper:
 
     def to_map(self):
         for n in range(8):
-            im = self.shot()
+            current = n == 0 and self.frame_current and self.now() - self.last_frame_at <= 1.5
+            im = self.last_im if current else self.shot()
             s = self.r.screen(im)
             if s == "map":
                 self.stuck = 0
@@ -1925,10 +1926,10 @@ class Sweeper:
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
             self.leave_known_screen(im)
-            if blocked:
-                return "unreadable"
             if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
                 return "needs_loss_review"
+            if blocked:
+                return "unreadable"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
@@ -2241,7 +2242,7 @@ class Sweeper:
             return False
         waiting = {normalized(entry["commander"]) for entry in self.journal["receipts"]
                    if entry.get("loss_review_pending") and entry["binding"] == self.binding}
-        return assigned <= waiting
+        return len(assigned & waiting) * 2 > len(assigned)
 
     def matches_report(self, pending, battle):
         if not battle or not (

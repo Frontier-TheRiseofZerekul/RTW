@@ -498,12 +498,14 @@ class SweepTests(unittest.TestCase):
         self.bot.low = 35
         self.assertEqual(list(self.bot.search_candidates("current", scope, set())), [card])
 
-    def test_deferred_chart_precedes_search_only_when_all_named_commanders_need_it(self):
+    def test_deferred_chart_precedes_search_when_most_named_commanders_need_it(self):
         self.bot.plan = validate_plan({**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
         receipt = {"commander": "Isildur", "loss_review_pending": True, "binding": self.bot.binding}
         self.bot.journal["receipts"] = [receipt]
         self.assertFalse(self.bot.loss_review_blocks_roster())
         self.bot.journal["receipts"].append({**receipt, "commander": "Balin"})
+        self.assertTrue(self.bot.loss_review_blocks_roster())
+        self.bot.plan["selection"]["include"].append("Dáin Ironfoot")
         self.assertTrue(self.bot.loss_review_blocks_roster())
         self.bot.plan["selection"]["auto_fill"] = True
         self.assertFalse(self.bot.loss_review_blocks_roster())

@@ -141,7 +141,8 @@ class GameMaintenance:
         if kind == "heal":
             return self.observe_heal()
         if kind == "training":
-            return self.observe_training(subject)
+            return self.observe_training(subject) or self.observation(
+                reason="training screen or exact draft could not be verified", retry_seconds=120)
         if kind == "owned_speedup":
             return self.observe_speedup()
         return None
