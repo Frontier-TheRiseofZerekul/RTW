@@ -465,6 +465,7 @@ class SweepTests(unittest.TestCase):
         base = (319, 480)
         row = {"name": "Fort", "base": base, "point": (.64, .42), "access": "owned"}
         self.bot.fort_catalog = {"survey": {"base": base}}
+        self.bot.run_context = {"mode": "continuous"}
         self.reader.owned_fort_catalog = Mock(return_value={"visible_forts": [row]})
         self.reader.world_map_menu_visible = lambda frame: frame in ("focused", "fort card")
         self.reader.screen = lambda frame, **kwargs: "map" if frame in ("focused", "fort card") else frame
@@ -475,10 +476,16 @@ class SweepTests(unittest.TestCase):
 
         def tap(x, y):
             self.device.taps.append((x, y))
-            self.device.frame = "focused" if (x, y) == row["point"] else "fort card"
+            if (x, y) == row["point"]:
+                self.now += 8
+                self.device.frame = "focused"
+            else:
+                self.now += 4
+                self.device.frame = "fort card"
 
         self.device.tap = tap
-        self.assertEqual(self.bot.focus_owned_fort(self.bot.shot(), base), "fort card")
+        with self.bot.watch_screen("survey owned fort search", 18):
+            self.assertEqual(self.bot.focus_owned_fort(self.bot.shot(), base), "fort card")
         self.assertEqual(self.device.taps, [row["point"], (.5, .48)])
         self.assertEqual(self.bot.fort_catalog["survey"]["capacity"], 2)
         self.assertIsNone(self.bot.journal["pending"])
@@ -486,8 +493,7 @@ class SweepTests(unittest.TestCase):
     def test_fort_move_survey_only_opens_the_exact_owned_preview_without_submitting(self):
         self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
         base = (319, 480)
-        row = {"name": "Fort", "base": base, "point": (.64, .42), "access": "owned"}
-        survey = {"base": base, "origin": base, "result_count": 6,
+        survey = {"name": "Fort", "base": base, "origin": base, "result_count": 6,
                   "eligible_targets": [(40, (320, 481), "Marshal")]}
         self.bot.to_map = lambda: self.bot.shot()
         self.reader.land_overview_entry = lambda frame: (.9, .4) if frame == "map" else None
@@ -506,11 +512,38 @@ class SweepTests(unittest.TestCase):
             self.device.frame = "map"
             self.device.taps.clear()
             controls["occupied_slots"] = occupied_slots
-            self.assertEqual(self.bot.survey_owned_fort_move(row, survey), occupied_slots == 0)
+            self.assertEqual(self.bot.survey_owned_fort_move(survey), occupied_slots == 0)
             self.assertEqual(self.device.taps, [(.9, .4)] + ([(.7, .57)] if occupied_slots == 0 else []))
             self.assertIsNone(self.bot.journal["pending"])
         self.assertEqual(self.bot.last_im, "movement preview")
         self.bot.retain_decision_evidence.assert_called_once()
+
+    def test_fort_target_verification_and_move_preview_have_separate_progress_windows(self):
+        base = (319, 480)
+        scope = (45, base, 1, 6)
+        survey = {"base": base, "cursor": scope, "capacity": 2, "occupied_slots": 0}
+        self.bot.plan["forts"] = {"enabled": True, "minimum_fort_targets": 1}
+        phases = []
+
+        def read(current_scope, minimum):
+            phases.append(self.bot.watch_phase["phase"])
+            self.assertEqual((current_scope, minimum), (scope, 1))
+            self.now += 15
+            return [(40, (320, 481), "Marshal")]
+
+        def inspect(current):
+            phases.append(self.bot.watch_phase["phase"])
+            self.assertIs(current, survey)
+            self.now += 4
+            self.bot.workflow_checkpoint()
+            return True
+
+        self.bot.read_fort_targets = read
+        self.bot.survey_owned_fort_move = inspect
+        self.bot.observe_fort_transfer_preparation(survey)
+
+        self.assertEqual(phases, ["verify owned fort targets", "observe owned fort Move"])
+        self.assertEqual(survey["state"], "native fort Move screen observed")
 
     def test_wrong_fort_search_origin_recovers_without_recording_progress(self):
         self.bot.observer = Mock()

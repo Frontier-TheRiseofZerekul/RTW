@@ -5801,10 +5801,12 @@ class Sweeper:
         state = self.fort_catalog["state"]
         if self.is_current_frame(page):
             if self.fort_catalog.get("visible_forts"):
-                with self.watch_screen("survey owned fort search", 18):
+                with self.watch_screen("survey owned fort search", 18, failed_evidence=("fort-survey", {})):
                     surveyed = self.survey_owned_fort_origin(page)
                 if surveyed:
-                    state = self.fort_catalog["survey"]["state"]
+                    survey = self.fort_catalog["survey"]
+                    self.observe_fort_transfer_preparation(survey)
+                    state = survey["state"]
                     if state in {"native fort origin verified", "native fort search count verified",
                                  "native fort Move screen observed"}:
                         self.report(state)
@@ -5838,6 +5840,8 @@ class Sweeper:
             locate_tile = getattr(self.r, "centered_owned_tile", None)
             point = locate_tile(frame) if controls is None and read_controls and locate_tile else None
             if point is not None:
+                self.mark_workflow_progress(("owned fort list highlighted its tile", base))
+                self.annotate_decision_frame(frame, "fort_tile_highlight", base=base, keep_for_phase=True)
                 self.tap(point, verified_frame=frame)
                 frame = self.wait_for(lambda view: settled(view) and read_controls(view, *identity), limit=4)
                 if frame is None:
@@ -5850,6 +5854,7 @@ class Sweeper:
             self.observe_scene(frame, "map")
             if controls is not None and self.fort_catalog is not None and self.fort_catalog.get("survey", {}).get("base") == base:
                 self.fort_catalog["survey"].update(occupied_slots=controls["occupied_slots"], capacity=controls["capacity"])
+                self.mark_workflow_progress(("owned fort card", base))
             return frame
         return None
 
@@ -5858,7 +5863,9 @@ class Sweeper:
 
         settings = self.plan["forts"]
         excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
-        seen = {tuple(survey["base"]) for survey in catalog.get("surveys", ())}
+        now = self.now()
+        seen = {tuple(survey["base"]) for survey in catalog.get("surveys", ())
+                if "result_count" in survey or now < survey.get("retry_at", float("inf"))}
         return [row for row in catalog.get("visible_forts", ()) if row["access"] == "owned"
                 and row["base"] != self.local_home and row["base"] not in excluded and row["base"] not in seen]
 
@@ -5871,10 +5878,15 @@ class Sweeper:
         available = self.unsurveyed_owned_forts(self.fort_catalog)
         if not available or self.deferred_maintenance_at(10) is not None:
             return False
+        surveyed_bases = {previous["base"] for previous in self.fort_catalog["surveys"]}
         row = min(available, key=lambda item: (preferred.get(item["base"], len(preferred)),
+                                              item["base"] in surveyed_bases,
                                               (item["base"][0] - home[0]) ** 2 + (item["base"][1] - home[1]) ** 2))
-        survey = {"base": row["base"], "state": "native fort map location unverified"}
+        survey = {"base": row["base"], "name": row["name"], "state": "native fort map location unverified",
+                  "retry_at": self.now() + SEARCH_RETRY_SECONDS}
         self.fort_catalog["survey"] = survey
+        self.fort_catalog["surveys"] = [previous for previous in self.fort_catalog["surveys"]
+                                       if previous["base"] != row["base"]]
         self.fort_catalog["surveys"].append(survey)
         frame = self.focus_owned_fort(page, row["base"])
         if self.is_current_frame(frame):
@@ -5882,6 +5894,8 @@ class Sweeper:
             if self.is_current_frame(panel):
                 scope = self.r.panel(panel)
                 level, origin, index, count = scope
+                if origin == row["base"] and level is not None:
+                    self.mark_workflow_progress(("fort-search-origin", origin))
                 if (origin == row["base"] and level is not None and index is None and count is None
                         and self.deferred_maintenance_at(4) is None):
                     result = self.search_once(scope)
@@ -5899,19 +5913,27 @@ class Sweeper:
                     self.mark_workflow_progress(("fort-search-origin", origin))
                     if type(index) is int and type(count) is int and (index == count == 0 or 1 <= index <= count):
                         survey["result_count"] = count
+                        if count:
+                            survey["cursor"] = (level, origin, index, count)
                         state = "native fort search count verified"
                 survey.update(level=level, origin=origin, state=state)
                 self.annotate_decision_frame(panel, "fort_search", keep_for_phase=True, **survey)
-                minimum = self.plan["forts"].get("minimum_fort_targets", 1)
-                if (survey.get("result_count", 0) >= minimum and survey.get("capacity", 0) > survey.get("occupied_slots", 0)
-                        and self.deferred_maintenance_at(10) is None):
-                    survey["eligible_targets"] = self.read_fort_targets((level, origin, index, count), minimum)
-                    if len(survey["eligible_targets"]) >= minimum:
-                        self.mark_workflow_progress(("owned fort has eligible targets", origin))
-                        if self.survey_owned_fort_move(row, survey):
-                            survey["state"] = "native fort Move screen observed"
         self.retain_decision_evidence("fort-survey", survey["state"])
         return True
+
+    def observe_fort_transfer_preparation(self, survey):
+        minimum = self.plan["forts"].get("minimum_fort_targets", 1)
+        scope = survey.get("cursor")
+        if (scope is None or scope[3] < minimum or survey.get("capacity", 0) <= survey.get("occupied_slots", 0)
+                or self.deferred_maintenance_at(10) is not None):
+            return
+        with self.watch_screen("verify owned fort targets", 18, failed_evidence=("fort-targets", {})):
+            survey["eligible_targets"] = self.read_fort_targets(scope, minimum)
+        if len(survey["eligible_targets"]) < minimum:
+            return
+        with self.watch_screen("observe owned fort Move", 18, failed_evidence=("fort-move-preview", {})):
+            if self.survey_owned_fort_move(survey):
+                survey["state"] = "native fort Move screen observed"
 
     def read_fort_targets(self, scope, minimum):
         """Use the same native cursor and exclusions as sweeping, without issuing an order."""
@@ -5933,9 +5955,10 @@ class Sweeper:
             self.anchor, self.search_remaining = old_anchor, old_remaining
         return matches
 
-    def survey_owned_fort_move(self, row, survey):
+    def survey_owned_fort_move(self, survey):
         """Capture the native commander chooser through Move, without ordering a transfer."""
-        if (survey.get("origin") != row["base"] or not survey.get("eligible_targets")
+        base = survey["base"]
+        if (survey.get("origin") != base or not survey.get("eligible_targets")
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
                 or self.deferred_maintenance_at(10) is not None):
             return False
@@ -5945,8 +5968,8 @@ class Sweeper:
             return False
         self.tap(entry, verified_frame=frame)
         page = self.wait_for(self.r.land_overview_title, limit=4)
-        frame = self.focus_owned_fort(page, row["base"]) if self.is_current_frame(page) else None
-        identity = row["name"], self.local_owner, row["base"]
+        frame = self.focus_owned_fort(page, base) if self.is_current_frame(page) else None
+        identity = survey["name"], self.local_owner, base
         controls = self.r.owned_fort_controls(frame, *identity) if self.is_current_frame(frame) else None
         if (controls is None or controls["occupied_slots"] >= controls["capacity"]
                 or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
@@ -5955,9 +5978,9 @@ class Sweeper:
         preview = self.wait_for(lambda view: self.r.owned_fort_controls(view, *identity) is None, limit=4)
         if not self.is_current_frame(preview):
             return False
-        self.annotate_decision_frame(preview, "fort_move_preview", base=row["base"], keep_for_phase=True)
+        self.annotate_decision_frame(preview, "fort_move_preview", base=base, keep_for_phase=True)
         self.retain_decision_evidence("fort-move-preview", "observed the screen after the verified native Move control",
-                                      base=row["base"], current_only=True)
+                                      base=base, current_only=True)
         self.recover_native_map(preview)
         return True
 
