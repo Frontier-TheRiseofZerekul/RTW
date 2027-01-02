@@ -2946,6 +2946,73 @@ class SweepTests(unittest.TestCase):
         self.bot.check_reports.assert_not_called()
         self.assertEqual(self.journal()["marches"], [order])
 
+    def test_search_yields_at_the_next_map_card_for_a_bound_current_return(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 100,
+                 "report_badge_before": 11, "shortcut_portrait": [0] * 75}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = order["eta_at"] - 3
+        self.device.frame = "map"
+        self.bot.shot()
+        self.reader.report_badge = lambda frame: 12 if frame == "candidate map" else 11
+        self.reader.screen = lambda frame: "map" if frame in ("candidate map", "exact return") else frame
+        self.reader.matching_return_shortcut = Mock(return_value=445)
+        self.reader.current_sweep_finished = lambda frame, pending: frame == "exact return" and pending == order
+        self.bot.check_reports = Mock(return_value=True)
+        self.bot.try_send = Mock(side_effect=AssertionError("a current return must be handled before opening Choose Army"))
+
+        def candidates(_rules):
+            self.now = order["eta_at"] + 6
+            self.device.frame = "candidate map"
+            self.bot.shot()
+            yield MOB
+
+        original_tap = self.device.tap
+
+        def tap(x, y):
+            original_tap(x, y)
+            if (x, y) == s.pt(58, 445):
+                self.device.frame = "exact return"
+
+        self.bot.candidates = candidates
+        self.device.tap = tap
+        self.bot.cycle()
+        self.bot.check_reports.assert_not_called()
+        self.bot.try_send.assert_not_called()
+        self.assertEqual(self.device.taps, [s.SEND])
+
+        self.bot.cycle()
+        self.bot.check_reports.assert_called_once()
+        checked = self.bot.check_reports.call_args.args[0]
+        self.assertEqual((checked["commander"], checked["coordinates"]), (order["commander"], order["coordinates"]))
+        self.assertEqual(checked["report_checked_at"], self.now)
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445)])
+        self.assertFalse(self.bot.check_observed_reports(self.journal()["marches"], quick=True, focus_due=True))
+        self.bot.check_reports.assert_called_once()
+
+    def test_exact_current_return_is_read_before_navigating_to_confirm_another_order(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        returning = {**self.journal()["pending"], "eta_at": TIME + 100}
+        pending = {**returning, "commander": "Balin", "coordinates": [121, 340], "attempted_at": TIME + 98}
+        self.bot.save_journal(pending, [], marches=[returning])
+        self.now = returning["eta_at"] + 1
+        self.device.frame = "exact return"
+        self.bot.shot()
+        self.reader.current_sweep_finished = lambda frame, order: frame == "exact return" and order == returning
+        self.bot.confirm_active_march = Mock(side_effect=AssertionError("do not leave an exact current return"))
+        self.bot.check_reports = Mock(return_value=True)
+
+        self.bot.reconcile_dispatch(pending)
+
+        self.bot.check_reports.assert_called_once()
+        self.assertEqual(self.bot.check_reports.call_args.args[0]["commander"], returning["commander"])
+        self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.device.taps, [s.SEND])
+
     @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
     def test_saved_balin_portrait_follows_row_change_and_badge_increments(self):
         root = Path(os.environ["RTW_RETURN_SHORTCUT_FIXTURES"])

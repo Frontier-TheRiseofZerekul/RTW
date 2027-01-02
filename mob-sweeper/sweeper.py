@@ -4032,20 +4032,26 @@ class Sweeper:
     def has_fresh_frame(self):
         return self.is_current_frame(self.last_im) and 0 <= self.now() - self.last_frame_at <= 1.5
 
-    def focus_due_return(self, frame, order):
-        """Inspect a known army once near its arrival, with a new badge and matching portrait."""
+    def report_return_shortcut(self, frame, order):
+        """Locate a current return candidate without moving focus or opening reports."""
         portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
-        before, key = order.get("report_badge_before"), order["attempted_at"]
-        if (portrait is None or eta is None or type(before) is not int or key in self.focused_return_orders
+        before, key = order.get("report_badge_before"), order.get("attempted_at")
+        if (portrait is None or eta is None or type(before) is not int or key is None
+                or order.get("binding") != self.binding or order.get("report_checked_at") is not None
+                or key in self.focused_return_orders
                 or not eta - 2 <= self.now() <= self.report_watch_until(order) or not self.has_fresh_frame()):
             return None
         badge = self.r.report_badge(frame)
         if badge is None or badge <= before or self.search_scene(frame) != "map":
             return None
-        row = self.r.matching_return_shortcut(frame, portrait)
+        return self.r.matching_return_shortcut(frame, portrait)
+
+    def focus_due_return(self, frame, order):
+        """Inspect a known army once and require its exact return route before reading a report."""
+        row = self.report_return_shortcut(frame, order)
         if row is None:
             return None
-        self.focused_return_orders.add(key)
+        self.focused_return_orders.add(order["attempted_at"])
         try:
             with self.watch_screen("check current sweep return", 6):
                 self.tap(pt(58, row), verified_frame=frame)
@@ -4064,7 +4070,7 @@ class Sweeper:
                     and self.now() <= eta + REPORT_RETURN_WINDOW + MAX_MAINTENANCE_VISIT
                     and read_completion(frame, order))
 
-    def check_due_report(self, order, *, quick, observe_only=False):
+    def check_due_report(self, order, *, quick, observe_only=False, focus_due=False):
         now = self.now()
         key = order.get("attempted_at")
         if (key is None or order.get("binding") != self.binding or order.get("report_checked_at") is not None
@@ -4072,13 +4078,16 @@ class Sweeper:
             return False
         frame = self.last_im if self.has_fresh_frame() else None
         if frame is None or not self.observed_return(frame, order):
-            if observe_only or now < self.report_due_at(order):
+            if observe_only and (not focus_due or frame is None):
                 return False
-            self.completion_polls[key] = now + 3
-            if frame is None:
-                frame = self.shot()
-            if self.observed_return(frame, order):
-                return self.open_current_report(order, frame, quick=quick)
+            if not observe_only:
+                if now < self.report_due_at(order):
+                    return False
+                self.completion_polls[key] = now + 3
+                if frame is None:
+                    frame = self.shot()
+                    if self.observed_return(frame, order):
+                        return self.open_current_report(order, frame, quick=quick)
             frame = self.focus_due_return(frame, order)
             if frame is None:
                 return False
@@ -4105,13 +4114,15 @@ class Sweeper:
         self.report(f"matching report could not be verified for {order['commander']}; receipt held")
         return False
 
-    def check_observed_reports(self, orders, *, quick):
-        return self.has_fresh_frame() and any(self.check_due_report(order, quick=quick, observe_only=True)
-                                              for order in orders)
+    def check_observed_reports(self, orders, *, quick, focus_due=False):
+        return self.has_fresh_frame() and any(
+            self.check_due_report(order, quick=quick, observe_only=True, focus_due=focus_due) for order in orders)
 
     def scheduled_work_due(self):
         now = self.now()
-        if self.has_fresh_frame() and any(self.observed_return(self.last_im, march) for march in self.journal["marches"]):
+        if self.has_fresh_frame() and any(
+                self.observed_return(self.last_im, march) or self.report_return_shortcut(self.last_im, march) is not None
+                for march in self.journal["marches"]):
             return True
         return (not self.maintenance_yield and self.next_maintenance_check is not None
                 and now >= self.next_maintenance_check)
@@ -4152,7 +4163,7 @@ class Sweeper:
         if marches:
             next_order = min(marches, key=self.report_due_at)
             quick = not self.once and self.concurrency() != 1
-            if self.check_observed_reports(marches, quick=quick) or self.check_due_report(next_order, quick=quick):
+            if self.check_observed_reports(marches, quick=quick, focus_due=True) or self.check_due_report(next_order, quick=quick):
                 self.report("battle verified")
                 return
             must_wait = not self.can_inspect_sweeps() or self.once
@@ -4459,6 +4470,11 @@ class Sweeper:
                 self.nap(15)
             return
         age = self.now() - pending["attempted_at"]
+        quick = not self.once and self.concurrency() != 1 and age < pending["march_seconds"] + 120
+        related = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        if self.check_observed_reports(related, quick=quick):
+            self.report("battle verified")
+            return
         if (self.concurrency() != 1 and age < min(120, pending["march_seconds"])
                 and self.outbound_report_fallback != pending["attempted_at"]):
             try:
@@ -4469,10 +4485,9 @@ class Sweeper:
             except ScreenStalled:
                 self.outbound_report_fallback = pending["attempted_at"]
                 self.log("Outbound view time limit reached; awaiting the exact battle report")
-        quick = not self.once and self.concurrency() != 1 and age < pending["march_seconds"] + 120
-        related = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         next_order = min([pending, *related], key=self.report_due_at)
-        if self.check_observed_reports([pending, *related], quick=quick) or self.check_due_report(next_order, quick=quick):
+        if (self.check_observed_reports([pending, *related], quick=quick, focus_due=True)
+                or self.check_due_report(next_order, quick=quick)):
             self.report("battle verified")
             return
         if self.journal["pending"] != pending:
