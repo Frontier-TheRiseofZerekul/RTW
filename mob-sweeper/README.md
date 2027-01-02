@@ -172,6 +172,14 @@ Per-commander sweep rules support `mob_include` and `mob_exclude`. An empty incl
 
 ## Reports, recovery, and performance
 
+Run the passive collector beside an observed session to retain orders and receipts across runner restarts. Set the reporting start to the intended window and reuse the same ledger when the runner restarts.
+
+```powershell
+.venv\Scripts\python.exe overnight_telemetry.py record --source . --ledger .tmp\overnight.sqlite3 --start 2027-01-02T04:27:00-06:00 --publish .tmp\overnight-summary.json --follow
+```
+
+The launcher and `--status` read the published summary. Set `RTA_OVERNIGHT_REPORT` when the publication is outside the checkout. The collector reads existing runner files and separates verified battle rewards, unknown values, maintenance spending, and pre-window battles.
+
 For a monitored run, set `RTW_SWEEPER_OBSERVER=1` to publish a bounded feed of existing captures under `.tmp/observer-feed`. The read-only observer pairs a guarded input with its latest verified pre-input frame and the first capture after that input when both frames are available. It records verified progress from matched marches and receipts. Each run numbers its feed records. If coverage breaks, the runner stops with `stopped: observer evidence incomplete`. The observer reports the gap and any affected input and frame IDs, and any pending action stays in its journal for reconciliation. Frames and input timings stay local. Set `RTW_SWEEPER_INPUT_TRACE` to `.tmp/live-inputs.jsonl` or an absolute local path for the optional rolling gesture log, which retains the current file and one previous 256 KB file.
 
 An observer gap stops the monitored runner. The monitor marks the incomplete sequence and leaves the current input and its paired frames empty. It retains the preceding input as historical evidence. The runner also writes the gap to `report.json` so it is visible if the observer log cannot be written. A game action that might already have been submitted stays pending in its journal for reconciliation on restart.

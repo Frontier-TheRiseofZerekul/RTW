@@ -123,6 +123,19 @@ class WidgetTests(unittest.TestCase):
         form.refresh_troops()
         return form, observation
 
+    def test_activity_displays_the_verified_overnight_report(self):
+        report = self.path / "overnight-summary.json"
+        atomic_json(report, {"window": {"start": 1798885620, "as_of": 1798885680},
+                             "totals": {"verified_battles": 6, "peak_observed_outbound": 4,
+                                        "rewards": {"mathom_coins": {"known_total": None, "unknown": 6},
+                                                    "gems": {"known_total": 90, "unknown": 5}}}})
+        with patch.dict("os.environ", {"RTA_OVERNIGHT_REPORT": str(report)}):
+            self.gui.refresh()
+        activity = self.gui.report_text.get("1.0", "end")
+        self.assertIn("6 verified battles", activity)
+        self.assertIn("Mathom coins · no readable battle reward evidence", activity)
+        self.assertIn("Gems · 90 verified · 5 unreadable", activity)
+
     def test_exact_troop_picker_only_offers_observed_types_and_projects_weighted_command(self):
         form, observation = self.observed_troops()
         manual = form.controls["manual"][2]

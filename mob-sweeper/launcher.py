@@ -12,6 +12,7 @@ from control import DEFAULT_CONFIG, action_status_lines, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
 from launcher_troops_model import troop_evidence, troop_preview
+from overnight_telemetry import telemetry_lines
 from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized, outbound_marches, troop_key
 from troop_ratios import ratio_shares
 
@@ -974,7 +975,8 @@ class Launcher:
             report = {}
         marches = report.get("confirmed_marches")
         outbound = len(outbound_marches(marches, time())) if isinstance(marches, list) else None
-        view = report, current, waiting, outbound
+        overnight = telemetry_lines(self.folder)
+        view = report, current, waiting, outbound, overnight
         try:
             if view != self.last_report_view:
                 self.last_report_view = view
@@ -1009,6 +1011,8 @@ class Launcher:
                 action_lines = tuple(action_status_lines(report))
                 if action_lines:
                     summary.extend(("", "Action status", *action_lines, ""))
+                if overnight:
+                    summary.extend(("", *overnight))
                 levy = report.get("maintenance", {}).get("levy", {})
                 if levy.get("status") and levy["status"] != "disabled":
                     if levy.get("claims") is None:

@@ -34,6 +34,7 @@ from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
 from navigation import (LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
                         recognized_recovery_transition)
+from overnight_telemetry import telemetry_lines
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
@@ -2183,7 +2184,7 @@ class Sweeper:
         if invalidate is not None:
             invalidate()
 
-    def input(self, operation, *args, ready=None, mutation=False, verified_frame=None):
+    def input(self, operation, *args, ready=None, mutation=False, verified_frame=None, dispatch_order=None):
         if ready is None:
             ready = time.perf_counter_ns()
         try:
@@ -2210,12 +2211,14 @@ class Sweeper:
         try:
             operation(*args)
         except (Exception, KeyboardInterrupt):
-            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "unconfirmed")
+            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "unconfirmed",
+                             dispatch_order=dispatch_order)
             raise
         else:
-            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "sent")
+            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "sent",
+                             dispatch_order=dispatch_order)
 
-    def trace_input(self, operation, args, invoked, ready, mutation, prior_frame_current, result):
+    def trace_input(self, operation, args, invoked, ready, mutation, prior_frame_current, result, *, dispatch_order=None):
         elapsed_ms = (time.perf_counter_ns() - invoked) / 1_000_000
         self.input_seconds += elapsed_ms / 1000
         path = self.input_trace_file
@@ -2228,20 +2231,25 @@ class Sweeper:
         issued_at = self.now() - elapsed_ms / 1000
         frame_id = self.trace_epoch + self.capture_count if prior_frame_current else None
         operation_name = operation.__name__
+        dispatch = {}
+        if dispatch_order is not None:
+            source = self.source or {}
+            dispatch = {"dispatch_order": dispatch_order, "run_id": self.run_id,
+                        "runner_revision": source.get("git_revision") or source.get("source_sha256")}
         if self.decision_evidence:
             self.decision_evidence.record_input(frame_id, input_id=input_id, at=issued_at, operation=operation_name,
                                                 position=args, mutation=mutation, result=result)
         self.observe_event("input", at=issued_at, input_id=input_id, frame=frame_id,
                            operation=operation_name, position=args, mutation=mutation,
                            result=result, phase=phase.get("phase"),
-                           ready_time=issued_at - (invoked - ready) / 1_000_000_000)
+                           ready_time=issued_at - (invoked - ready) / 1_000_000_000, **dispatch)
         if not path:
             return
         row = {"at": issued_at, "phase": phase.get("phase"), "state": self.state,
                "action": operation_name, "args": args, "result": result,
                "frame": self.capture_count, "fingerprint": phase.get("fingerprint"),
                "frame_id": frame_id, "input_id": input_id,
-               "dispatch_ms": round(elapsed_ms, 2)}
+               "dispatch_ms": round(elapsed_ms, 2), **dispatch}
         try:
             if os.path.exists(path) and os.path.getsize(path) >= 256_000:
                 os.replace(path, path + ".1")
@@ -4397,7 +4405,7 @@ class Sweeper:
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
         self.save_journal(intent, self.journal["receipts"], sessions, marches=remaining_marches)
         try:
-            self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im)
+            self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im, dispatch_order=intent)
         except InputNotInvoked:
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions, marches=live_marches)
@@ -6608,7 +6616,8 @@ def show_status(watch=False):
         now = time.time()
         marches = report.get("confirmed_marches", [])
         outbound = len(outbound_marches(marches, now))
-        snapshot = report, outbound
+        overnight = telemetry_lines(HERE)
+        snapshot = report, outbound, overnight
         if snapshot != previous:
             state = f"Last recorded run · {report.get('state', 'Unknown state')}" if report else "No local run recorded"
             print(f"{report.get('updated', '')}  {state}")
@@ -6627,6 +6636,8 @@ def show_status(watch=False):
                 print("Action status")
                 for line in action_lines:
                     print(line)
+            for line in overnight:
+                print(line.replace(" · ", " | "))
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
             for name, value in report.get("premium_from_sweeps", {}).items():

@@ -3653,6 +3653,25 @@ class SweepTests(unittest.TestCase):
                       output.getvalue())
         self.assertNotIn("land overview verified", output.getvalue())
 
+    def test_overnight_trace_links_exact_pending_order_to_send_input(self):
+        self.bot.input_trace_file = s.P("fixture-inputs.jsonl")
+        self.assertEqual(self.commit(), "pending")
+        event = json.loads(Path(self.bot.input_trace_file).read_text(encoding="utf-8"))
+        self.assertEqual(event["result"], "sent")
+        self.assertEqual(event["dispatch_order"], self.journal()["pending"])
+        self.assertTrue(event["input_id"])
+
+    def test_headless_status_reads_the_overnight_publication_with_console_separators(self):
+        report = s.P("overnight-summary.json")
+        s.atomic_json(report, {"window": {"start": 1798885620, "as_of": 1798885680},
+                               "totals": {"verified_battles": 6, "peak_observed_outbound": 4,
+                                          "rewards": {"mathom_coins": {"known_total": None, "unknown": 6},
+                                                      "gems": {"known_total": 90, "unknown": 5}}}})
+        with patch.dict("os.environ", {"RTA_OVERNIGHT_REPORT": report}), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.show_status(), 0)
+        self.assertIn(" | 6 verified battles", out.getvalue())
+        self.assertIn("Gems | 90 verified | 5 unreadable", out.getvalue())
+
     def test_once_exits_after_one_verified_battle(self):
         self.replay_once()
 
