@@ -105,6 +105,9 @@ MAX_MAINTENANCE_VISIT = 32
 SEARCH_RETRY_SECONDS = 60
 EMPTY_SEARCH_STATUS = "search verified empty within the requested levels"
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
+ARMY_TROOP_NUMBER = r"0|[1-9][0-9]*(?:[,.][0-9]{3})*"
+ARMY_GROUPED_TROOP_NUMBER = r"[1-9][0-9]{0,2}[,.][0-9]{3}"
+ARMY_THREE_TROOP_SLOTS = ((190, 266), (270, 351), (353, 436))
 SWEEP_HEADING_BOX = (880, 35, 1040, 84)
 MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
 INCOMING_MARCH = object()
@@ -829,20 +832,51 @@ class Reader:
                         row["power"] = v
                     elif ux < 100 and -8 < dy < 25 and v <= 99:
                         row["level"] = v
-                row["troop_count"] = self.army_troop_count(txt, y)
+                counts = self.army_troop_counts(im, txt, y)
+                row["troop_count"] = sum(counts) if counts is not None else None
                 rows.append(row)
         return rows
 
-    @staticmethod
-    def army_troop_count(tokens, name_y):
+    def army_troop_counts(self, im, tokens, name_y):
         if name_y + TROOP_COUNT_MAX_OFFSET > ARMY_READER_BOTTOM:
             return None
-        counts = sorted((x, int(re.sub(r"[,.]", "", text.strip()))) for text, x, y in tokens
-                        if 230 <= x <= 420 and 119 <= y - name_y <= TROOP_COUNT_MAX_OFFSET
-                        and re.fullmatch(r"0|[1-9]\d*(?:[,.]\d{3})*", text.strip()))
-        if not counts or len(counts) > 3 or any(b[0] - a[0] < 40 for a, b in zip(counts, counts[1:])):
+        candidates = sorted((x, y, text.strip()) for text, x, y in tokens
+                            if 230 <= x <= 420 and 119 <= y - name_y <= TROOP_COUNT_MAX_OFFSET
+                            and re.search(r"[0-9]", text))
+        if (not candidates or len(candidates) > 3
+                or any(right[0] - left[0] < 40 for left, right in zip(candidates, candidates[1:]))):
             return None
-        return sum(value for _, value in counts)
+
+        counts = []
+        for x, y, token in candidates:
+            if re.fullmatch(ARMY_TROOP_NUMBER, token):
+                counts.append(int(token.replace(",", "").replace(".", "")))
+                continue
+            # Broad OCR can join all three formations or attach the count's shield icon.
+            # Only recover a value when independent crops of this row agree with the broad text.
+            if (len(candidates) == 1 and 280 <= x <= 348
+                    and re.fullmatch(rf"(?:{ARMY_GROUPED_TROOP_NUMBER}){{3}}", token)):
+                expected = tuple(int(number.replace(",", "").replace(".", ""))
+                                 for number in re.findall(ARMY_GROUPED_TROOP_NUMBER, token))
+                observed = tuple(self.read_army_troop_number(im, left, right, round(y), minimum_score=.90)
+                                 for left, right in ARMY_THREE_TROOP_SLOTS)
+                return observed if observed == expected else None
+            prefixed = re.fullmatch(rf"[iIl|]({ARMY_GROUPED_TROOP_NUMBER})", token)
+            if not prefixed:
+                return None
+            expected = int(prefixed[1].replace(",", "").replace(".", ""))
+            left = round(x) - 1
+            observed = self.read_army_troop_number(im, left, min(left + 64, 436), round(y))
+            if observed != expected:
+                return None
+            counts.append(observed)
+        return tuple(counts)
+
+    def read_army_troop_number(self, im, left, right, y, *, minimum_score=.95):
+        label = self.read_fixed_line(im, (left, y - 12, right, y + 13), minimum_score=minimum_score, scale=3)
+        if label and re.fullmatch(ARMY_TROOP_NUMBER, label):
+            return int(label.replace(",", "").replace(".", ""))
+        return None
 
     def read_stamina_digits(self, im, y):
         """Read the digits alone, after the lightning icon, in the same captured card."""

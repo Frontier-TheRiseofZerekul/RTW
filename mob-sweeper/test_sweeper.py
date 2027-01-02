@@ -3157,12 +3157,43 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.check_row({**ROW, "troop_count": 6000})[1], "")
 
     def test_exact_troop_counts_ignore_other_rows_and_reject_unstable_geometry(self):
+        reader = s.Reader.__new__(s.Reader)
         tokens = [("3.321", 260, 259), ("3,159", 381, 259), ("150", 392, 162),
                   ("7,090", 316, 630)]
-        self.assertEqual(s.Reader.army_troop_count(tokens, 128), 6480)
-        self.assertEqual(s.Reader.army_troop_count(tokens, 499), 7090)
-        self.assertIsNone(s.Reader.army_troop_count(tokens, 685))
-        self.assertIsNone(s.Reader.army_troop_count([*tokens, ("3,159", 389, 260)], 128))
+        self.assertEqual(reader.army_troop_counts(None, tokens, 128), (3321, 3159))
+        self.assertEqual(reader.army_troop_counts(None, tokens, 499), (7090,))
+        self.assertIsNone(reader.army_troop_counts(None, tokens, 685))
+        self.assertIsNone(reader.army_troop_counts(None, [*tokens, ("3,159", 389, 260)], 128))
+
+    def test_army_roster_reads_three_joined_slot_counts_independently(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = lambda *args: [
+            ("32 Gandalf the Grey", 165, 547), ("52,225", 257, 581), ("150", 394, 581),
+            ("1,9001,9001,900", 313, 677),
+        ]
+        for middle, expected in (("1,900", 5700), ("1,800", None), (None, None)):
+            with self.subTest(middle=middle), patch.object(
+                reader, "read_fixed_line", side_effect=["1,900", middle, "1,900"]
+            ) as read_slot:
+                row, = reader.armies("retained Grey army frame")
+                self.assertEqual((row["name"], row["stamina"], row["troop_count"]),
+                                 ("Gandalf the Grey", 150, expected))
+                self.assertEqual(read_slot.call_count, 3)
+                boxes = [call.args[1] for call in read_slot.call_args_list]
+                self.assertTrue(all(a[2] <= b[0] for a, b in zip(boxes, boxes[1:])))
+
+    def test_army_roster_recovers_shield_prefix_without_counting_partial_total(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = lambda *args: [
+            ("45 Gandalf the White", 170, 128), ("3,500", 262, 260), ("i3,400", 362, 259),
+        ]
+        for narrow, expected in (("3,400", 6900), ("3,100", None), (None, None)):
+            with self.subTest(narrow=narrow), patch.object(
+                reader, "read_fixed_line", return_value=narrow
+            ) as read_slot:
+                row, = reader.armies("retained White army frame")
+                self.assertEqual(row["troop_count"], expected)
+                read_slot.assert_called_once()
 
     def test_army_scroll_endpoint_leaves_from_the_current_frame_and_preserves_search(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"],
