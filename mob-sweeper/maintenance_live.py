@@ -42,7 +42,7 @@ class GameMaintenance:
         return self.reader.find_text(frame, "^" + label + "$", box)
 
     def title(self, frame, label):
-        found = bool(self.text(frame, label, (115, 23, 550, 102)))
+        found = self.reader.local_page_title(frame) == label or bool(self.text(frame, label, (115, 23, 550, 102)))
         if not found and label == "Apothecary":
             found = self.reader.apothecary_title_line(frame) is True
         if found:

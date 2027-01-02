@@ -288,8 +288,13 @@ class Reader:
         d = re.sub(r"\D", "", t)
         return int(d) if d else None
 
+    def local_page_title(self, im):
+        """Read the entire left-hand page title, including the longer building names."""
+        title = self.read_fixed_line(im, (115, 23, 365, 92))
+        return title if title in LOCAL_TITLES else None
+
     def local_navigation_heading(self, im):
-        local = self.read_fixed_line(im, (115, 25, 290, 83), minimum_score=.96)
+        local = self.local_page_title(im)
         if local in LOCAL_TITLES:
             return local
         if (self.read_fixed_line(im, (665, 207, 822, 241), minimum_score=.95) == "Main Hall"
@@ -395,6 +400,8 @@ class Reader:
                 "Apothecary": "other", "Barracks": "other"}.get(title)
 
     def world_map_menu_visible(self, im):
+        if self.read_fixed_line(im, (1065, 790, 1290, 819)) == "Commander Mathom":
+            return True
         menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
         return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
 
@@ -517,7 +524,12 @@ class Reader:
     def overworld_modal(self, im):
         native_titles = {"Recall Speed+": "recall speedup", "Land Overview": "land overview",
                          "Treatment Speed+": "treatment speedup"}
-        titles = [native_titles[label.strip()] for label, _, _ in self.read(im, 590, 105, 855, 144)
+        box = (590, 105, 855, 144)
+        if self.overworld_modal_close(im) is not None:
+            title = self.read_fixed_line(im, box)
+            if title in native_titles:
+                return native_titles[title]
+        titles = [native_titles[label.strip()] for label, _, _ in self.read(im, *box)
                   if label.strip() in native_titles]
         return titles[0] if len(titles) == 1 else None
 

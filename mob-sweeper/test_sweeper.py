@@ -5735,6 +5735,75 @@ class OcrTests(unittest.TestCase):
         reader.scene_ocr = None
         self.assertEqual(reader.navigation_view(frame, lambda: "map"), s.NavigationView("map"))
 
+    def test_native_modal_requires_the_exact_heading_and_close_for_the_short_read(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.overworld_modal_close = Mock(return_value=(.95, .12))
+        reader.read_fixed_line = Mock(return_value="Land Overview")
+        reader.read = Mock(return_value=[])
+        frame = object()
+
+        self.assertEqual(reader.overworld_modal(frame), "land overview")
+        reader.read.assert_not_called()
+        reader.read_fixed_line.return_value = "Land Over"
+        self.assertIsNone(reader.overworld_modal(frame))
+        reader.read.assert_called_once_with(frame, 590, 105, 855, 144)
+        reader.overworld_modal_close.return_value = None
+        reader.read_fixed_line.return_value = "Land Overview"
+        self.assertIsNone(reader.overworld_modal(frame))
+
+    def test_map_toolbar_keeps_the_full_check_for_a_partial_read(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read_fixed_line = Mock(return_value="Commander Mathom")
+        reader.read = Mock(return_value=[("Commander", 1120, 805)])
+        frame = object()
+
+        self.assertTrue(reader.world_map_menu_visible(frame))
+        reader.read.assert_not_called()
+        reader.read_fixed_line.return_value = "Commander"
+        self.assertFalse(reader.world_map_menu_visible(frame))
+        reader.read.assert_called_once()
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_complete_local_titles_skip_broader_recognition_on_retained_frames(self):
+        from maintenance_live import GameMaintenance
+
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        archive = root / "shire-overnight-6978724/barracks-exit-0559/navigation-refused.zip"
+        reader = s.Reader(2)
+        with ZipFile(archive) as evidence:
+            frames = json.loads(evidence.read("manifest.json"))["frames"]
+            raw = np.frombuffer(evidence.read(frames[0]["file"]), np.uint8)
+            conscript = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
+        barracks = s.recognition_frame(s.cv2.imread(str(
+            root / "shire-integrated-fe360a0/training-0155/frame-03.jpg")), 1920)
+        apothecary = s.recognition_frame(s.cv2.imread(str(
+            root / "shire-full-roster-1/healing-selected-223-gauge.jpg")), 1920)
+        actual = Mock(r=reader)
+        driver = GameMaintenance(actual, s.pt, (.04, .04))
+        for label, frame in (("Conscript", conscript), ("Barracks", barracks), ("Apothecary", apothecary)):
+            with self.subTest(label=label):
+                broad_scene = Mock(side_effect=AssertionError("complete local title should skip broad scene OCR"))
+                self.assertEqual(reader.navigation_view(frame, broad_scene).screen, label.lower())
+                with patch.object(reader, "read", wraps=reader.read) as broad:
+                    self.assertTrue(driver.title(frame, label))
+                    broad.assert_not_called()
+                actual.observe_scene.assert_called_with(frame, label)
+        self.assertFalse(driver.title(conscript, "Barracks"))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_owned_fort_map_and_search_share_the_exact_visible_toolbar(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        archive = root / "shire-overnight-ef7dc69/fort-0618/fort-survey.zip"
+        reader = s.Reader(2)
+        with ZipFile(archive) as evidence, patch.object(reader, "read", wraps=reader.read) as read:
+            frames = json.loads(evidence.read("manifest.json"))["frames"]
+            self.assertEqual(len(frames), 2)
+            for row in frames:
+                raw = np.frombuffer(evidence.read(row["file"]), np.uint8)
+                frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
+                self.assertTrue(reader.world_map_menu_visible(frame))
+            read.assert_not_called()
+
     def test_pending_navigation_skips_only_a_matching_heading_without_live_controls(self):
         reader = s.Reader.__new__(s.Reader)
         reader.visible_back_control = Mock(return_value=None)
