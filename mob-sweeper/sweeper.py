@@ -1070,6 +1070,11 @@ class Reader:
         top = 473 if self.shared_order_ocr else 500
         return self.read(im, 470, top, 1438, 805)
 
+    def order_low_units(self, im):
+        """Recognize the native troop warning in the current Sweep footer."""
+        return any(text.strip().casefold() == "unit numbers are low" and 1115 <= x <= 1415 and 649 <= y <= 681
+                   for text, x, y in self.order_text(im))
+
     def order_banner_tokens(self, im):
         box = (690, 473, 1185, 542)
         if not (self.shared_order_ocr and isinstance(im, np.ndarray) and self.scene_ocr is not None):
@@ -4701,6 +4706,11 @@ class Sweeper:
                 or not 0 <= seconds <= rule["max_march_minutes"] * 60
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
             return "error"
+        supported_maintenance, _ = self.maintenance_kinds()
+        low_units = getattr(self.r, "order_low_units", None)
+        if "refill" in supported_maintenance and low_units and low_units(im) is True:
+            self.log(f"{commander}: native Unit numbers are low warning; checking refill first")
+            return self.qualify_refill(commander) or "skip"
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
         difficulty, conflict = read_difficulty(im) if read_difficulty else (self.r.encounter_difficulty(im), False)
         banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
@@ -4727,7 +4737,6 @@ class Sweeper:
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
-        supported_maintenance, _ = self.maintenance_kinds()
         needs_composition = self.requires_troop_composition(commander)
         if "refill" in supported_maintenance and (needs_refill or needs_composition):
             readiness = self.qualify_refill(row["name"])

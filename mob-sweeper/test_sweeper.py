@@ -5007,6 +5007,38 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(journal["sessions"]["current"]["unverified_battles"][0]["outcome"])
         self.assertEqual(self.bot.cap_reason(), "session stamina cap")
 
+    def test_native_low_unit_warning_routes_to_refill_before_an_unrestricted_send(self):
+        plan = {**PLAN, "session_id": "current",
+                "selection": {"include": ["Isildur"]},
+                "safety": {"difficulty_mode": "Unrestricted"}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.maintenance_driver = Mock(kinds={"refill"}, native_refill=True)
+        self.reader.row = {**ROW, "troop_count": 784}
+        self.reader.order_low_units = Mock(return_value=True)
+
+        self.assertEqual(self.commit(), "maintenance")
+        self.assertEqual(self.device.taps, [])
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.bot.session()["refill_reservations"], ["isildur"])
+
+        # The same observed troops can be sent after the warning clears. This check
+        # follows the game signal and does not invent a mandatory headcount.
+        self.reader.order_low_units.return_value = False
+        self.assertEqual(self.commit(), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_low_unit_warning_matches_only_the_native_footer_label(self):
+        frame = object()
+        read = s.Reader.__new__(s.Reader)
+        read.order_text = Mock(return_value=[("Unit numbers are low", 1260.5, 665.7)])
+        self.assertTrue(read.order_low_units(frame))
+        for text, x, y in (("Unit numbers are low", 1300, 530),
+                           ("Unit numbers are low", 520, 662),
+                           ("Unit numbers are low (old)", 1260, 666),
+                           ("Unit numbers are low", 1260, 710)):
+            read.order_text.return_value = [(text, x, y)]
+            self.assertFalse(read.order_low_units(frame))
     def test_outbound_budget_uses_the_report_without_replaying_the_order(self):
         s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
         self.bot.reload()
