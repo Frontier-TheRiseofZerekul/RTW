@@ -5425,15 +5425,14 @@ class Sweeper:
         return False
 
     def observe_forts_when_idle(self):
-        """Gather the native land list once, without moving a commander or the settlement."""
+        """Survey the native list and a nearby owned fort without moving an army."""
         if (not self.plan.get("forts", {}).get("enabled") or not self.observer
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
                 or (self.fort_catalog and self.fort_catalog["revision"] == self.revision)):
             return False
-        due = self.next_report_at()
-        if due is not None and due <= self.now() + 12:
+        if self.deferred_maintenance_at(12) is not None:
             return False
-        with self.watch_screen("observe owned forts", 12, failed_evidence=("fort-catalog", {})):
+        with self.watch_screen("observe owned forts", 18, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
             if (not self.is_current_frame(frame) or not self.r.world_map_menu_visible(frame)
                     or self.r.army_order_footer_visible(frame)):
@@ -5449,16 +5448,50 @@ class Sweeper:
                 self.fort_catalog["state"] = "owned fort list verified" if catalog is not None else "land overview unverified"
                 if catalog is not None:
                     self.fort_catalog.update(catalog)
+                    self.mark_workflow_progress(("owned-fort-catalog", self.revision))
                 self.annotate_decision_frame(page, "fort_catalog", **self.fort_catalog)
             else:
                 self.fort_catalog["state"] = "native land list unverified"
                 page = self.last_im
             self.retain_decision_evidence("fort-catalog", self.fort_catalog["state"])
             if self.is_current_frame(page):
+                if self.fort_catalog.get("visible_forts") and self.survey_owned_fort_origin(page):
+                    self.report(self.fort_catalog["survey"]["state"])
+                    return True
                 restored = self.recover_native_map(page)
                 if restored is None:
                     self.log("Fort observation could not verify the return to the map")
         self.report(self.fort_catalog["state"])
+        return True
+
+    def survey_owned_fort_origin(self, page):
+        from forts import configured_coordinates
+
+        settings = self.plan["forts"]
+        preferred_bases = configured_coordinates(settings.get("preferred", []), "forts.preferred")
+        preferred = {base: order for order, base in enumerate(preferred_bases)}
+        excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
+        home = self.local_home
+        available = [row for row in self.fort_catalog["visible_forts"] if row["access"] == "owned"
+                     and row["base"] != home and row["base"] not in excluded and self.local_scope_allows(row["base"])]
+        if not available or self.deferred_maintenance_at(10) is not None:
+            return False
+        row = min(available, key=lambda item: (preferred.get(item["base"], len(preferred)),
+                                              (item["base"][0] - home[0]) ** 2 + (item["base"][1] - home[1]) ** 2))
+        survey = {"base": row["base"], "state": "native fort map location unverified"}
+        self.fort_catalog["survey"] = survey
+        self.tap(row["point"], verified_frame=page)
+        frame = self.wait_for(lambda view: not self.r.land_overview_title(view)
+                              and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view), limit=5)
+        if self.is_current_frame(frame):
+            self.mark_workflow_progress(("fort-map", row["base"]))
+            panel = self.open_search_panel(frame)
+            if self.is_current_frame(panel):
+                level, origin, _, _ = self.r.panel(panel)
+                survey.update(level=level, origin=origin, state="native fort origin verified"
+                              if origin == row["base"] and level is not None else "native fort origin unverified")
+                self.annotate_decision_frame(panel, "fort_search", **survey)
+        self.retain_decision_evidence("fort-survey", survey["state"])
         return True
 
     def nap_until_work(self, seconds):

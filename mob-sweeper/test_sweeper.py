@@ -280,6 +280,37 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.recover_with_visible_back(self.bot.shot()))
         self.assertEqual(self.device.taps, [back, back])
 
+    def test_empty_sweep_survey_opens_one_owned_fort_and_checks_its_native_search_origin(self):
+        self.bot.observer = Mock()
+        self.bot.report = Mock()
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        destination, excluded = (319, 480), (316, 480)
+        self.bot.plan["forts"] = {"enabled": True, "excluded": ["316,480"], "preferred": ["319,480"]}
+        self.bot.to_map = self.bot.shot
+        self.device.frame = "map"
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+        self.reader.land_overview_entry = Mock(return_value=(0.55, 0.08))
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+        self.reader.owned_fort_catalog = Mock(return_value={"count": 3, "complete": True, "visible_forts": [
+            {"name": "Excluded", "base": excluded, "point": (0.34, 0.32), "access": "owned"},
+            {"name": "Preferred", "base": destination, "point": (0.64, 0.42), "access": "owned"},
+            {"name": "Distant", "base": (350, 490), "point": (0.76, 0.42), "access": "owned"},
+        ]})
+        self.reader.panel = lambda frame: (45, destination, None, None)
+        self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "owned forts" if len(self.device.taps) == 1 else "map"
+
+        self.device.tap = tap
+        self.assertTrue(self.bot.observe_forts_when_idle())
+        self.assertEqual(self.device.taps, [(0.55, 0.08), (0.64, 0.42)])
+        self.assertEqual(self.bot.fort_catalog["survey"]["origin"], destination)
+        self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort origin verified")
+        self.assertIsNone(self.bot.journal["pending"])
+
     def test_native_recovery_walks_each_verified_parent_to_the_exact_home(self):
         from navigation import NavigationView
 
