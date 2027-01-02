@@ -159,7 +159,9 @@ class FlowTests(unittest.TestCase):
     def test_gold_levy_requires_an_exact_free_or_budgeted_paid_offer(self):
         plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1}})
         total = empty_totals()
-        self.assertEqual(proposal("levy", plan, LEVY, total)["mode"], "free")
+        free = proposal("levy", plan, LEVY, total)
+        self.assertEqual((free["mode"], free["gems_before"]), ("free", 40))
+        self.assertIsNone(proposal("levy", plan, {**LEVY, "gems_owned": None}, total))
         self.assertIsNone(proposal("levy", plan, {**LEVY, "claims_remaining": 0}, total))
         self.assertIsNone(proposal("levy", plan, {**LEVY, "free_cost_gems": False}, total))
         self.assertIsNone(proposal("levy", plan, {**LEVY, "offer_id": None}, total))
@@ -226,6 +228,19 @@ class FlowTests(unittest.TestCase):
         driver.frame = {**receipt, "gems_owned": 40}
         self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
         self.assertEqual(driver.inputs, ["levy"])
+
+    def test_older_free_levy_without_gem_baseline_stays_pending(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1}})
+        receipt = {"levy_receipt": {"id": "free-legacy", "offer_id": LEVY["offer_id"], "gold": 1250, "gem_cost": 0},
+                   "claims_remaining": 3, "gems_owned": 40}
+        driver = FixtureDriver(self, "levy", LEVY, {**receipt, "gems_owned": 39})
+        flow = self.journal()
+        self.assertIn("no exact receipt", flow.step("levy", plan, "rev", driver, lambda: None))
+        flow.save({**flow.data, "pending": {**flow.pending, "gems_before": None}})
+        driver.frame = receipt
+        self.assertIn("no exact receipt", self.journal().reconcile(driver))
+        self.assertEqual(driver.inputs, ["levy"])
+        self.assertEqual(self.journal().totals("test")["levy_claims"], 0)
 
     def test_unavailable_levy_schedules_verified_reset_without_input(self):
         plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 2}})

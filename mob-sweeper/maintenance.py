@@ -166,15 +166,17 @@ def choose_levy(settings, observed, totals):
             or type(observed.get("free_cost_gems")) is not int):
         return None
     cost, owned, gold = (observed.get(key) for key in ("double_cost_gems", "gems_owned", "double_gold"))
+    if type(owned) is not int or owned < 0:
+        return None
     if (settings.get("double_with_gems") and type(cost) is int and cost > 0
-            and type(gold) is int and gold == 2 * free and type(owned) is int
+            and type(gold) is int and gold == 2 * free
             and cost <= settings["max_gems_per_claim"]
             and totals["levy_gems"] + cost <= settings["max_gems_per_session"]
             and owned - cost >= settings["gem_reserve"]):
         return {"offer_id": offer, "claims_before": available, "mode": "double",
                 "gold": gold, "gem_cost": cost, "gems_before": owned}
     return {"offer_id": offer, "claims_before": available, "mode": "free",
-            "gold": free, "gem_cost": 0, "gems_before": None}
+            "gold": free, "gem_cost": 0, "gems_before": owned}
 
 
 def validate_recall_rules(rules, override=False):

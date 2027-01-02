@@ -105,10 +105,10 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
             return None
         details = {"queue_id": LEVY_QUEUE, **choice}
         if observed.get("verified_ui") is True:
-            gold, gems = observed.get("gold_owned"), observed.get("gems_owned")
-            if type(gold) is not int or gold < 0 or type(gems) is not int or gems < 0:
+            gold = observed.get("gold_owned")
+            if type(gold) is not int or gold < 0:
                 return None
-            details.update(verified_ui=True, gold_before=gold, gems_before=gems)
+            details.update(verified_ui=True, gold_before=gold)
         return details
     if kind == "training":
         settings = plan.get("training", {})
@@ -266,9 +266,8 @@ def confirmation(intent, observed):
                 or type(observed.get("claims_remaining")) is not int
                 or observed["claims_remaining"] != intent["claims_before"] - 1):
             return None
-        if ((intent["mode"] == "double" or intent.get("verified_ui") is True)
-                and (type(intent["gems_before"]) is not int or type(observed.get("gems_owned")) is not int
-                     or observed["gems_owned"] != intent["gems_before"] - intent["gem_cost"])):
+        if (type(intent["gems_before"]) is not int or type(observed.get("gems_owned")) is not int
+                or observed["gems_owned"] != intent["gems_before"] - intent["gem_cost"]):
             return None
         if intent.get("verified_ui") is True and (type(observed.get("gold_owned")) is not int
                                                    or observed["gold_owned"] != intent["gold_before"] + intent["gold"]):
@@ -373,7 +372,8 @@ def valid_intent(value):
             return False
         if value["mode"] == "free":
             gems = value["gems_before"]
-            return value["gem_cost"] == 0 and (gems is None or (wallet_verified and type(gems) is int and gems >= 0))
+            # Load older records with no gem baseline without authorizing reconciliation.
+            return value["gem_cost"] == 0 and (gems is None or type(gems) is int and gems >= 0)
         return (value["mode"] == "double" and type(value["gems_before"]) is int
                 and value["gems_before"] >= value["gem_cost"] > 0)
     return True
