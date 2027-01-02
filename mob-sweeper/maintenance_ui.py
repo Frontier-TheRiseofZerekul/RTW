@@ -197,10 +197,14 @@ def treatment_plus_button(frame, point, y):
     return best
 
 
+def training_progress_rows(tokens):
+    return [(count(parts[1]), count(parts[2])) for text, _, _ in tokens
+            if (parts := re.fullmatch(rf"\+({NUMBER})/({NUMBER})", text.strip()))]
+
+
 def training_progress(tokens, total):
-    matches = [parts for text, _, _ in tokens
-               if (parts := re.fullmatch(rf"\+({NUMBER})/({NUMBER})", text.strip()))]
-    return len(matches) == 1 and 0 <= count(matches[0][1]) <= count(matches[0][2]) == total
+    rows = training_progress_rows(tokens)
+    return len(rows) == 1 and 0 <= rows[0][0] <= rows[0][1] == total
 
 
 def barracks_scroll_position(frame):

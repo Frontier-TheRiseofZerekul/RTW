@@ -1144,6 +1144,29 @@ class CapturedGuardianCalibration(unittest.TestCase):
         exchanged[round(top * height):round(bottom * height), round(left * width):round(right * width)] = 0
         self.assertIsNone(training_quote(tokens, exchanged, pt, read_line=reader.read_fixed_line))
 
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_active_guardian_receipt_uses_exact_progress_from_the_same_visible_roster(self):
+        from zipfile import ZipFile
+
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(root / "shire-overnight-f8b1db1/training-0609/training-refused.zip") as evidence:
+            manifest = json.loads(evidence.read("manifest.json"))
+            row = manifest["frames"][-1]
+            raw = np.frombuffer(evidence.read(row["file"]), np.uint8)
+        frame = recognition_frame(cv2.imdecode(raw, cv2.IMREAD_COLOR), 1920)
+        reader = Reader(inference_threads=2)
+        bot = Mock(r=reader, last_im=frame, last_frame_at=100)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        intent = {"at": 96.0, "queue_id": "upper_left", "troop": "Guardian", "quantity": 50,
+                  "training_position": [1018, 445], "training_stock_before": 1879}
+        expected = {"id": "upper_left", "state": "busy", "remaining_seconds": 61,
+                    "job_id": "upper_left:96.000000", "troop": "Guardian", "quantity": 50}
+        self.assertEqual(driver.conscript_receipt(frame, intent)["job"], expected)
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "queue_id": "upper_right"}))
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "quantity": 51}))
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "training_stock_before": 6336}))
+        bot.tap.assert_not_called()
+
     @unittest.skipUnless(os.getenv("RTW_GUARDIAN_EXACT_FIXTURES") and os.getenv("RTW_MAINTENANCE_FIXTURES"),
                          "saved exact Guardian draft and named comparison portraits were not supplied")
     def test_exact_guardian_quote_refuses_a_same_stock_herald_and_accepts_the_matching_receipt(self):

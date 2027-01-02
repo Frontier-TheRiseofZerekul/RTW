@@ -11,7 +11,7 @@ from maintenance import apothecary_due, eligible_treatment, training_units_remai
 from maintenance_flow import LEVY_QUEUE, native_refill_enabled, native_refill_limits, proposal, return_job_identity
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
-    conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
+    conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_progress_rows, training_quote,
     treatment_command_units, treatment_plus_button, treatment_row_geometry, troop_label,
 )
 from navigation import conscript_discard
@@ -1562,13 +1562,23 @@ class GameMaintenance:
         slot = state["running_slots"].get(intent["queue_id"]) if state else None
         if slot is None or slot["remaining_seconds"] <= 0:
             return None
-        anchor = self.training_reserve_anchor(con, intent["training_position"], intent["training_stock_before"])
+        portrait = conscript_queue_troop(con, intent["queue_id"])
+        if portrait is not None and portrait != troop_key(intent["troop"]):
+            return None
+        roster = self.reader.read(con, 95, 100, 1395, 573)
+        anchor = reserve_near(roster, intent["training_position"], intent["training_stock_before"],
+                              read_label=lambda *box: self.reader.read(con, *box))
         if anchor is None:
             return None
         x, y = anchor
-        tokens = self.reader.read(con, x - 40, y - 82, x + 148, y - 10)
-        matched_timer = any(self.reader.display_seconds(text) == slot["remaining_seconds"] for text, _, _ in tokens)
-        if not training_progress(tokens, intent["quantity"]) or not matched_timer:
+        left, top, right, bottom = x - 40, y - 82, x + 148, y - 10
+        row = [token for token in roster if left <= token[1] <= right and top <= token[2] <= bottom]
+        # Retain the wide reader's intact +N/total when the narrow crop
+        # joins the adjacent hourglass icon to that field.
+        if portrait is None or not training_progress_rows(row):
+            row = self.reader.read(con, left, top, right, bottom)
+        timers = [self.reader.display_seconds(text) for text, _, _ in row]
+        if not training_progress(row, intent["quantity"]) or timers.count(slot["remaining_seconds"]) != 1:
             return None
         job = self.busy_job(intent["queue_id"], slot["remaining_seconds"])
         job.update(job_id=f"{intent['queue_id']}:{intent['at']:.6f}", troop=intent["troop"], quantity=intent["quantity"])
