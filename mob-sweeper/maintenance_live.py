@@ -258,9 +258,61 @@ class GameMaintenance:
         if route is None or not self.bot.is_current_frame(frame):
             return None
         return {"panel": "returning_army", "observed_at": self.bot.last_frame_at, **route,
-                "needed": ["verified non-spending navigation to the return-speedup menu",
-                           "exact owned item name, count, duration and zero-gem quote",
-                           "matching countdown reduction and inventory decrement"]}
+                "needed": ["exact native offer and wallet or item inventory",
+                           "matching countdown reduction or arrival and payment receipt"]}
+
+    @staticmethod
+    def return_speedup_entry(frame):
+        """Match the two chevron tips in the focused card's right-hand control."""
+        if not isinstance(frame, np.ndarray):
+            return None
+        h, w = frame.shape[:2]
+        patch = frame[round(82 * h / 360):round(101 * h / 360),
+                      round(607 * w / 640):round(631 * w / 640)]
+        if patch.size == 0:
+            return None
+        patch = cv2.resize(patch, (24, 19), interpolation=cv2.INTER_AREA)
+        bright = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) >= 138
+        _, _, stats, _ = cv2.connectedComponentsWithStats(bright.astype(np.uint8))
+        marks = [(x, y, width, height) for x, y, width, height, area in stats[1:]
+                 if 2 <= x <= 7 and 1 <= y <= 5 and 14 <= width <= 21 and 10 <= height <= 17
+                 and 65 <= area <= 170]
+        if len(marks) != 1:
+            return None
+        top_tip = bright[3:6, :].any(axis=0).nonzero()[0]
+        middle_tip = bright[7:12, :].any(axis=0).nonzero()[0]
+        bottom_tip = bright[12:16, :].any(axis=0).nonzero()[0]
+        if (top_tip.size and middle_tip.size and bottom_tip.size
+                and middle_tip[-1] >= max(top_tip[-1], bottom_tip[-1]) + 2):
+            return (620 / 640, 91 / 360)
+        return None
+
+    def inspect_recall_offer(self, commander, expected, portrait):
+        """Open the observed return-speedup control and retain the native offer before any use."""
+        route = self.inspect_recall(commander, expected, portrait)
+        if route is None:
+            return None
+        frame = self.frame()
+        entry = self.return_speedup_entry(frame)
+        if entry is None or not self.bot.is_current_frame(frame):
+            return route
+        self.bot.annotate_decision_frame(frame, "return_quote_source", **route)
+        self.bot.tap(entry, verified_frame=frame)
+        self.opened = "return speedup offer"
+        for _ in range(2):
+            offer = self.bot.shot()
+            tokens = self.reader.read(offer, 338, 108, 1214, 770)
+            evidence = [{"text": text, "position": [round(x), round(y)]} for text, x, y in tokens]
+            self.bot.annotate_decision_frame(offer, "return_offer", text=evidence)
+        return {**route, "panel": "return_speedup_offer", "offer_text": evidence}
+
+    def restore_after_recall_survey(self):
+        """Recover with a recognized Back control or a fully visible map."""
+        frame = self.frame()
+        if self.reader.world_map_menu_visible(frame) and self.accept_already_on_map(frame):
+            return True
+        restored = self.bot.recover_with_visible_back(frame)
+        return restored is not None and bool(self.accept_already_on_map(restored))
 
     def open_conscript(self, frame):
         button = self.text(frame, "Conscript", (1250, 766, 1425, 815))
@@ -526,20 +578,19 @@ class GameMaintenance:
             self.bot.observe_event("treatment_native_select_all_verified",
                                    named_command_units=observed_weight, displayed_command_points=capacity["used"])
         unaffordable = {}
-        if "grain" in settings.get("max_resource_spend", {}):
-            spent = self.bot.maintenance.totals(self.bot.plan["session_id"])["heal_spend"]
-            budget = treatment_grain_budget(settings, price[1], spent)
-            if budget == 0:
-                return self.defer("no grain available for treatment within the reserve and session limits", 180)
-            if budget < price[0]:
-                full_grain = price[0]
-                fitted = self.fit_affordable_treatment(frame, rows, selected, budget, full_grain)
-                if isinstance(fitted, str):
-                    return self.defer(fitted, 180)
-                frame, selected, draft, price, action = fitted
-                if self.reader.apothecary_capacity(frame) != capacity:
-                    return self.defer("Apothecary occupancy changed during affordable selection", 180)
-                unaffordable["unaffordable_full_grain"] = full_grain
+        spent = self.bot.maintenance.totals(self.bot.plan["session_id"])["heal_spend"]
+        budget = treatment_grain_budget(settings, price[1], spent)
+        if not budget:
+            return self.defer("no grain available for treatment within the reserve and session limits", 180)
+        if budget < price[0]:
+            full_grain = price[0]
+            fitted = self.fit_affordable_treatment(frame, rows, selected, budget, full_grain)
+            if isinstance(fitted, str):
+                return self.defer(fitted, 180)
+            frame, selected, draft, price, action = fitted
+            if self.reader.apothecary_capacity(frame) != capacity:
+                return self.defer("Apothecary occupancy changed during affordable selection", 180)
+            unaffordable["unaffordable_full_grain"] = full_grain
         if action is None:
             return self.defer("verified Treat action unavailable")
         units = sum(selected.values())

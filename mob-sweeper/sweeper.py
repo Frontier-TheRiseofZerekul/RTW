@@ -36,7 +36,7 @@ from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFIC
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals,
-                    roster_status, selection_lists, target_score, troop_key)
+                    roster_status, selection_lists, target_commander_allowed, target_score, troop_key)
 from troop_catalog import COMMAND_UNITS_PER_POINT, TEST5_BUILD, load_test5_catalog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1650,12 +1650,14 @@ class Sweeper:
         self.input_seconds = 0.0
         self.phase_metrics = {}
         self.previous_input = None
+        self.last_workflow_check = self.last_game_input = self.monotonic()
         self.frame_current = False
         self.completion_polls = {}
         self.march_rail_due = {}
         self.maintenance_return_windows = {}
         self.early_return_focus = set()
         self.focused_return_orders = set()
+        self.recall_offer_checks = set()
         self.selected_army_frame = None
         self.selected_army_rows = ()
         self.report_opens = 0
@@ -1835,6 +1837,7 @@ class Sweeper:
         if self.previous_input is not None:
             self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
         self.previous_input = invoked
+        self.last_game_input = self.monotonic()
         prior_frame_current = self.frame_current
         self.frame_current = False
         try:
@@ -2044,6 +2047,7 @@ class Sweeper:
                                 "refilled_troops": maintenance_totals.get("refill_units"),
                                 "speedups_used": maintenance_totals.get("speedups"),
                                 "return_speedups_used": maintenance_totals.get("recall_speedups"),
+                                "return_gems_spent": maintenance_totals.get("recall_gems"),
                                 "return_speedup_status": (
                                     "adapter unavailable" if self.plan.get("recall_speedups", {}).get("enabled")
                                     and (not self.maintenance_driver or "recall_speedup" not in self.maintenance_driver.kinds)
@@ -2645,17 +2649,25 @@ class Sweeper:
                 return True
         return False
 
-    def probe_nearby_after_empty(self, upper):
-        """Try one nearby Mobs origin after a verified local query returns no candidates."""
+    def probe_nearby_after_empty(self, upper, *, exhausted_origin=None):
+        """Try a distinct nearby Mobs origin after a verified query yields no usable candidates."""
         now = self.now()
         frame = self.last_im
-        if (self.local_home is None or now < self.next_local_empty_recovery
-                or not self.is_current_frame(frame) or self.search_scene(frame) != "search"):
+        if self.local_home is None or now < self.next_local_empty_recovery or not self.is_current_frame(frame):
+            return None
+        if exhausted_origin is not None and self.search_scene(frame) == "map":
+            if self.open_search(upper, frame=frame) is None:
+                return None
+            frame = self.last_im
+        if self.search_scene(frame) != "search":
             return None
         _, origin, _, _ = self.r.panel(frame)
         if not self.local_scope_allows(origin):
             return None
         self.next_local_empty_recovery = now + self.cfg["empty_spot_retry_minutes"] * 60
+        if exhausted_origin is not None and origin != exhausted_origin:
+            self.log(f"Search results used; trying native scope now centered at {origin}")
+            return self.probe("current", upper)
         frame = self.leave_known_screen(frame)
         if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
             return None
@@ -3030,6 +3042,14 @@ class Sweeper:
                             queue.insert(0, ("current", upper))
                             continue
                     return
+                if (a == "current" and self.search_remaining == 0 and not self.scheduled_work_due()
+                        and self.local_home is not None and self.can_inspect_sweeps()):
+                    with self.watch_screen("search next eligible scope", 27):
+                        nearby = self.probe_nearby_after_empty(top, exhausted_origin=result[1])
+                    if nearby and self.search_result and self.search_result[:2] not in examined_scopes:
+                        _, origin, _, count = self.search_result
+                        self.log(f"Search continued to {count} result(s) from {origin}")
+                        self.search_issue = yield from self.search_candidates("current", self.search_result, tried)
 
     def record_search_probe_failure(self):
         if self.search_probe_empty:
@@ -3186,6 +3206,8 @@ class Sweeper:
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
+        if mob and not target_commander_allowed(self.plan, mob[2], row["name"]):
+            return None, "commander is excluded from this mob type"
         if not self.once and any(normalized(job["commander"]) == normalized(row["name"])
                                  for job in self.plan.get("outfit", ())):
             return None, "legacy outfit requires verified exact refill"
@@ -4267,6 +4289,38 @@ class Sweeper:
                      and not occupied(self.journal["marches"], commander=name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
+    def observe_unqualified_recall_offer(self):
+        """Collect one real offer when the explicitly enabled adapter needs UI evidence."""
+        driver = self.maintenance_driver
+        if (self.once or not self.observer or not self.plan.get("recall_speedups", {}).get("enabled")
+                or driver is None or "recall_speedup" in driver.kinds or self.maintenance.pending
+                or not hasattr(driver, "inspect_recall_offer")):
+            return False
+        for order in self.current_return_orders().values():
+            attempt = order["attempted_at"]
+            if attempt in self.recall_offer_checks:
+                continue
+            self.recall_offer_checks.add(attempt)
+            expected = {"origin": order["coordinates"], "destination": order["home"]}
+            try:
+                with self.watch_screen("observe native return offer", 7):
+                    seen = driver.inspect_recall_offer(order["commander"], expected, order.get("shortcut_portrait"))
+            except ScreenStalled:
+                seen = None
+            if seen and seen["panel"] == "return_speedup_offer":
+                self.retain_decision_evidence("recall-survey", "native return offer observed before payment",
+                                              commander=order["commander"], route=expected)
+                self.report("Native return offer captured; no speedup submitted")
+                if not driver.restore_after_recall_survey():
+                    self.report("Native return offer captured; safe map exit could not be verified")
+                    self.finished_once, self.exit_code = True, 1
+                return True
+            if driver.opened == "return speedup offer" and not driver.restore_after_recall_survey():
+                self.report("Return offer timed out; safe map exit could not be verified")
+                self.finished_once, self.exit_code = True, 1
+                return True
+        return False
+
     def current_return_routes(self):
         return {name: {"origin": order["coordinates"], "destination": order["home"]}
                 for name, order in self.current_return_orders().items()}
@@ -4777,7 +4831,23 @@ class Sweeper:
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
         if due:
             seconds = min(seconds, max(0, min(due) - self.now()))
+        seconds = min(seconds, max(0, self.workflow_check_at() - self.monotonic()))
         return self.nap(seconds)
+
+    def workflow_check_at(self):
+        return max(self.last_game_input, self.last_workflow_check) + 10
+
+    def refresh_stalled_workflow(self):
+        """Wake the scheduler from a long idle without issuing an input to test readiness."""
+        if self.monotonic() < self.workflow_check_at():
+            return
+        self.action_allowed()
+        frame = self.last_im if self.has_fresh_frame() else self.shot()
+        scene = self.search_scene(frame)
+        self.last_workflow_check = self.monotonic()
+        self.observe_scene(frame, scene)
+        self.observe_march_rail_due()
+        self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without an input")
 
     def cycle(self):
         self.reload()
@@ -4792,6 +4862,7 @@ class Sweeper:
             self.report("pending maintenance belongs to another emulator")
             self.finished_once, self.exit_code = True, 1
             return
+        self.refresh_stalled_workflow()
         pending = self.journal["pending"]
         if pending is not None:
             self.reconcile_dispatch(pending, isolate=not self.once)
@@ -4810,6 +4881,8 @@ class Sweeper:
                 self.report("battle verified")
                 return
             must_wait = not self.can_inspect_sweeps() or self.once
+        if self.observe_unqualified_recall_offer():
+            return
         self.start_session()
         self.restore_search()
         limit = self.cap_reason()

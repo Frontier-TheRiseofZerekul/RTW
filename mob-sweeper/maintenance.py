@@ -87,7 +87,8 @@ def validate_maintenance(plan):
         troop_override(base, override)
 
     recall = plan.get("recall_speedups", {})
-    fields(recall, {"enabled", "min_remaining_seconds", "max_item_seconds", "priorities",
+    fields(recall, {"enabled", "instant", "gems_enabled", "max_gems_per_session",
+                    "min_remaining_seconds", "max_item_seconds", "priorities",
                     "keep_items", "max_items_per_session", "commanders"}, "recall_speedups")
     validate_recall_rules({key: value for key, value in recall.items() if key != "commanders"})
     overrides = recall.get("commanders", {})
@@ -100,9 +101,6 @@ def validate_maintenance(plan):
         raise ValueError("recall_speedups.commanders repeats a commander")
     if recall.get("enabled"):
         text(plan.get("session_id"), "recall speedups require a session_id")
-        required = {"min_remaining_seconds", "max_item_seconds", "priorities", "keep_items", "max_items_per_session"}
-        if not required <= recall.keys() or not recall["priorities"]:
-            raise ValueError("recall speedups require a timer threshold, ordered items, reserves and a session limit")
 
     training = plan.get("training", {})
     fields(training, {"enabled", "include", "exclude", "quantities", "auto_fill", "priorities", "queues",
@@ -180,15 +178,19 @@ def choose_levy(settings, observed, totals):
 
 
 def validate_recall_rules(rules, override=False):
-    allowed = {"enabled", "min_remaining_seconds", "max_item_seconds", "priorities", "keep_items"}
-    fields(rules, allowed if override else {*allowed, "max_items_per_session"}, "recall speedups")
+    allowed = {"enabled", "instant", "gems_enabled", "min_remaining_seconds", "max_item_seconds", "priorities", "keep_items"}
+    fields(rules, allowed if override else {*allowed, "max_items_per_session", "max_gems_per_session"}, "recall speedups")
     enabled(rules.get("enabled", False), "recall speedups.enabled")
+    for key in ("instant", "gems_enabled"):
+        if key in rules:
+            enabled(rules[key], f"recall speedups.{key}")
     for key in ("min_remaining_seconds", "max_item_seconds"):
         if key in rules:
             integer(rules[key], 1, 604800, key)
-    for key in ("keep_items", "max_items_per_session"):
-        if key in rules:
-            integer(rules[key], 0, 100000, key)
+    integer(rules.get("keep_items", 0), 0, 100000, "keep_items")
+    for key in ("max_items_per_session", "max_gems_per_session"):
+        if rules.get(key) is not None and (type(rules[key]) is not int or rules[key] < 0):
+            raise ValueError(f"recall speedups.{key} must be a nonnegative integer or null")
     priorities = rules.get("priorities", [])
     if not isinstance(priorities, list):
         raise ValueError("recall speedup priorities must be a list of owned item names")
@@ -201,12 +203,19 @@ def validate_recall_rules(rules, override=False):
 def recall_rules(config, commander):
     override = next((row for name, row in config.get("commanders", {}).items()
                      if normalized(name) == normalized(commander)), {})
-    allowed = {normalized(name) for name in config["priorities"]}
-    priorities = [name for name in override.get("priorities", config["priorities"]) if normalized(name) in allowed]
-    return {"enabled": override.get("enabled", True), "priorities": priorities,
-            "min_remaining_seconds": max(config["min_remaining_seconds"], override.get("min_remaining_seconds", 1)),
-            "max_item_seconds": min(config["max_item_seconds"], override.get("max_item_seconds", config["max_item_seconds"])),
-            "keep_items": max(config["keep_items"], override.get("keep_items", 0))}
+    base_priorities = config.get("priorities", [])
+    allowed = {normalized(name) for name in base_priorities}
+    priorities = [name for name in override.get("priorities", base_priorities)
+                  if not allowed or normalized(name) in allowed]
+    instant = override.get("instant", config.get("instant", "min_remaining_seconds" not in config
+                                                 and "min_remaining_seconds" not in override))
+    return {"enabled": override.get("enabled", True), "priorities": priorities, "instant": instant,
+            "gems_enabled": config.get("gems_enabled", False) and override.get("gems_enabled", True),
+            "restrict_items": bool(base_priorities or override.get("priorities")),
+            "min_remaining_seconds": (1 if instant else max(config.get("min_remaining_seconds", 1),
+                                                              override.get("min_remaining_seconds", 1))),
+            "max_item_seconds": min(config.get("max_item_seconds", 604800), override.get("max_item_seconds", 604800)),
+            "keep_items": max(config.get("keep_items", 0), override.get("keep_items", 0))}
 
 
 def choose_owned_recall_item(rules, inventory, remaining_seconds):
@@ -214,16 +223,20 @@ def choose_owned_recall_item(rules, inventory, remaining_seconds):
     if (not rules["enabled"] or type(remaining_seconds) is not int
             or remaining_seconds < rules["min_remaining_seconds"] or not isinstance(inventory, dict)):
         return None
-    maximum = min(remaining_seconds, rules["max_item_seconds"])
-    for item in rules["priorities"]:
-        entry = inventory.get(item)
-        if not isinstance(entry, dict):
-            continue
-        count, seconds = entry.get("count"), entry.get("seconds")
-        if (type(count) is int and count > rules["keep_items"]
-                and type(seconds) is int and 0 < seconds <= maximum):
-            return item, count, seconds
-    return None
+    eligible = {}
+    if len({normalized(item) for item in inventory}) != len(inventory):
+        return None
+    for item, entry in inventory.items():
+        if isinstance(entry, dict):
+            count, seconds = entry.get("count"), entry.get("seconds")
+            if (type(count) is int and count > rules["keep_items"]
+                    and type(seconds) is int and 0 < seconds <= rules["max_item_seconds"]):
+                eligible[normalized(item)] = (item, count, seconds)
+    if rules.get("restrict_items", bool(rules["priorities"])):
+        return next((eligible[key] for item in rules["priorities"] if (key := normalized(item)) in eligible), None)
+    return min(eligible.values(), key=lambda item: (item[2] < remaining_seconds,
+                                                   abs(remaining_seconds - item[2]), normalized(item[0])),
+               default=None)
 
 
 def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):
@@ -383,12 +396,12 @@ def eligible_treatment(config, name):
 
 
 def treatment_grain_budget(config, balance, spent):
-    """Return the spendable grain under both the resource and session limits."""
+    """Return spendable grain from the verified wallet, honoring any configured cap."""
     cap = config.get("max_resource_spend", {}).get("grain")
-    if type(balance) is not int or type(cap) is not int:
+    if type(balance) is not int:
         return None
-    return max(0, min(balance - config.get("reserves", {}).get("grain", 0),
-                      cap - spent.get("grain", 0)))
+    available = balance - config.get("reserves", {}).get("grain", 0)
+    return max(0, available if cap is None else min(available, cap - spent.get("grain", 0)))
 
 
 def choose_healing(config, observation, spent, used_speedups):
@@ -411,10 +424,10 @@ def choose_healing(config, observation, spent, used_speedups):
     if not costs or type(amount) is not int or amount <= 0:
         return None
     for key, cost in costs.items():
+        cap = config.get("max_resource_spend", {}).get(key)
         if (type(cost) is not int or cost < 0 or type(resources.get(key)) is not int
-                or key not in config["max_resource_spend"]
                 or resources[key] - cost < config.get("reserves", {}).get(key, 0)
-                or spent.get(key, 0) + cost > config["max_resource_spend"][key]):
+                or (cap is not None and spent.get(key, 0) + cost > cap)):
             return None
     return {"action": "heal", "units": amount, "spend": costs}
 

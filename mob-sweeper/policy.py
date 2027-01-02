@@ -1,5 +1,6 @@
 """Deterministic selection, evidence gates and sweep telemetry."""
 import math
+import re
 import unicodedata
 
 from control import fields, integer, text
@@ -23,6 +24,26 @@ def normalized(name):
 def troop_key(name):
     key = normalized(name)
     return "guardian" if key == "guardians" else key
+
+
+def mob_type_matches(mob, mob_type):
+    mob_words = " " + " ".join(re.findall(r"[^\W_]+", normalized(mob))) + " "
+    words = " ".join(re.findall(r"[^\W_]+", normalized(mob_type)))
+    return bool(words and f" {words} " in mob_words)
+
+
+def target_commander_allowed(plan, mob, commander):
+    """Every matching mob rule must permit the exact selected commander."""
+    name = normalized(commander)
+    for mob_type, rule in plan.get("safety", {}).get("target_commanders", {}).items():
+        if mob_type_matches(mob, mob_type) and name not in {normalized(item) for item in rule["commanders"]}:
+            return False
+    auto = plan.get("selection", {}).get("auto", {})
+    named = next((row for row in plan.get("sweep", []) if normalized(row["commander"]) == name), {})
+    allowed = named.get("mob_include", auto.get("mob_include", []))
+    excluded = named.get("mob_exclude", auto.get("mob_exclude", []))
+    return (not any(mob_type_matches(mob, kind) for kind in excluded)
+            and (not allowed or any(mob_type_matches(mob, kind) for kind in allowed)))
 
 
 def enabled(value, label):
@@ -124,7 +145,8 @@ def check_policy(plan, check_sweep_rule):
         if "max_total_commanders" not in selection:
             raise ValueError("auto_fill requires max_total_commanders or explicit null for unlimited")
         auto = selection.get("auto", {})
-        fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "min_troops", "max_march_minutes", "avoid"}, "selection.auto")
+        fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "min_troops", "max_march_minutes",
+                      "avoid", "mob_include", "mob_exclude"}, "selection.auto")
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
         current_army = {"max_defender_power", "min_power_percent_of_defender", "allowed_difficulties"}
@@ -161,7 +183,24 @@ def check_policy(plan, check_sweep_rule):
     fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
                     "max_session_losses", "max_defender_power", "min_power_percent_of_defender",
                     "allowed_difficulties", "difficulty_filter_enabled", "difficulty_mode",
-                    "min_mob_level", "max_mob_level"}, "safety")
+                    "min_mob_level", "max_mob_level", "target_commanders"}, "safety")
+    target_rules = safety.get("target_commanders", {})
+    if not isinstance(target_rules, dict):
+        raise ValueError("target commander rules must map mob names to commander lists")
+    keys = set()
+    for mob_type, rule in target_rules.items():
+        tokens = tuple(re.findall(r"[^\W_]+", normalized(mob_type)))
+        if not tokens or tokens in keys:
+            raise ValueError("target commander rules contain a blank or duplicate mob name")
+        keys.add(tokens)
+        fields(rule, {"commanders"}, mob_type)
+        names = rule.get("commanders")
+        if not isinstance(names, list) or not names:
+            raise ValueError(f"{mob_type} must have at least one allowed commander")
+        for name in names:
+            text(name, f"{mob_type} allowed commander")
+        if len({normalized(name) for name in names}) != len(names):
+            raise ValueError(f"{mob_type} repeats an allowed commander")
     enabled(difficulty_filter_enabled(plan), "difficulty_filter_enabled")
     if "difficulty_mode" in safety and safety["difficulty_mode"] not in (*DIFFICULTY_MODES, LEGACY_DIFFICULTY_MODE):
         raise ValueError("Invalid global difficulty mode")
@@ -238,8 +277,6 @@ def check_policy(plan, check_sweep_rule):
         treatment_names.append(troops)
     if treatment_names[0] & treatment_names[1]:
         raise ValueError("apothecary includes and excludes the same troop type")
-    if apothecary.get("enabled") and not apothecary.get("max_resource_spend"):
-        raise ValueError("automatic healing requires explicit resource spend caps")
     if "threshold_percent" in apothecary:
         integer(apothecary["threshold_percent"], 0, 100, "threshold_percent")
     if apothecary.get("enabled") and "threshold_percent" not in apothecary:

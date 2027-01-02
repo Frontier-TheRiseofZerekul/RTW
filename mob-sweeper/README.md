@@ -163,7 +163,9 @@ The settlement's **Gold Levy** entry is visible in the saved game screens. The c
 
 The Commanders tab and JSON plan expose the optional Return march speedups settings. They are off by default. Set a minimum remaining return time, a maximum item duration, an ordered list of exact owned item names, a reserve per item type, and a total item limit for the session. A commander override can disable speedups, restrict or reorder the allowed items, and tighten the threshold or reserve. Enabled plans need a session ID. The runner skips the option with a clear status when the live adapter is unavailable.
 
-The supervised `--survey-recall` run saves the current returning army and its exact route and timer in `.tmp/decision-evidence/recall-survey.zip`. Keep the archive private. The live speedup controls still need an observed item menu and an applied receipt. The shared controller requires an explicit zero-gem quote for one owned item and verifies the exact return countdown and inventory change before recording use.
+Return settings accept separate `max_items_per_session` and `max_gems_per_session` limits. A blank or `null` limit is unlimited. `gems_enabled` defaults to false, and `instant` starts eligibility as soon as a return is verified. The controller prioritizes an eligible owned item over gems. The native offer survey saves its private evidence under `.tmp/decision-evidence/recall-survey.zip`. Live payment remains unavailable until the native offer and receipt can be verified.
+
+Per-commander sweep rules support `mob_include` and `mob_exclude`. An empty include list allows all unexcluded mobs. Exclusions take priority. Use `safety.target_commanders` to restrict a mob type to named commanders even when new commanders join the automatic roster. For example, `"target_commanders": {"Mumakil": {"commanders": ["Aragorn II, King of Men"]}}` reserves Mûmakil targets for the King and leaves his other targets available.
 
 ## Reports, recovery, and performance
 

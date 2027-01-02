@@ -346,8 +346,43 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.journal().reconcile(driver), "pending maintenance receipt was already recorded")
         self.assertEqual(self.journal().totals("test")["recall_speedups"], 1)
         self.assertEqual(driver.inputs, ["recall_speedup"])
+        validate_plan({**PLAN, "recall_speedups": {"enabled": True}})
         with self.assertRaises(ValueError):
-            validate_plan({**PLAN, "recall_speedups": {"enabled": True}})
+            validate_plan({**PLAN, "session_id": None, "recall_speedups": {"enabled": True}})
+
+    def test_instant_recall_uses_owned_items_first_and_checks_gems_independently(self):
+        from maintenance_flow import confirmation, empty_totals, proposal
+
+        plan = {**PLAN, "selection": {"include": ["Isildur"]},
+                "recall_speedups": {"enabled": True, "instant": True, "gems_enabled": True,
+                                    "max_items_per_session": None, "max_gems_per_session": None}}
+        validate_plan(plan)
+        job = {"id": "return", "job_id": "return-2", "state": "returning", "remaining_seconds": 12,
+               "origin": [120, 340], "destination": [500, 600]}
+        quote = {"ready": True, "job": job, "commander": "Isildur", "observed_at": 1000,
+                 "inventory_complete": True, "eligible_items": {"Return 1m": {"count": 2, "seconds": 60}},
+                 "uses_owned_item": False, "instant_return": True, "gems_owned": 40, "gem_cost": 7}
+        totals = {**empty_totals(), "recall_speedups": 1000, "recall_gems": 90}
+        self.assertIsNone(proposal("recall_speedup", plan, quote, totals))
+        owned = {**quote, "uses_owned_item": True, "gem_cost": 0,
+                 "item": "Return 1m", "owned_speedups": 2, "item_seconds": 60}
+        self.assertEqual(proposal("recall_speedup", plan, owned, totals)["item"], "Return 1m")
+        plan["recall_speedups"]["max_items_per_session"] = 1000
+        self.assertIsNone(proposal("recall_speedup", plan, owned, totals))
+        plan["recall_speedups"]["max_gems_per_session"] = 96
+        self.assertIsNone(proposal("recall_speedup", plan, quote, totals))
+        plan["recall_speedups"]["max_gems_per_session"] = None
+        for override in ({"inventory_complete": False}, {"gems_owned": 6}, {"gem_cost": 0}):
+            self.assertIsNone(proposal("recall_speedup", plan, {**quote, **override}, totals))
+        intent = {**proposal("recall_speedup", plan, quote, totals), "kind": "recall_speedup", "at": 1000}
+        proof = {**quote, "gems_owned": 33, "observed_at": 1001,
+                 "job": {**job, "state": "arrived", "remaining_seconds": 0},
+                 "applied": {"id": "instant-return-2", "job_id": job["job_id"], "payment": "gems", "gem_cost": 7}}
+        self.assertEqual(confirmation(intent, proof), {"application_id": "instant-return-2",
+                                                      "remaining_seconds": 0, "gems_spent": 7})
+        self.assertIsNone(confirmation(intent, {**proof, "gems_owned": 32}))
+        plan["recall_speedups"]["gems_enabled"] = False
+        self.assertIsNone(proposal("recall_speedup", plan, quote, totals))
 
     def test_each_action_records_exact_proof_and_preserves_budgets_after_restart(self):
         cases = [("training", TRAINING, TRAINING_PROOF), ("refill", REFILL, REFILL_PROOF),
@@ -363,7 +398,7 @@ class FlowTests(unittest.TestCase):
                     self.assertIn("outside plan limits", self.step(kind, driver))
                     self.assertEqual(driver.inputs, [kind])
         self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1, "recall_speedups": 0,
-                         "levy_claims": 0, "levy_gold": 0, "levy_gems": 0,
+                         "levy_claims": 0, "levy_gold": 0, "levy_gems": 0, "recall_gems": 0,
                          "trained": {"Militia": 4}, "training_spend": {"grain": 12}, "heal_spend": {"grain": 8}})
 
     def test_unknown_preview_malformed_budget_or_wrong_selection_never_submits(self):

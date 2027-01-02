@@ -213,7 +213,7 @@ def check_row(row, key):
         "max_march_minutes": (1, 1440),
     }
     allowed = ({"commander", "units"} if key == "outfit"
-               else {"commander", "avoid", "allowed_difficulties", "difficulty_mode", *bounds})
+               else {"commander", "avoid", "mob_include", "mob_exclude", "allowed_difficulties", "difficulty_mode", *bounds})
     fields(row, allowed, f"{key} entry")
     text(row.get("commander"), "commander")
     if key == "outfit":
@@ -229,11 +229,12 @@ def check_row(row, key):
             integer(row[name], minimum, maximum, name)
     if row.get("min_level", 1) > row.get("max_level", 99):
         raise ValueError("min_level exceeds max_level")
-    avoid = row.get("avoid", [])
-    if not isinstance(avoid, list):
-        raise ValueError("avoid must be an array")
-    for name in avoid:
-        text(name, "mob name")
+    for key in ("avoid", "mob_include", "mob_exclude"):
+        names = row.get(key, [])
+        if not isinstance(names, list):
+            raise ValueError(f"{key} must be an array")
+        for name in names:
+            text(name, "mob name")
 
 
 def read_object(path, default):

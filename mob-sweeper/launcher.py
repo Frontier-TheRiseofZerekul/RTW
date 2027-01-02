@@ -271,7 +271,7 @@ class Table(ttk.Frame):
         elif self.kind == "rows":
             fields, values = self.spec, old or {}
         else:
-            scalar = {"names": "text", "commanders": "commander", "troops": "troop",
+            scalar = {"names": "text", "commanders": "commander", "troops": "troop", "mob_types": "mob_type",
                       "difficulty": "known_difficulty", "outcomes": "outcome"}[self.kind]
             fields, values = {"name": ("Name", scalar)}, {"name": old or ""}
 
@@ -363,7 +363,7 @@ class Form(ttk.Frame):
         for row, (key, item) in enumerate(fields.items(), 1):
             label, kind, *spec = item
             choices_for_value = spec[0] if kind == "choice" else None
-            if kind in ("commander", "troop", "verified_troop"):
+            if kind in ("commander", "troop", "verified_troop", "mob_type"):
                 choices_for_value = choices(kind)
             elif kind == "ratio_basis":
                 choices_for_value = list(RATIO_LABELS.values())
@@ -374,7 +374,7 @@ class Form(ttk.Frame):
             if kind == "difficulty_override":
                 widget = DifficultyOverride(self, change)
                 variable = None
-            elif kind in {*MAPPED_TABLES, "rows", "names", "commanders", "troops", "difficulty", "outcomes"}:
+            elif kind in {*MAPPED_TABLES, "rows", "names", "commanders", "troops", "mob_types", "difficulty", "outcomes"}:
                 widget = Table(self, kind, spec[0] if spec else None, choices, change, troop_context)
                 variable = None
             elif kind == "bool":
@@ -390,6 +390,12 @@ class Form(ttk.Frame):
                 elif choices_for_value is not None:
                     state = "readonly" if kind in ("choice", "known_difficulty", "outcome", "verified_troop", "ratio_basis") else "normal"
                     widget = ttk.Combobox(self, values=["", *choices_for_value], textvariable=variable, state=state)
+                    if kind == "mob_type":
+                        def filter_mobs(_, selected=variable, dropdown=widget, choices=tuple(choices_for_value)):
+                            needle = normalized(selected.get())
+                            dropdown.configure(values=tuple(name for name in choices if needle in normalized(name)))
+
+                        widget.bind("<KeyRelease>", filter_mobs)
                 elif kind == "int":
                     widget = ttk.Spinbox(self, textvariable=variable, from_=0, to=1_000_000_000, width=12)
                 else:
@@ -408,11 +414,25 @@ class Form(ttk.Frame):
             self.controls[key] = kind, variable, widget
         if has_troops and troop_context is not None:
             troop_context.troop_forms.add(self)
+        self.mob_rule_feedback = None
+        if {"mob_include", "mob_exclude"} <= self.controls.keys():
+            self.mob_rule_feedback = ttk.Label(self, wraplength=525)
+            self.mob_rule_feedback.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="w")
+            self.show_mob_conflicts()
 
     def field_changed(self, change):
         change()
+        self.show_mob_conflicts()
         if not self.loading and self.troop_context is not None and "manual" in self.controls and "ratios" in self.controls:
             self.refresh_troops()
+
+    def show_mob_conflicts(self):
+        feedback = getattr(self, "mob_rule_feedback", None)
+        if feedback is not None:
+            included = {normalized(name): name for name in self.controls["mob_include"][2].get()}
+            excluded = {normalized(name) for name in self.controls["mob_exclude"][2].get()}
+            conflict = ", ".join(included[key] for key in sorted(included.keys() & excluded))
+            feedback.configure(text=f"Excluded despite being included: {conflict}" if conflict else "")
 
     def update_commander_choices(self):
         self.troop_select.configure(values=("", *self.troop_context.choices("commander")))
@@ -726,6 +746,12 @@ class Launcher:
             names.update(view["commander"] for view in self.outfit_observations.values())
             names.update(self.settings.plan.get("selection", {}).get("include", []))
             names.update(row.get("commander", "") for row in self.settings.plan.get("sweep", []) if isinstance(row, dict))
+        elif kind == "mob_type":
+            names.update(row.get("mob", "") for row in report.get("battle_receipts", []) if isinstance(row, dict))
+            names.update(self.settings.plan.get("safety", {}).get("target_commanders", {}))
+            for rule in [self.settings.plan.get("selection", {}).get("auto", {}), *self.settings.plan.get("sweep", [])]:
+                names.update(rule.get("mob_include", []))
+                names.update(rule.get("mob_exclude", []))
         else:
             names.update(report.get("reserves_last_scan", {}).keys())
             troops = self.settings.plan.get("troops", {})

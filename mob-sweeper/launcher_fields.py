@@ -11,6 +11,8 @@ RULE = {
     "min_power": ("Minimum army power", "int"),
     "max_march_minutes": ("Maximum march minutes", "int"),
     "avoid": ("Avoid mob types", "names"),
+    "mob_include": ("Included mob types (empty allows all)", "mob_types"),
+    "mob_exclude": ("Excluded mob types (exclusions take priority)", "mob_types"),
 }
 NAMED_RULE = {
     "commander": ("Commander", "commander"),
@@ -31,7 +33,9 @@ TROOP_FIELDS = {
     "global_reserve": ("Total reserve floor", "int"),
 }
 RECALL_FIELDS = {
-    "enabled": ("Allow owned speedups on returns", "bool"),
+    "enabled": ("Accelerate returning armies", "bool"),
+    "instant": ("Accelerate as soon as a return is verified", "bool"),
+    "gems_enabled": ("Allow gems when no eligible owned item can be used", "bool"),
     "min_remaining_seconds": ("Minimum return time (seconds)", "int"),
     "max_item_seconds": ("Maximum item duration (seconds)", "int"),
     "priorities": ("Owned items in priority order", "names"),
@@ -53,7 +57,9 @@ PAGES = {
         "selection.auto": RULE,
         " ": {"sweep": ("Per-commander sweep rules", "rows", NAMED_RULE)},
         "recall_speedups": {
-            **RECALL_FIELDS, "max_items_per_session": ("Session return speedup limit", "int"),
+            **RECALL_FIELDS,
+            "max_items_per_session": ("Owned items per session", "session_limit"),
+            "max_gems_per_session": ("Gems per session", "session_limit"),
             "commanders": ("Commander return overrides", "records", RECALL_FIELDS),
         },
     },
@@ -62,6 +68,9 @@ PAGES = {
             "difficulty_mode": ("Combat policy", "choice", COMBAT_MODE_CHOICES),
             "min_mob_level": ("Default minimum mob level", "int"),
             "max_mob_level": ("Default maximum mob level", "int"),
+            "target_commanders": ("Commander restrictions by mob type", "records", {
+                "name": ("Mob type or name", "text"), "commanders": ("Allowed commanders", "commanders"),
+            }),
             "difficulty_filter_enabled": ("Apply legacy limits when no policy is selected", "bool"),
             "allowed_difficulties": ("Legacy allowed difficulty labels", "difficulty"),
             "min_verified_battles": ("Minimum comparable battles", "int"),

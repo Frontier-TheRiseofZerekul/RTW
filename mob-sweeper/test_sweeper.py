@@ -3275,6 +3275,39 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.commit(), "skip")
         self.assertEqual(self.device.taps, [])
 
+    def test_mob_restrictions_preserve_exact_king_and_exclusion_priority(self):
+        king = "Aragorn II, King of Men"
+        plan = {**PLAN, "sweep": [*PLAN["sweep"], {"commander": king,
+                                                  "mob_include": ["Mumakil", "Fell Beast"],
+                                                  "mob_exclude": ["Fell Beast"]}],
+                "safety": {"target_commanders": {"Mumakil": {"commanders": [king]},
+                                                 "Oliphaunt": {"commanders": [king]}}}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        command = s.target_commander_allowed
+        self.assertFalse(command(plan, "Mûmakil Fort 2", "Isildur"))
+        self.assertFalse(command(plan, "Giant Oliphaunt", "Aragorn"))
+        self.assertTrue(command(plan, "Mûmakil Fort 2", king))
+        self.assertFalse(command(plan, "Fell Beast", king))
+        self.assertTrue(command(plan, "Fell Beast", "Isildur"))
+
+    def test_idle_watchdog_refreshes_the_workflow_at_ten_seconds_without_a_tap(self):
+        self.device.frame = "map"
+        self.bot.nap = Mock()
+        self.bot.observe_march_rail_due = Mock()
+        self.bot.nap_until_work(60)
+        self.bot.nap.assert_called_once_with(10)
+        self.now += 9
+        self.bot.refresh_stalled_workflow()
+        self.assertEqual(self.bot.capture_count, 0)
+        self.now += 1
+        self.bot.refresh_stalled_workflow()
+        self.assertEqual(self.bot.capture_count, 1)
+        self.bot.observe_march_rail_due.assert_called_once()
+        self.assertEqual(self.device.taps, [])
+        self.bot.refresh_stalled_workflow()
+        self.assertEqual(self.bot.capture_count, 1)
+
     def test_session_stamina_and_commander_caps_survive_restart(self):
         plan = {**PLAN, "session_id": "caps", "caps": {"max_stamina": 20},
                 "selection": {"include": ["Isildur"], "max_total_commanders": 1}}

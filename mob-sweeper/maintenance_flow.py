@@ -19,8 +19,7 @@ INTENT_FIELDS = {
     "heal": {"queue_id", "previous_job_id", "selection", "units", "spend", "duration_seconds"},
     "owned_speedup": {"queue_id", "job_id", "item", "owned_before", "item_seconds"},
     "levy": {"queue_id", "offer_id", "claims_before", "mode", "gold", "gem_cost", "gems_before"},
-    "recall_speedup": {"queue_id", "job_id", "commander", "destination", "item", "owned_before",
-                      "item_seconds", "remaining_before"},
+    "recall_speedup": {"queue_id", "job_id", "commander", "destination", "remaining_before"},
 }
 
 
@@ -209,31 +208,43 @@ def recall_preview(plan, observed, totals, subject, roster):
     if routes is not None and any(job.get(field) != routes[key][field] for field in ("origin", "destination")):
         return None
     before, destination = job.get("remaining_seconds"), job.get("destination")
-    if (not name(job.get("job_id")) or not map_point(destination)
-            or type(before) is not int or totals["recall_speedups"] >= config["max_items_per_session"]
-            or observed.get("uses_owned_item") is not True or not name(observed.get("item"))
-            or type(observed.get("gem_cost")) is not int or observed["gem_cost"] != 0):
-        return None
     rules = recall_rules(config, commander)
-    owned, seconds = observed.get("owned_speedups"), observed.get("item_seconds")
-    if type(owned) is not int or type(seconds) is not int:
+    if (not rules["enabled"] or not name(job.get("job_id")) or not map_point(destination)
+            or type(before) is not int or before < rules["min_remaining_seconds"]):
         return None
     eligible = observed.get("eligible_items")
     if not isinstance(eligible, dict) or any(not name(item) or not isinstance(data, dict)
-                                            for item, data in eligible.items()):
+                                             or type(data.get("count")) is not int or data["count"] < 0
+                                             or type(data.get("seconds")) is not int or data["seconds"] <= 0
+                                             for item, data in eligible.items()):
         return None
-    chosen = observed["item"]
-    if choose_owned_recall_item(rules, eligible, before) != (chosen, owned, seconds):
+    if len({normalized(item) for item in eligible}) != len(eligible):
         return None
     details = {"queue_id": job["id"], "job_id": job["job_id"], "commander": commander,
-               "destination": destination, "item": chosen, "owned_before": owned,
-               "item_seconds": seconds, "remaining_before": before}
+               "destination": destination, "remaining_before": before}
     if routes is not None:
         origin = job.get("origin")
         if not map_point(origin) or origin == destination:
             return None
         details["origin"] = origin
-    return details
+    cap = config.get("max_items_per_session")
+    item = (choose_owned_recall_item(rules, eligible, before)
+            if cap is None or totals["recall_speedups"] < cap else None)
+    cost = observed.get("gem_cost")
+    if item is not None:
+        offered = (observed.get("item"), observed.get("owned_speedups"), observed.get("item_seconds"))
+        if (observed.get("uses_owned_item") is not True or type(cost) is not int or cost != 0
+                or any(type(value) is not int for value in offered[1:]) or offered != item):
+            return None
+        return {**details, "item": item[0], "owned_before": item[1], "item_seconds": item[2]}
+    gems = observed.get("gems_owned")
+    cap = config.get("max_gems_per_session")
+    if (rules["gems_enabled"] and observed.get("inventory_complete") is True
+            and observed.get("uses_owned_item") is False and observed.get("instant_return") is True
+            and type(gems) is int and type(cost) is int and 0 < cost <= gems
+            and (cap is None or cost + totals.get("recall_gems", 0) <= cap)):
+        return {**details, "payment": "gems", "gem_cost": cost, "gems_before": gems}
+    return None
 
 
 def confirmation(intent, observed):
@@ -308,14 +319,25 @@ def confirmation(intent, observed):
         applied = observed.get("applied")
         after = job.get("remaining_seconds")
         elapsed = observed["observed_at"] - intent["at"]
-        if (exact_job(job, "returning") and job.get("job_id") == intent["job_id"]
-                and job.get("destination") == intent["destination"] and observed.get("commander") == intent["commander"]
-                and ("origin" not in intent or job.get("origin") == intent["origin"])
-                and isinstance(applied, dict) and name(applied.get("id"))
-                and applied.get("job_id") == intent["job_id"] and applied.get("item") == intent["item"]
+        if (job.get("job_id") != intent["job_id"] or job.get("destination") != intent["destination"]
+                or observed.get("commander") != intent["commander"]
+                or ("origin" in intent and job.get("origin") != intent["origin"])
+                or not isinstance(applied, dict) or not name(applied.get("id"))
+                or applied.get("job_id") != intent["job_id"] or type(after) is not int):
+            return None
+        if intent.get("payment") == "gems":
+            if (job.get("state") == "arrived" and after == 0
+                    and applied.get("payment") == "gems" and type(applied.get("gem_cost")) is int
+                    and applied["gem_cost"] == intent["gem_cost"]
+                    and type(observed.get("gems_owned")) is int
+                    and observed["gems_owned"] == intent["gems_before"] - intent["gem_cost"]):
+                return {"application_id": applied["id"], "remaining_seconds": 0, "gems_spent": intent["gem_cost"]}
+            return None
+        if ((exact_job(job, "returning") or (job.get("state") == "arrived" and after == 0))
+                and applied.get("item") == intent["item"]
                 and type(applied.get("seconds")) is int and applied["seconds"] == intent["item_seconds"]
                 and type(observed.get("owned_speedups")) is int and observed["owned_speedups"] == intent["owned_before"] - 1
-                and type(after) is int and 0 <= after <= intent["remaining_before"] - intent["item_seconds"] + 2
+                and type(after) is int and 0 <= after <= max(0, intent["remaining_before"] - intent["item_seconds"]) + 2
                 and after >= max(0, intent["remaining_before"] - intent["item_seconds"] - elapsed - 5)):
             return {"application_id": applied["id"], "remaining_seconds": after}
     if kind == "owned_speedup":
@@ -329,7 +351,7 @@ def confirmation(intent, observed):
 
 
 def empty_totals():
-    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0,
+    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0, "recall_gems": 0,
             "trained": {}, "training_spend": {}, "heal_spend": {},
             "levy_claims": 0, "levy_gold": 0, "levy_gems": 0}
 
@@ -363,9 +385,17 @@ def valid_intent(value):
         remaining, units = value.get("remaining_before"), value.get("active_units")
         return (type(remaining) is int and type(value["item_seconds"]) is int
                 and remaining > value["item_seconds"] > 0 and type(units) is int and units > 0)
-    if kind == "recall_speedup" and "origin" in value:
-        return (map_point(value["origin"]) and map_point(value["destination"])
-                and value["origin"] != value["destination"])
+    if kind == "recall_speedup":
+        if (not map_point(value["destination"]) or type(value["remaining_before"]) is not int
+                or value["remaining_before"] <= 0 or ("origin" in value and
+                   (not map_point(value["origin"]) or value["origin"] == value["destination"]))):
+            return False
+        if value.get("payment") == "gems":
+            return (type(value.get("gems_before")) is int and type(value.get("gem_cost")) is int
+                    and 0 < value["gem_cost"] <= value["gems_before"])
+        return (value.get("payment") is None and name(value.get("item"))
+                and type(value.get("owned_before")) is int and value["owned_before"] > 0
+                and type(value.get("item_seconds")) is int and value["item_seconds"] > 0)
     if kind == "levy":
         if (value["queue_id"] != LEVY_QUEUE or not name(value["offer_id"])
                 or not all(type(value[key]) is int and value[key] > 0 for key in ("claims_before", "gold"))
@@ -389,7 +419,7 @@ def valid_session(value):
     totals = value.get("totals")
     defaults = empty_totals()
     levy_counts = {"levy_claims", "levy_gold", "levy_gems"}
-    required = defaults.keys() - levy_counts - {"recall_speedups"}
+    required = defaults.keys() - levy_counts - {"recall_speedups", "recall_gems"}
     if not isinstance(totals, dict) or not required <= totals.keys() <= defaults.keys():
         return False
     if levy_counts & totals.keys() and not levy_counts <= totals.keys():
@@ -604,7 +634,10 @@ class MaintenanceFlow:
             totals["heal_units"] += intent["units"]
             add_counts(totals["heal_spend"], intent["spend"])
         elif kind == "recall_speedup":
-            totals["recall_speedups"] += 1
+            if intent.get("payment") == "gems":
+                totals["recall_gems"] += proof["gems_spent"]
+            else:
+                totals["recall_speedups"] += 1
         elif kind == "levy":
             totals["levy_claims"] += 1
             totals["levy_gold"] += proof["gold"]
