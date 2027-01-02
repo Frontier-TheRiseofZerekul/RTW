@@ -3092,9 +3092,11 @@ class SweepTests(unittest.TestCase):
         driver.restore = False
         self.bot.maintenance_driver = driver
         self.bot.candidates = lambda _: ()
-        self.bot.cycle()
+        self.bot.recover_stalled_workflow = Mock(return_value=False)
+        self.assertEqual(self.bot.run_continuous(), 1)
+        self.bot.recover_stalled_workflow.assert_called_once()
         self.assertEqual(driver.inputs, [slot])
-        self.assertEqual(self.bot.state, "maintenance check stopped; sweep screen not verified")
+        self.assertIn("no safe map or Search control verified", self.bot.state)
         self.assertEqual(self.device.taps, [])
 
     def test_lost_adb_response_and_restart_block_a_second_send(self):
