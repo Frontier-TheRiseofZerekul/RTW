@@ -3491,8 +3491,9 @@ class Sweeper:
                 return i == expected and (i != index or n != total)
             if i == 0 and n == 0:
                 return True
-            tokens = sorted(self.r.read(frame, 565, 370, 950, 500), key=lambda token: token[1])
-            return "No suitable land tile" in " ".join(text for text, _, _ in tokens)
+            tokens = sorted(self.r.read(frame, 635, 388, 935, 458), key=lambda token: token[1])
+            notice = re.sub(r"\s+", "", "".join(text for text, _, _ in tokens)).casefold()
+            return notice == "nosuitablelandtile"
 
         frame = self.wait_for(resolved, limit=3)
         if self.is_current_frame(frame):

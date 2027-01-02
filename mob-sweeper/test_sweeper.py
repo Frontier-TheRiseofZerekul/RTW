@@ -414,7 +414,7 @@ class SweepTests(unittest.TestCase):
         self.bot.focus_owned_fort = Mock(side_effect=lambda page, base: self.bot.shot())
         self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
         self.reader.panel = lambda frame: (45, fort, None, None)
-        self.reader.read = lambda frame, *box: [("No suitable land tile", 741, 391)] if frame == "empty" else []
+        self.reader.read = lambda frame, *box: [("No suitableland tile", 741, 391)] if frame == "empty" else []
         self.device.frame = "search"
 
         def search(x, y):
@@ -846,6 +846,10 @@ class SweepTests(unittest.TestCase):
         self.bot.wait_for = lambda predicate, limit: start if predicate(start) else None
         self.bot.shot()
         self.assertEqual(self.bot.search_once(start), start)
+
+        self.reader.read = lambda frame, *box: [("No suitable land tile nearby", 700, 400)]
+        self.bot.shot()
+        self.assertIsNone(self.bot.search_once(start))
 
     def test_native_search_does_not_tap_after_cursor_or_scope_changes(self):
         before = (40, FIXTURE_HOME, 2, 4)
