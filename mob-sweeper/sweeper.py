@@ -1786,6 +1786,7 @@ class Sweeper:
         self.report_opens = 0
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
+        self.outbound_settle_order = None
         self.outbound_inspection = (None, [])
         self.march_rail_before_send = None
         self.input_trace_file = os.environ.get("RTW_SWEEPER_INPUT_TRACE")
@@ -5456,6 +5457,13 @@ class Sweeper:
         frame = self.last_im if recent_dispatch_frame else self.shot()
         if not self.is_current_frame(frame):
             return False
+        if self.r.army_order_footer_visible(frame):
+            if self.outbound_settle_order == pending["attempted_at"]:
+                return False
+            self.outbound_settle_order = pending["attempted_at"]
+            frame = self.wait_for_search_surface(limit=3)
+            if not self.is_current_frame(frame):
+                return False
         observation = self.matching_active_march(frame, pending)
         scene = self.r.screen(frame) if observation is None else None
         if scene in ("reports", "search", "other search"):

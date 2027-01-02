@@ -3901,6 +3901,45 @@ class SweepTests(unittest.TestCase):
         self.assertAlmostEqual(self.bot.next_report_at(), TIME + 31)
         self.assertEqual(self.device.taps, [])
 
+    def test_send_footer_transition_does_not_end_outbound_confirmation_early(self):
+        self.assertEqual(self.commit(), "pending")
+        order = self.journal()["pending"]
+        self.device.frame = "closing send footer"
+        self.bot.shot()
+        self.reader.screen = lambda frame: "map"
+        self.reader.army_order_footer_visible = lambda frame: frame == "closing send footer"
+        self.reader.observed_sweeping_marches = lambda frame: (
+            [dict(commander=order["commander"], coordinates=order["coordinates"], remaining_seconds=277)]
+            if frame == "settled map" else [])
+
+        def wait_to_settle(*, limit):
+            self.now += 1
+            self.device.frame = "settled map"
+            return self.bot.shot()
+
+        self.bot.wait_for_search_surface = Mock(side_effect=wait_to_settle)
+        self.assertTrue(self.bot.confirm_active_march(order))
+        self.assertIsNone(self.journal()["pending"])
+        active, = self.journal()["marches"]
+        self.assertEqual((active["commander"], active["coordinates"]), (order["commander"], order["coordinates"]))
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.bot.wait_for_search_surface.assert_called_once_with(limit=3)
+
+    def test_one_unsettled_send_footer_retry_preserves_the_uncertain_order(self):
+        self.assertEqual(self.commit(), "pending")
+        order = self.journal()["pending"]
+        self.device.frame = "closing send footer"
+        self.bot.shot()
+        self.reader.screen = lambda frame: "map"
+        self.reader.army_order_footer_visible = lambda frame: frame == "closing send footer"
+        self.bot.wait_for_search_surface = Mock(return_value=None)
+
+        self.assertFalse(self.bot.confirm_active_march(order))
+        self.assertFalse(self.bot.confirm_active_march(order))
+        self.assertEqual(self.journal()["pending"], order)
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.bot.wait_for_search_surface.assert_called_once_with(limit=3)
+
     def test_ambiguous_new_rail_allows_one_refresh_and_no_march_taps(self):
         self.assertEqual(self.commit(), "pending")
         pending = self.journal()["pending"]
