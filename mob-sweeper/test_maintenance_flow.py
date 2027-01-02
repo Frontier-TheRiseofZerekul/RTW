@@ -15,17 +15,17 @@ PLAN = validate_plan({
     "selection": {"include": ["Balin"], "exclude": ["Bilbo"]},
     "refill": {"enabled": True, "reserves": {"Militia": 4}, "max_units_per_session": 4},
     "troops": {"manual": {"Militia": 5}},
-    "training": {"enabled": True, "queues": ["consign-1"], "quantities": {"Militia": 4},
+    "training": {"enabled": True, "queues": ["upper_left"], "quantities": {"Militia": 4},
                  "max_spend": {"grain": 12}, "max_units": 4, "resource_reserves": {"grain": 47}},
     "apothecary": {"enabled": True, "threshold_percent": 95, "max_resource_spend": {"grain": 20},
                    "reserves": {"grain": 40}, "speedups": {"enabled": True, "keep_items": 2, "max_items_per_session": 1}},
 })
 
-TRAINING = {"ready": True, "job": {"id": "consign-1", "state": "free", "job_id": "prior"},
+TRAINING = {"ready": True, "job": {"id": "upper_left", "state": "free", "job_id": "prior"},
             "stock": {"Militia": 7}, "resources": {"grain": 59}, "demand": {},
             "recipes": {"Militia": {"grain": 3}},
             "preview": {"troop": "Militia", "quantity": 4, "spend": {"grain": 12}}}
-TRAINING_PROOF = {"job": {"id": "consign-1", "state": "busy", "job_id": "next", **TRAINING["preview"]}}
+TRAINING_PROOF = {"job": {"id": "upper_left", "state": "busy", "job_id": "next", **TRAINING["preview"]}}
 REFILL = {"ready": True, "commander": "Balin", "army": {"militia": 2}, "stock": {"militia": 7},
           "capacity": 5, "command_cost": {"militia": 1}, "eligible": ["militia"],
           "complete_roster": True, "in_town": True, "selection": {"militia": 3}}
@@ -151,7 +151,7 @@ class FlowTests(unittest.TestCase):
         driver = FixtureDriver(self, "training", TRAINING, TRAINING_PROOF)
         with patch.object(driver, "submit", side_effect=ObserverUnavailable("queue full")):
             with self.assertRaises(ObserverUnavailable):
-                self.journal().step("training", PLAN, "revision-a", driver, lambda: None, subject="consign-1")
+                self.journal().step("training", PLAN, "revision-a", driver, lambda: None, subject="upper_left")
         self.assertIsNone(self.journal().pending)
         self.assertEqual(driver.inputs, [])
         self.assertEqual(self.journal().totals("test")["trained"], {})

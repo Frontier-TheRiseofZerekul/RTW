@@ -17,7 +17,7 @@ Other emulators with working ADB may be discovered automatically. Pin their exec
 
 ## Launcher
 
-The existing `settings.bat` and `start.bat` entry points are also supported.
+The existing `settings.bat` and `start.bat` entry points are also supported. Live startup records the Git revision or source fingerprint and effective plan in Activity and `--status`. A Git checkout must be clean and include the locally fetched `origin/RTA`. For a supervised rollout, pass `--expect-revision FULL_SHA` to pin the tested commit. Use `update.bat` between runs to fetch updates. The updater holds the runner lock, and source changes detected during a run stop the process without automatically restarting it.
 
 Run `RTA.bat` explicitly to open the black-and-gold window. Opening it only reads local files. Saving, reloading, viewing status, and running a dry run do not tap the game.
 

@@ -9,6 +9,7 @@ from policy import counts, enabled, normalized, troop_counts, troop_key
 from troop_ratios import RATIO_BASES, allocate_ratio, ratio_shares
 
 
+TRAINING_POSITIONS = ("upper_left", "upper_right", "lower_left", "lower_right")
 TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "ratios", "ratio_basis", "reserves", "global_reserve"}
 
 
@@ -132,6 +133,8 @@ def validate_maintenance(plan):
         integer(training["max_units"], 0, 1_000_000, "training.max_units")
     if training.get("enabled"):
         text(plan.get("session_id"), "training requires a session_id")
+        if any(queue not in TRAINING_POSITIONS for queue in queues):
+            raise ValueError("training.queues must use these Barracks positions: " + ", ".join(TRAINING_POSITIONS))
         if not queues or not training.get("max_spend") or "max_units" not in training:
             raise ValueError("training needs designated queues and per-session spend and unit limits")
 

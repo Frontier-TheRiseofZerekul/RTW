@@ -1,8 +1,65 @@
 """Local plan validation, atomic storage, and single-runner locking."""
 import contextlib
+import hashlib
 import json
 import os
+from pathlib import Path
+import subprocess
+import sys
 import tempfile
+
+
+RUNNER_MODULES = ("capture_transport.py", "control.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
+                  "maintenance_live.py", "maintenance_ui.py", "observer_feed.py", "policy.py", "sweeper.py",
+                  "troop_ratios.py", "troop_roster.py", "window_capture.py")
+
+
+def runner_source_times(folder):
+    stamps = []
+    for filename in RUNNER_MODULES:
+        stat = (folder / filename).stat()
+        stamps.append((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+    return stamps
+
+
+def git_read(folder, *arguments):
+    try:
+        return subprocess.run(("git", *arguments), cwd=folder, capture_output=True, text=True, timeout=10,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Timed out verifying the RTA Git checkout") from error
+
+
+def runner_source(folder, expected_revision=None):
+    """Identify the loaded source and reject a dirty or superseded tracked checkout."""
+    folder = Path(folder).resolve()
+    source = hashlib.sha256()
+    for filename in RUNNER_MODULES:
+        source.update(filename.encode() + b"\0" + hashlib.sha256((folder / filename).read_bytes()).digest())
+    revision = upstream = None
+    if (folder / ".git").exists() or (folder.parent / ".git").exists():
+        head = git_read(folder, "rev-parse", "--verify", "HEAD")
+        status = git_read(folder, "status", "--porcelain", "--untracked-files=no", "--", ".")
+        if head.returncode or status.returncode:
+            raise ValueError("Could not verify the RTA Git checkout")
+        if status.stdout.strip():
+            raise ValueError("RTA checkout has uncommitted changes. Start from the tested revision.")
+        revision = head.stdout.strip()
+        remote = git_read(folder, "rev-parse", "--verify", "refs/remotes/origin/RTA")
+        if not remote.returncode:
+            upstream = remote.stdout.strip()
+            if git_read(folder, "merge-base", "--is-ancestor", upstream, revision).returncode:
+                raise ValueError("RTA checkout is behind or diverged from the fetched origin/RTA. Update before starting.")
+    if expected_revision is not None and revision != expected_revision.lower():
+        raise ValueError("The current RTA revision does not match the requested tested revision")
+    return {"git_revision": revision, "fetched_origin_rta": upstream, "source_sha256": source.hexdigest()}
+
+
+def update_checkout():
+    folder = Path(__file__).resolve().parent
+    with runner_lock(folder / "runner.lock"):
+        subprocess.run(("git", "pull", "--ff-only"), cwd=folder, check=True)
+        subprocess.run((sys.executable, "-m", "pip", "install", "-r", "requirements.txt"), cwd=folder, check=True)
 
 
 DEFAULT_CONFIG = {

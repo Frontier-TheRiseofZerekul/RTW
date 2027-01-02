@@ -1705,6 +1705,7 @@ class SweepTests(unittest.TestCase):
 
     def test_cli_uses_fast_recognition_defaults_and_honors_connection_overrides(self):
         with patch.object(s, "Device"), patch.object(s, "Reader") as reader, \
+             patch.object(s, "runner_source", return_value={"git_revision": "a" * 40}), \
              patch.object(s, "Sweeper") as sweeper, contextlib.redirect_stdout(io.StringIO()):
             sweeper.return_value.run.return_value = 0
             for settings, enabled, threads in (
@@ -1715,6 +1716,13 @@ class SweepTests(unittest.TestCase):
                     s.write_json("config.json", settings)
                     self.assertEqual(s.main([]), 0)
                     reader.assert_called_with(inference_threads=threads, shared_order_ocr=enabled, fast_report_ocr=True)
+
+    def test_live_cli_never_connects_if_checkout_revision_is_invalid(self):
+        with patch.object(s, "Device") as device, patch.object(s, "runner_source",
+                side_effect=ValueError("revision mismatch")) as version, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(s.main(["--expect-revision", "a" * 40]), 1)
+        version.assert_called_once_with(s.SOURCE_FOLDER, "a" * 40)
+        device.assert_not_called()
 
     def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
@@ -2045,7 +2053,7 @@ class SweepTests(unittest.TestCase):
         s.write_json("plan.json", plan)
         treatment_at = self.now + 90
         healing = {"job": {"id": "heal-1", "state": "busy", "job_id": "active", "remaining_seconds": 90}}
-        driver = RoutingMaintenanceDriver(self, {("heal", None): healing, ("training", "consign-1"): TRAINING}, {})
+        driver = RoutingMaintenanceDriver(self, {("heal", None): healing, ("training", "upper_left"): TRAINING}, {})
         driver.one_visit_per_cycle = True
         self.bot.maintenance_driver = driver
         self.bot.candidates = lambda _: (MOB,)
@@ -2082,11 +2090,12 @@ class SweepTests(unittest.TestCase):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
 
         plan = {**PLAN, "session_id": "mixed-support", "training": MAINTENANCE_PLAN["training"],
-                "refill": MAINTENANCE_PLAN["refill"], "levy": {"enabled": True, "max_claims_per_session": 1},
+                "refill": MAINTENANCE_PLAN["refill"], "troops": {"auto_fill": True},
+                "levy": {"enabled": True, "max_claims_per_session": 1},
                 "recall_speedups": {"enabled": True, "min_remaining_seconds": 60, "max_item_seconds": 60,
                                     "keep_items": 3, "max_items_per_session": 1, "priorities": ["Return 1m"]}}
         s.write_json("plan.json", plan)
-        slot = ("training", "consign-1")
+        slot = ("training", "upper_left")
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
         self.bot.maintenance_driver = driver
         self.bot.candidates = Mock(side_effect=AssertionError("searched before verifying requested troop composition"))
@@ -2104,7 +2113,7 @@ class SweepTests(unittest.TestCase):
 
         s.write_json("training-plan.json", {"session_id": "train-only", "training": MAINTENANCE_PLAN["training"]})
         self.bot.plan_path = s.P("training-plan.json")
-        slot = ("training", "consign-1")
+        slot = ("training", "upper_left")
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
         self.bot.maintenance_driver = driver
         self.bot.observer = Mock()
@@ -2122,7 +2131,7 @@ class SweepTests(unittest.TestCase):
     def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
 
-        training = {**MAINTENANCE_PLAN["training"], "queues": ["consign-1", "consign-2"],
+        training = {**MAINTENANCE_PLAN["training"], "queues": ["upper_left", "upper_right"],
                     "max_units": 12, "max_spend": {"grain": 36}}
         plan = {**PLAN, "session_id": "timers", "training": training,
                 "apothecary": {**MAINTENANCE_PLAN["apothecary"], "speedups": {"enabled": False}}}
@@ -2132,11 +2141,11 @@ class SweepTests(unittest.TestCase):
         start = self.now
         march = {**self.journal()["pending"], "eta_at": start + 200}
         self.bot.save_journal(None, [], marches=[march])
-        busy = {"job": {"id": "consign-1", "state": "busy", "job_id": "already-training", "remaining_seconds": 90}}
-        free_2 = {**TRAINING, "job": {"id": "consign-2", "state": "free", "job_id": "prior-2"}}
-        proof_2 = {"job": {**TRAINING_PROOF["job"], "id": "consign-2", "remaining_seconds": 30}}
+        busy = {"job": {"id": "upper_left", "state": "busy", "job_id": "already-training", "remaining_seconds": 90}}
+        free_2 = {**TRAINING, "job": {"id": "upper_right", "state": "free", "job_id": "prior-2"}}
+        proof_2 = {"job": {**TRAINING_PROOF["job"], "id": "upper_right", "remaining_seconds": 30}}
         heal_proof = {"job": {**HEAL_PROOF["job"], "remaining_seconds": 45}}
-        first, second, healing = ("training", "consign-1"), ("training", "consign-2"), ("heal", None)
+        first, second, healing = ("training", "upper_left"), ("training", "upper_right"), ("heal", None)
         driver = RoutingMaintenanceDriver(self, {first: busy, second: free_2, healing: HEAL}, {second: proof_2, healing: heal_proof})
         self.bot.maintenance_driver = driver
         self.bot.cycle()
@@ -2150,8 +2159,8 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [second, healing])
         self.assertEqual(driver.observations[-2:], [healing, healing])
         schedule = restarted.maintenance.schedule("timers", restarted.revision)["entries"]
-        self.assertEqual(schedule["training"]["consign-1"]["at"], start + 90)
-        self.assertEqual(schedule["training"]["consign-2"]["at"], start + 30)
+        self.assertEqual(schedule["training"]["upper_left"]["at"], start + 90)
+        self.assertEqual(schedule["training"]["upper_right"]["at"], start + 30)
         self.assertEqual(schedule["heal"][""]["at"], start + 50)
         self.now = start + 30
         driver.previews[second] = {"job": {**proof_2["job"], "remaining_seconds": 5}}
@@ -2168,13 +2177,13 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(restarted.state.startswith("waiting for confirmed marches; next completion observation in "))
         with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(s.time, "time", return_value=self.now):
             self.assertEqual(s.show_status(), 0)
-        self.assertIn("Maintenance training (consign-1): verified job active | next check in 55s", output.getvalue())
+        self.assertIn("Maintenance training (upper_left): verified job active | next check in 55s", output.getvalue())
 
     def test_maintenance_view_must_restore_safe_sweep_boundary(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
 
         s.write_json("plan.json", {**PLAN, "session_id": "test", "training": MAINTENANCE_PLAN["training"]})
-        slot = "training", "consign-1"
+        slot = "training", "upper_left"
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
         driver.restore = False
         self.bot.maintenance_driver = driver
@@ -2442,6 +2451,30 @@ class SweepTests(unittest.TestCase):
         saved, = data["sessions"]["old"]["unverified_battles"]
         self.assertEqual(saved, {**old, "outcome": None, "losses": None, "requalified_at": TIME})
         self.assertEqual(data["sessions"]["old"]["reserved_stamina"], 10)
+
+    def test_expired_current_order_keeps_the_stamina_reservation_when_requalified(self):
+        plan = {**PLAN, "session_id": "current", "caps": {"max_stamina": 30}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.local_home = FIXTURE_HOME
+        old = {"binding": self.bot.binding, "session_id": "current", "commander": "Isildur",
+               "coordinates": [119, 340], "home": list(FIXTURE_HOME), "cost": 10,
+               "attempted_at": TIME - 450, "eta_at": TIME - 300, "march_seconds": 269}
+        sessions = {"current": {"binding": self.bot.binding, "reserved_stamina": 10}}
+        self.bot.save_journal(None, [], sessions, [old])
+        self.reader.row = {**ROW, "troop_count": 6294}
+        for guards in ({"safety": {"max_session_losses": 200}},
+                       {"caps": {"stop_on_outcomes": ["defeat"]}}):
+            self.bot.plan = {**plan, **guards}
+            self.assertIsNone(self.bot.requalifiable_order("Isildur"))
+        self.bot.plan = plan
+        self.assertEqual(self.commit(), "pending")
+        journal = self.journal()
+        self.assertFalse(journal["marches"])
+        self.assertFalse(journal["receipts"])
+        self.assertEqual(journal["sessions"]["current"]["reserved_stamina"], 30)
+        self.assertIsNone(journal["sessions"]["current"]["unverified_battles"][0]["outcome"])
+        self.assertEqual(self.bot.cap_reason(), "session stamina cap")
 
     def test_outbound_budget_uses_the_report_without_replaying_the_order(self):
         s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})

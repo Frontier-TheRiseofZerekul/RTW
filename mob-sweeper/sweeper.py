@@ -19,8 +19,14 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json, logging, os, re, sys, time, traceback
+from pathlib import Path
 from control import DEFAULT_CONFIG as CONFIG
-from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, runner_lock, validate_config, validate_plan
+from control import (ControlChanged, ObserverUnavailable, atomic_json, read_object, runner_lock, runner_source,
+                     runner_source_times, validate_config, validate_plan)
+
+SOURCE_FOLDER = Path(__file__).resolve().parent
+SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
+
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
@@ -1378,7 +1384,8 @@ class Sweeper:
         self.stuck, self.state = 0, "starting"
         self.anchor, self.top_seen, self.last_im = None, 0, None
         self.local_owner = None
-        self.version = self.file_times()
+        self.source = None
+        self.version = SOURCE_AT_IMPORT
         st = read_object(P("state.json"), {})
         self.st = {"outfit": {}, "armies": {}, "reserves": {}, "last_command": None, **(st or {})}
 
@@ -1608,7 +1615,8 @@ class Sweeper:
         maintenance_receipts = [row for row in maintenance["receipts"]
                                 if row["binding"] == self.binding and row["session_id"] == session_id]
         maintenance_schedule = self.maintenance.schedule(session_id, self.revision)["entries"]
-        data = {"session_id": session_id, "verified_session": totals,
+        data = {"session_id": session_id, "verified_session": totals, "runner_source": self.source,
+                "effective_plan_revision": self.revision,
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
                 "unverified_past_sweeps": [entry for session in self.journal["sessions"].values()
                                            for entry in session.get("unverified_battles", [])
@@ -1696,15 +1704,11 @@ class Sweeper:
         except OSError:
             pass
 
-    @staticmethod
-    def file_times():
-        here = os.path.dirname(os.path.abspath(__file__))
-        return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py", "control.py", "policy.py",
-                                                               "maintenance.py", "maintenance_flow.py",
-                                                               "maintenance_ui.py", "maintenance_live.py")]
-
     def updated(self):
-        return self.file_times() != self.version
+        try:
+            return runner_source_times(SOURCE_FOLDER) != self.version
+        except OSError:
+            return True
 
     def reload(self):
         try:
@@ -1725,7 +1729,9 @@ class Sweeper:
             fresh = load_plan(self.plan_path)
         except (ValueError, OSError) as error:
             raise ControlChanged(f"Plan unreadable: {error}") from error
-        if fresh.get("paused") or plan_revision(fresh) != self.revision or self.updated():
+        if self.updated():
+            raise ControlChanged("RTA source changed; restart from a tested revision")
+        if fresh.get("paused") or plan_revision(fresh) != self.revision:
             raise ControlChanged("Plan paused or changed")
 
     def stop_now(self):
@@ -2532,7 +2538,7 @@ class Sweeper:
         return "", score
 
     def requalifiable_order(self, commander):
-        """An expired prior-session march can be retired only on a fresh, sendable army quote."""
+        """An expired march can be retired only on a fresh, sendable army quote."""
         session_id, home = self.plan.get("session_id"), self.local_home
         if not session_id or home is None or self.journal["pending"] is not None:
             return None
@@ -2542,7 +2548,12 @@ class Sweeper:
         old = matches[0]
         original = self.journal["sessions"].get(old.get("session_id"), {})
         eta, travel = old.get("eta_at"), old.get("march_seconds")
-        if (old.get("home") != list(home) or old["binding"] != self.binding or old.get("session_id") == session_id
+        if old.get("session_id") == session_id:
+            safety = self.plan.get("safety", {})
+            if (old.get("requires_exact_losses") or "max_session_losses" in safety
+                    or self.plan.get("caps", {}).get("stop_on_outcomes")):
+                return None
+        if (old.get("home") != list(home) or old["binding"] != self.binding
                 or original.get("binding") != self.binding or type(eta) not in (int, float)
                 or type(travel) is not int or travel <= 0 or self.now() <= eta + travel + 30):
             return None
@@ -3057,10 +3068,11 @@ class Sweeper:
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
-        if self.plan.get("troops") and "refill" in self.maintenance_kinds()[1]:
+        supported_maintenance, unsupported_maintenance = self.maintenance_kinds()
+        if self.plan.get("troops") and "refill" in unsupported_maintenance:
             self.log("Dispatch skipped: requested troop composition cannot be verified")
             return "skip"
-        if self.plan.get("refill", {}).get("enabled"):
+        if "refill" in supported_maintenance:
             readiness = self.qualify_refill(row["name"])
             if readiness:
                 return readiness
@@ -3083,8 +3095,9 @@ class Sweeper:
                                                        "attempted_commanders": [], "reserved_stamina": 0, "totals": metrics()})
             session["reserved_stamina"] = session.get("reserved_stamina", 0) + cost
             name_key = normalized(row["name"])
-            if name_key not in session["attempted_commanders"]:
-                session["attempted_commanders"].append(name_key)
+            attempted = session.setdefault("attempted_commanders", [])
+            if name_key not in attempted:
+                attempted.append(name_key)
         badge = self.badge_before_send
         self.badge_before_send = None
         intent = {"binding": self.binding, "plan_revision": self.revision, "plan_id": self.plan.get("plan_id"),
@@ -3827,7 +3840,7 @@ class Sweeper:
             self.report(limit)
             self.finished_once = True
             return
-        if "refill" in self.maintenance_kinds()[1]:
+        if self.plan.get("troops") and "refill" in self.maintenance_kinds()[1]:
             self.report("sweep waiting for verified troop composition; other configured maintenance can run")
             self.nap_until_work(15)
             return
@@ -4213,9 +4226,8 @@ class Sweeper:
                 if self.observer and self.observer.status()["gap"] is not None:
                     raise ObserverUnavailable("Observer evidence incomplete")
                 if self.updated():
-                    self._sleep(3)
-                    self.log("The script was updated; restarting")
-                    return 3                 # start.bat decides whether to restart
+                    self.report("stopped: RTA source changed; restart from a tested revision")
+                    return 1
                 self.cycle()
                 if self.observer and self.observer.status()["gap"] is not None:
                     raise ObserverUnavailable("Observer evidence incomplete")
@@ -4454,6 +4466,9 @@ def show_status(watch=False):
             print(f"{report.get('updated', '')}  {report.get('state', 'No local run recorded')}")
             if report.get("plan_error"):
                 print(f"Plan error: {report['plan_error']}")
+            if source := report.get("runner_source"):
+                label = source["git_revision"] or source["source_sha256"]
+                print(f"Last runner build {label} | effective plan {report.get('effective_plan_revision') or 'unavailable'}")
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
             for name, value in report.get("premium_from_sweeps", {}).items():
@@ -4517,7 +4532,10 @@ def main(argv=None):
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     parser.add_argument("--live-maintenance", action="store_true",
                         help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
+    parser.add_argument("--expect-revision", help="Require this exact tested Git commit for a live run")
     args = parser.parse_args(argv)
+    if args.expect_revision and not re.fullmatch(r"[0-9a-fA-F]{40}", args.expect_revision):
+        parser.error("--expect-revision requires a full Git commit SHA")
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
@@ -4613,10 +4631,14 @@ def main(argv=None):
         else:
             lock_path = P("runner.lock")
         with runner_lock(lock_path, existing=bool(args.jpeg_first_order or recovery_targets)):
-            if recovery_targets:
-                plan = load_plan(args.plan_file)
-                if plan.get("paused"):
-                    raise ControlChanged("Casualty recovery plan is paused")
+            source = runner_source(SOURCE_FOLDER, args.expect_revision)
+            plan = load_plan(args.plan_file)
+            print(f"RTA build {source['git_revision'] or source['source_sha256']}; "
+                  f"effective plan {plan_revision(plan)}", flush=True)
+            if runner_source_times(SOURCE_FOLDER) != SOURCE_AT_IMPORT:
+                raise ControlChanged("RTA source changed during startup")
+            if recovery_targets and plan.get("paused"):
+                raise ControlChanged("Casualty recovery plan is paused")
             if args.jpeg_first_order:
                 from capture_transport import check_capture_endpoint
 
@@ -4637,6 +4659,7 @@ def main(argv=None):
             reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"],
                             fast_report_ocr=True)
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
+            bot.source = source
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
             if args.live_maintenance or maintenance_once:

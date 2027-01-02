@@ -881,6 +881,10 @@ class Launcher:
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
                 self.completed.configure(text=report.get("verified_session", {}).get("completed", 0))
                 summary = [report.get("state", "No run recorded")]
+                if source := report.get("runner_source"):
+                    label = source["git_revision"] or source["source_sha256"]
+                    plan = report.get("effective_plan_revision") or "unavailable"
+                    summary.append(f"Last runner build {label[:12]} · plan {plan[:12]}")
                 if "requested_concurrency" in report and type(report.get("confirmed_concurrency")) is int:
                     requested = report["requested_concurrency"]
                     label = LIMIT_UNLIMITED if requested is None else str(requested)

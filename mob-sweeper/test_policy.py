@@ -137,6 +137,14 @@ class CommanderPolicyTests(unittest.TestCase):
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_enabled_training_requires_an_exact_barracks_position(self):
+        training = {"enabled": True, "queues": ["upper_left", "lower_right"],
+                    "max_spend": {"grain": 100}, "max_units": 1}
+        plan = {"session_id": "fixture", "training": training}
+        self.assertEqual(validate_plan(plan), plan)
+        with self.assertRaisesRegex(ValueError, r"training\.queues.*Barracks positions"):
+            validate_plan({**plan, "training": {**training, "queues": ["barracks-1"]}})
+
     def test_hybrid_exact_fill_respects_required_type_and_manual_quantities(self):
         result = allocate_troops({"include": ["B"], "exclude": ["C"], "manual": {"A": 2}, "auto_fill": True,
                                   "reserves": {"B": 2}, "global_reserve": 15},

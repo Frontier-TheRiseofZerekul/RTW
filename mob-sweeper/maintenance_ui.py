@@ -6,11 +6,11 @@ import re
 import cv2
 import numpy as np
 
+from maintenance import TRAINING_POSITIONS as POSITIONS
 from policy import troop_key
 
 
 NUMBER = r"(?:\d+|\d{1,3}(?:,\d{3})+)"
-POSITIONS = ("upper_left", "upper_right", "lower_left", "lower_right")
 APOTHECARY = "apothecary"
 
 
