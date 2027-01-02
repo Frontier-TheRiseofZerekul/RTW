@@ -113,6 +113,22 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4163}}))
         self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4162, "Guardians": 4162}}))
 
+    def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
+        config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},
+                  "troops": {"ratios": {"Militia": 50, "Guardian": 50},
+                             "commanders": {"Balin": {"ratio_basis": "headcount"}}}}
+        plan = validate_plan(config)
+        observed = {**REFILL, "army": {"Militia": 2},
+                    "stock": {"Militia": 7, "Guardians": 10}, "eligible": ["Militia", "Guardian"],
+                    "capacity": 5, "command_cost": {"Militia": 1, "Guardian": 2},
+                    "selection": {"Militia": 1, "Guardians": 1}}
+        preview = proposal("refill", plan, observed, empty_totals())
+        self.assertEqual(preview["ratio"], {"basis": "headcount", "requested_percent": {"Militia": 50, "Guardian": 50},
+                                            "final_units": {"militia": 3, "guardian": 1},
+                                            "final_command": {"militia": 3, "guardian": 2}})
+        self.assertIsNone(proposal("refill", plan, {**observed, "selection": {"Militia": 3}}, empty_totals()))
+        self.assertIsNone(proposal("refill", plan, {**observed, "stock": {"Militia": 7}}, empty_totals()))
+
     def test_verified_wounds_wake_an_empty_apothecary_once_and_preserve_other_delays(self):
         flow = self.journal()
         revision = "revision-a"

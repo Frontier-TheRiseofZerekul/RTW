@@ -6,12 +6,13 @@ from math import isfinite
 
 from control import fields, integer, text
 from policy import counts, enabled, normalized, troop_counts, troop_key
+from troop_ratios import RATIO_BASES, allocate_ratio, ratio_shares
 
 
-TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "reserves", "global_reserve"}
+TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "ratios", "ratio_basis", "reserves", "global_reserve"}
 
 
-def troop_policy(raw):
+def troop_policy(raw, *, partial=False):
     fields(raw, TROOP_FIELDS, "troops")
     names = {}
     for key in ("include", "exclude"):
@@ -34,6 +35,17 @@ def troop_policy(raw):
     if any(count == 0 and troop_key(name) in names["include"] for name, count in manual.items()):
         raise ValueError("required troops must have a positive allocation")
     integer(raw.get("global_reserve", 0), 0, 1_000_000_000, "troops.global_reserve")
+    shares = ratio_shares(raw.get("ratios", {}))
+    if raw.get("ratio_basis", "headcount") not in RATIO_BASES:
+        raise ValueError("troops.ratio_basis must be headcount or command")
+    if not shares and "ratio_basis" in raw and not partial:
+        raise ValueError("troops.ratio_basis requires ratios")
+    if shares:
+        if manual or raw.get("auto_fill"):
+            raise ValueError("troop ratios cannot be combined with manual quantities or auto_fill")
+        if names["exclude"] & shares.keys() or names["include"] - shares.keys():
+            raise ValueError("troop ratios must contain every required type and no excluded type")
+    return shares
 
 
 def troop_override(base, override):
@@ -45,8 +57,13 @@ def troop_override(base, override):
     for name, count in troop_counts(override.get("reserves", {}), "troop override reserves").items():
         reserves[name] = max(count, reserves.get(name, 0))
     merged["reserves"] = reserves
-    merged["manual"] = {**troop_counts(base.get("manual", {}), "troops.manual"),
+    use_new_ratios = bool(override.get("ratios"))
+    merged["manual"] = {**troop_counts({} if use_new_ratios else base.get("manual", {}), "troops.manual"),
                         **troop_counts(override.get("manual", {}), "troop override manual")}
+    if use_new_ratios:
+        merged["auto_fill"] = override.get("auto_fill", False)
+    if "ratios" in override and not override["ratios"] and "ratio_basis" not in override:
+        merged.pop("ratio_basis", None)
     merged["global_reserve"] = max(base.get("global_reserve", 0), override.get("global_reserve", 0))
     troop_policy(merged)
     return merged
@@ -65,7 +82,7 @@ def validate_maintenance(plan):
     for name, override in overrides.items():
         text(name, "commander")
         fields(override, TROOP_FIELDS, name)
-        troop_policy(override)
+        troop_policy(override, partial=True)
         troop_override(base, override)
 
     recall = plan.get("recall_speedups", {})
@@ -189,7 +206,7 @@ def recall_rules(config, commander):
 
 def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):
     """Plan increments using verified inventory, capacity, and an exact refill budget."""
-    troop_policy(policy)
+    shares = troop_policy(policy)
     integer(capacity, 1, 100_000, "verified army command capacity")
     integer(refill_remaining, 0, 1_000_000, "remaining refill budget")
     army = troop_counts(army, "current army")
@@ -206,6 +223,9 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
         raise ValueError("unverified command cost for existing troops")
     left = capacity - sum(count * command_cost.get(name, 0) for name, count in army.items())
     budget = min(refill_remaining, max(0, sum(stock.values()) - policy.get("global_reserve", 0)))
+    if shares:
+        return allocate_ratio(shares, policy.get("ratio_basis", "headcount"), capacity, army,
+                              available, command_cost, budget)
     manual = troop_counts(policy.get("manual", {}), "manual troop allocation")
     target = dict(manual)
     for name in include:

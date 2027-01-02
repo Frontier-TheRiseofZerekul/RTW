@@ -1,8 +1,9 @@
+from itertools import product
 import unittest
 
 from control import validate_plan
 from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
-                         reconcile_training, troop_override)
+                         reconcile_training, troop_override, troop_policy)
 from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, encounter_allowed, historical_gate, metrics,
                     occupied, record_metrics, reward_rates, reward_totals, roster_status, supported_win_floor, target_score)
 
@@ -166,6 +167,71 @@ class MaintenanceTests(unittest.TestCase):
         for capacity, cap in ((13201, 184), (13200, 183), (13202, 185)):
             with self.subTest(capacity=capacity, cap=cap), self.assertRaisesRegex(ValueError, "exact remaining"):
                 allocate_troops(policy, capacity, *observed, cap)
+
+    def test_ratio_uses_headcount_by_default_and_command_when_requested(self):
+        policy = {"ratios": {"A": 32, "B": 29, "C": 39}}
+        stock = {"A": 1000, "B": 1000, "C": 1000}
+        costs = {"A": 1, "B": 2, "C": 3}
+        self.assertEqual(allocate_troops(policy, 207, {}, stock, costs, stock, 300), {"a": 32, "b": 29, "c": 39})
+        self.assertEqual(allocate_troops({**policy, "ratio_basis": "command"},
+                                         600, {}, stock, costs, stock, 600), {"a": 192, "b": 87, "c": 78})
+        self.assertEqual(allocate_troops(policy, 100, {}, stock, costs, stock, 100), {"a": 15, "b": 14, "c": 19})
+
+    def test_ratio_refill_accounts_for_existing_army_and_protected_stock(self):
+        policy = {"ratios": {"A": 50, "B": 50}, "reserves": {"B": 6}, "global_reserve": 16}
+        setup = (20, {"A": 7, "B": 3}, {"A": 10, "B": 10, "C": 20}, {"A": 1, "B": 1, "C": 1}, ["A", "B", "C"])
+        self.assertEqual(allocate_troops(policy, *setup, 10), {"a": 6, "b": 4})
+        for settings in ({**policy, "global_reserve": 31}, {**policy, "reserves": {"B": 11, "A": 10}}):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "ratio cannot fill"):
+                allocate_troops(settings, *setup, 10)
+        with self.assertRaisesRegex(ValueError, "outside the ratio"):
+            allocate_troops(policy, 20, {"C": 1}, *setup[2:], 20)
+        with self.assertRaisesRegex(ValueError, "command cost"):
+            allocate_troops(policy, 20, {}, setup[2], {"A": 1}, setup[4], 20)
+
+    def test_ratio_invalid_values_and_override_semantics(self):
+        for raw in ({"ratios": {"A": 49, "B": 50}}, {"ratios": {"A": 99, "B": True}},
+                    {"ratios": {"A": 99.001, "B": 0.999}}, {"ratios": {"A": 100}, "exclude": ["A"]},
+                    {"ratios": {"A": 100}, "include": ["B"]}, {"ratios": {"A": 100}, "auto_fill": True},
+                    {"ratios": {"A": 100}, "manual": {"A": 3}}, {"ratio_basis": "army"},
+                    {"ratios": {"Guardian": 50, "Guardians": 50}}):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                troop_policy(raw)
+        base = {"manual": {"A": 3}, "auto_fill": True, "include": ["A"], "reserves": {"B": 10}}
+        ratio = {"ratios": {"A": 32.25, "B": 67.75}, "ratio_basis": "command"}
+        merged = troop_override(base, ratio)
+        self.assertEqual(merged["ratios"], ratio["ratios"])
+        self.assertEqual(merged["reserves"], {"b": 10})
+        self.assertEqual(merged["manual"], {})
+        self.assertFalse(merged["auto_fill"])
+        self.assertEqual(troop_override(merged, {"ratios": {"A": 100}})["ratios"], {"A": 100})
+        self.assertEqual(troop_override(merged, {"ratios": {}, "manual": {"A": 3}})["manual"], {"a": 3})
+
+    def test_ratio_solver_matches_exhaustive_small_weighted_allocations(self):
+        names, shares, costs = ("a", "b", "c"), (32, 29, 39), (2, 4, 7)
+        stock, current = {"a": 4, "b": 5, "c": 4}, {"a": 1}
+        bounds = list(product(range(1, 6), range(1, 5), range(1, 5)))
+        for basis, capacity, budget in product(("headcount", "command"), range(5, 28), (4, 6, 9)):
+            with self.subTest(basis=basis, capacity=capacity, budget=budget):
+                feasible = [row for row in bounds if sum(row) - 1 <= budget
+                            and sum(count * cost for count, cost in zip(row, costs)) == capacity]
+                scale = (sum(share * cost for share, cost in zip(shares, costs)),) * 3
+                if basis == "command":
+                    scale = tuple(100 * cost for cost in costs)
+
+                def error(row):
+                    return sum(abs(count * step - capacity * share) for count, step, share in zip(row, scale, shares))
+
+                policy = {"ratios": dict(zip(names, shares)), "ratio_basis": basis, "reserves": {"b": 1}}
+                args = (policy, capacity, current, stock, dict(zip(names, costs)), names, budget)
+                if not feasible:
+                    with self.assertRaises(ValueError):
+                        allocate_troops(*args)
+                    continue
+                additions = allocate_troops(*args)
+                final = tuple(current.get(name, 0) + additions.get(name, 0) for name in names)
+                self.assertIn(final, feasible)
+                self.assertEqual(error(final), min(map(error, feasible)))
 
     def test_training_timer_requires_an_authoritative_free_read(self):
         busy = {"id": "1", "state": "busy", "remaining_seconds": 240, "observed_at": 10}

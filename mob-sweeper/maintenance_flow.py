@@ -7,7 +7,8 @@ from maintenance import (
     allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, troop_override,
 )
-from policy import normalized, roster_status, selection_lists, troop_counts
+from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
+from troop_ratios import ratio_mix_details
 
 
 KINDS = ("refill", "training", "heal", "owned_speedup", "recall_speedup", "levy")
@@ -65,14 +66,20 @@ def refill_preview(plan, observed, totals, subject, roster):
                                          for field in ("army", "stock", "command_cost", "selection"))
         shared = troop_override({"reserves": settings["reserves"]}, base)
         policy = troop_override(shared, overrides.get(key, {}))
+        if any(troop_key(name) not in stock for name in policy.get("ratios", {})):
+            return None
         allocation = allocate_troops(policy, observed.get("capacity"), army, stock, costs,
                                      observed["eligible"], settings["max_units_per_session"] - totals["refill_units"])
     except ValueError:
         return None
     if selection != allocation:
         return None
-    return {"commander": commander, "capacity": observed["capacity"], "allocation": allocation,
-            "army_before": army, "stock_before": stock}
+    details = {"commander": commander, "capacity": observed["capacity"], "allocation": allocation,
+               "army_before": army, "stock_before": stock}
+    if policy.get("ratios"):
+        final = {**army, **{name: army.get(name, 0) + count for name, count in allocation.items()}}
+        details["ratio"] = ratio_mix_details(policy, final, costs)
+    return details
 
 
 def proposal(kind, plan, observed, totals, *, subject=None, roster=None):

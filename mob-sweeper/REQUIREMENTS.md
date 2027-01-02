@@ -18,6 +18,7 @@ One local JSON plan controls the sweeper. OCR and decisions run locally. The gam
 - The Barracks adapter reads the named troop and stock, pairs it with an exact slider and the game's first idle queue, verifies the itemized draft and confirms the same troop, quantity and active position after submit. Tests replay a training draft and its separate named-card and countdown receipts. The scheduler persists each verified queue timer and reads that queue again at expiry. The planner supports roster-driven demand once it is supplied by a verified observer. Automatic demand discovery still needs a live reader.
 - Refill applies the same `Guardian` identity to the displayed `Guardian` card and the configured alias `Guardians`. Reserve floors and exclusions use that identity, and duplicate aliases in one stock observation are rejected. A known busy Barracks card does not block a later configured troop with a verified idle card. Queue ownership, exact quotes and caps still apply.
 - Automatic refill finds an exact fit using the fewest reserve troops. The mixed solver's work is bounded by the number of eligible types and command slots. In a synthetic offline test with 12 eligible troop types, median planning time was 29 ms at 6,600 command and 645 ms at the supported ceiling of 100,000 command. These measurements exclude reading the game and submitting a refill.
+- Percentage refill applies a separate, named allocation policy. The allocator uses verified command costs, current troop counts and available stock to find the closest whole-unit mix that fills exact command capacity. It preserves troops already present, enforces reserves and budget, and reports the requested shares and the resulting units and command separately. A failed search or an unverified draft blocks submission.
 - The experimental `--live-maintenance` flag enables both adapters in the continuous runner. Each visit handles one due maintenance task, then yields to the sweep loop. Active jobs schedule their own follow-up. The runner checks plan revision and preview freshness and writes an intent before each submission. An uncertain submission blocks further maintenance mutations while reconciliation is pending. The runner requires a recognized return to the map before continuing sweeps. The new adapters have offline replay coverage. Live qualification requires a supervised run.
 
 ## Live qualification and remaining gates
@@ -57,6 +58,25 @@ An example troop policy with a manual allocation and automatic fill:
   }
 }
 ```
+
+For a percentage mix, use the full `ratios` map. Set `ratio_basis` to `command` for shares of weighted command.
+
+```json
+{
+  "troops": {
+    "ratios": {"Militia": 32, "Guardian": 29, "Dwarven Footmen": 39},
+    "ratio_basis": "headcount",
+    "reserves": {"Militia": 1500},
+    "commanders": {
+      "Balin": {"ratios": {"Dwarven Footmen": 100}}
+    }
+  }
+}
+```
+
+Percentages must be positive and sum to exactly 100, with up to two decimal places. `headcount` is the default and rounds the ideal unit counts implied by the percentages and known command costs. `command` rounds the ideal shares of command capacity. The closest feasible mix minimizes total absolute deviation in the selected basis from those ideal quantities. Equal scores resolve deterministically. The allocator keeps at least one of each selected type, never adds an unlisted type, and refuses an army that already contains unlisted troops. An override with a new ratio map replaces the whole map and inherits the basis unless it specifies a new one. Use `"ratios": {}` in an override to switch an inherited ratio back to manual or automatic allocation. Reserve floors and restrictions still apply.
+
+The launcher integration can use `troop_roster.troop_roster_view` with normalized Outfit and Barracks observations for the selected commander. The observation carries `commander`, `observed_at`, exact `capacity`, named `army`, named `stock`, `command_cost`, `eligible`, and `complete_roster`. The helper returns only observed names in `rows`, labels stale and partial observations, and leaves unknown fields unset. Pass final troop counts as `desired` in manual mode. In ratio mode pass an empty `desired` and the verified session budget as `refill_remaining`. The view uses the same allocator and returns exact projected units, command and an explicit failure reason. Current coverage from the game is partial. A complete, current catalog of verified command costs and a named refill submission screen still need live integration.
 
 - `start.bat --dry-run` validates the current plan.
 - `start.bat --status` reads the report once. `start.bat --watch-status` displays updates.
