@@ -6375,10 +6375,10 @@ class Sweeper:
         return any(0 < entry.get("at", 0) <= now for _, entry in self.runnable_maintenance_tasks(roster, tasks))
 
     def observe_forts_when_idle(self, *, continue_only=False):
-        """Survey an owned fort without moving an army, or resume a prepared stage."""
+        """Resume verified fort work before starting another optional idle visit."""
         if (not self.plan.get("forts", {}).get("enabled") or not self.observer
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
-                or self.due_scheduled_maintenance() or self.scheduled_work_due()):
+                or self.scheduled_work_due()):
             return False
         catalog = self.fort_catalog
         surveys = []
@@ -6388,7 +6388,7 @@ class Sweeper:
             if not self.unsurveyed_owned_forts(catalog):
                 return False
             surveys = catalog.get("surveys", [])
-        if continue_only or self.deferred_maintenance_at(12) is not None:
+        if continue_only or self.due_scheduled_maintenance() or self.deferred_maintenance_at(12) is not None:
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
@@ -6626,6 +6626,8 @@ class Sweeper:
                 if self.previous_input != before_input:
                     survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
                 raise
+            if not observed and self.previous_input == before_input and not survey.get("move_observation"):
+                continue
             survey["move_retry_at"] = now if survey.get("move_origin_needed") else now + SEARCH_RETRY_SECONDS
             if observed:
                 if survey.get("move_observation") == "transfer attempted":
@@ -6780,13 +6782,26 @@ class Sweeper:
                           move_stamina=choice["stamina"])
             self.mark_workflow_progress(("fort Move selected commander", survey["base"], commander))
             quote = self.r.fort_move_quote(frame, *destination)
+            driver = self.fort_transfer_driver
+            if quote is None and getattr(driver, "observe_origin", None):
+                def ready_move(view):
+                    nonlocal quote
+                    if not exact_selection(view):
+                        return False
+                    quote = self.r.fort_move_quote(view, *destination)
+                    return quote is not None
+
+                settled = self.wait_for(ready_move, limit=3)
+                if self.is_current_frame(settled):
+                    frame = settled
+                else:
+                    return
             if quote is not None:
                 survey.update(move_seconds=quote.seconds, move_stamina_cost=quote.stamina_cost,
                               move_control="verified native fort Move")
             self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"],
                                          seconds=survey.get("move_seconds"), stamina_cost=survey.get("move_stamina_cost"))
             if fort is not None and quote is not None:
-                driver = self.fort_transfer_driver
                 if getattr(driver, "observe_origin", None):
                     source = driver.origin(frame, commander)
                     if source is None:

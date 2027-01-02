@@ -709,6 +709,34 @@ class SweepTests(unittest.TestCase):
         receipt, = driver.observations(frame, [order])
         self.assertEqual((receipt.state, receipt.evidence), ("stationed", "native stationed fort roster"))
 
+    def test_native_fort_quote_waits_for_the_same_highlight_and_an_enabled_control(self):
+        from fort_live import NativeFortTransfer
+        from forts import Fort, FortMoveQuote
+
+        base = (501, 1013)
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.fort_transfer_driver = NativeFortTransfer(self.bot, Mock(), s.pt)
+        self.reader.fort_move_destination = lambda *args: True
+        self.reader.fort_move_quote = lambda frame, *args: (FortMoveQuote(s.FORT_MOVE_CONFIRM, 250, 20, 150)
+                                                          if frame == "settled" else None)
+        self.bot.highlighted_army_rows = lambda frame: [ROW] if frame != "wrong" else [dict(ROW, name="Balin")]
+        self.bot.visible_army_rows = lambda frame: [ROW]
+        fort = Fort(base, "owned", 2, self.now, self.bot.revision, tuple(self.bot.binding))
+
+        def read_later(matches, **kwargs):
+            self.device.frame = later
+            fresh = self.bot.shot()
+            return fresh if matches(fresh) else None
+
+        self.bot.wait_for = read_later
+        for later, expected in [("settled", 250), ("wrong", None)]:
+            with self.subTest(later=later):
+                survey = {"name": "300 Iron", "base": base, "origin": base, "eligible_targets": [MOB]}
+                self.device.frame = "fading"
+                self.bot.observe_fort_move_commander(self.bot.shot(), survey, fort=fort, started_at=self.now)
+                self.assertEqual(survey.get("move_seconds"), expected)
+        self.assertEqual(self.device.taps, [])
+
     def station_for_sweep(self, commander="Isildur", base=(501, 1013), *, origin=FIXTURE_HOME, arrival=True):
         from forts import Fort, FortMoveQuote, Transfer, TransferObservation
 
@@ -1078,14 +1106,22 @@ class SweepTests(unittest.TestCase):
         with self.assertRaises(s.WorkflowRecheck):
             self.bot.resume_owned_fort_preparation(catalog)
         self.assertIsNone(survey.get("move_retry_at"))
-        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
-        self.assertGreater(survey["move_retry_at"], self.now)
+        self.assertFalse(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertIsNone(survey.get("move_retry_at"))
 
-        self.now = survey["move_retry_at"] + 1
         self.bot.survey_owned_fort_move.side_effect = after_move_input
         with self.assertRaises(s.WorkflowRecheck):
             self.bot.resume_owned_fort_preparation(catalog)
         self.assertGreater(survey["move_retry_at"], self.now)
+
+    def test_prepared_fort_work_runs_before_optional_maintenance_due(self):
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.observer = Mock()
+        self.bot.due_scheduled_maintenance = Mock(return_value=True)
+        self.bot.fort_catalog = {"revision": self.bot.revision}
+        self.bot.resume_owned_fort_preparation = Mock(return_value=True)
+        self.assertTrue(self.bot.observe_forts_when_idle(continue_only=True))
+        self.bot.resume_owned_fort_preparation.assert_called_once_with(self.bot.fort_catalog)
 
     def test_fort_move_chooser_can_retry_after_unclassified_post_tap_screen(self):
         base = (319, 480)
