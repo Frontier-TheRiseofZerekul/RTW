@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import hashlib
 import json, logging, os, re, sys, time, traceback
 from pathlib import Path
+from subprocess import TimeoutExpired
 from uuid import uuid4
 from control import DEFAULT_CONFIG as CONFIG
 from control import (ControlChanged, InputNotInvoked, ObserverUnavailable, action_status_lines, atomic_json,
@@ -2497,7 +2498,17 @@ class Sweeper:
         self.invalidate_capture()
         self.workflow_checkpoint()
         start = self.monotonic()
-        image = self.d.shot()
+        budget = float("inf")
+        phase = self.watch_phase
+        while phase is not None:
+            budget = min(budget, phase["deadline"] - start)
+            phase = phase["parent"]
+        capture = getattr(self.d, "capture_within", None)
+        try:
+            image = capture(budget) if capture is not None and budget != float("inf") else self.d.shot()
+        except TimeoutExpired:
+            self.workflow_checkpoint()
+            raise
         return self.record_frame(image, start, getattr(self.d, "capture_transport_ms", None),
                                  getattr(self.d, "capture_decode_ms", None))
 

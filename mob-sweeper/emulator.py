@@ -4,7 +4,7 @@ Works with any emulator that offers ADB. BlueStacks, LDPlayer, MuMu, Nox and MEm
 found automatically; for anything else set adb_serial (and adb_path if needed) in config.json.
 """
 import glob, os, re, shutil, struct, subprocess, sys
-from time import perf_counter_ns
+from time import perf_counter, perf_counter_ns
 import cv2, numpy as np
 
 # Where each emulator keeps its own adb, under an install folder on any drive.
@@ -197,20 +197,23 @@ class Device:
         return names[0], 0, False
 
     # -- screen and touch. Positions are fractions of the picture, so any resolution works.
-    def grab(self, cid):
+    def grab(self, cid, *, deadline=None):
         self.capture_transport_ms = self.capture_decode_ms = 0.0
         display = f" -d {cid}" if cid is not None else ""
         if self.raw_supported:
-            im = self.read_capture("screencap" + display, self.decode_raw)
+            im = self.read_capture("screencap" + display, self.decode_raw, deadline=deadline)
             if im is not None:
                 return im
             # An older emulator may not provide the verified RGBA layout.
             self.raw_supported = False
-        return self.read_capture("screencap -p" + display, self.decode_png)
+        return self.read_capture("screencap -p" + display, self.decode_png, deadline=deadline)
 
-    def read_capture(self, command, decode):
+    def read_capture(self, command, decode, *, deadline=None):
+        timeout = 20 if deadline is None else min(20, deadline - perf_counter())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
         start = perf_counter_ns()
-        raw = self.sh(command)
+        raw = self.sh(command) if deadline is None else self.sh(command, timeout=timeout)
         received = perf_counter_ns()
         im = decode(raw)
         self.capture_transport_ms += (received - start) / 1_000_000
@@ -233,9 +236,18 @@ class Device:
         rgba = np.frombuffer(raw, np.uint8, offset=16).reshape(height, width, 4)
         return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
-    def shot(self):
+    def capture_within(self, seconds):
+        """Use the remaining workflow budget for the already selected capture display."""
+        if self.capture_id is None:
+            raise RuntimeError("The guest capture display has not been selected")
+        return self.shot(deadline=perf_counter() + seconds)
+
+    def shot(self, *, deadline=None):
         if self.capture_id is not None:
-            im = self.grab(self.capture_id[0])
+            if deadline is None:
+                im = self.grab(self.capture_id[0])
+            else:
+                im = self.grab(self.capture_id[0], deadline=deadline)
         else:
             opts = [None]
             if self.display:

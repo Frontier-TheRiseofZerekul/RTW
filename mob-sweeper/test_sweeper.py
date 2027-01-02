@@ -4310,6 +4310,23 @@ class SweepTests(unittest.TestCase):
                     self.bot.shot()
         self.assertEqual(self.bot.capture_count, 0)
 
+    def test_bound_native_capture_uses_remaining_parent_time_and_cannot_return_a_stale_frame(self):
+        def wait_for_transport(seconds):
+            self.now += seconds
+            raise subprocess.TimeoutExpired("screencap", seconds)
+
+        self.device.capture_within = Mock(side_effect=wait_for_transport)
+        self.device.shot = Mock(side_effect=AssertionError("unbounded native capture"))
+        with self.bot.watch_screen("maintenance", 8):
+            self.now += 7.75
+            with self.bot.watch_screen("training selector", 12):
+                with self.assertRaisesRegex(s.ScreenStalled, "maintenance exceeded"):
+                    self.bot.shot()
+        self.device.capture_within.assert_called_once_with(.25)
+        self.assertEqual(self.bot.capture_count, 0)
+        self.assertFalse(self.bot.frame_current)
+        self.assertEqual(self.device.taps, [])
+
     def test_pending_receipt_keeps_the_watchdog_from_abandoning_reconciliation(self):
         self.bot.run_context = {"mode": "continuous"}
         self.bot.journal["pending"] = {"commander": "Isildur"}
@@ -6650,6 +6667,20 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reader.treatment_draft(None), {"grain_cost": 0, "duration_seconds": 0})
         tokens[(570, 709, 1350, 779)].pop()
         self.assertIsNone(reader.treatment_draft(None))
+
+    def test_native_capture_fallback_uses_the_same_transport_deadline(self):
+        device = object.__new__(s.Device)
+        device.raw_supported = True
+        device.capture_id = (None,)
+        expected = np.full((12, 20, 3), 88, dtype=np.uint8)
+        encoded = s.cv2.imencode(".png", expected)[1].tobytes()
+        device.sh = Mock(side_effect=(b"unexpected raw layout", encoded))
+        with patch("emulator.perf_counter", side_effect=(10.0, 10.0, 10.75)):
+            result = device.capture_within(1)
+        np.testing.assert_array_equal(result, expected)
+        self.assertFalse(device.raw_supported)
+        self.assertEqual([(call.args[0], call.kwargs["timeout"]) for call in device.sh.call_args_list],
+                         [("screencap", 1.0), ("screencap -p", .25)])
 
     def test_raw_screenshot_rejects_unqualified_header_and_preserves_pixels(self):
         import struct
