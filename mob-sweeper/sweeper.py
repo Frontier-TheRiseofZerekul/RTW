@@ -2812,6 +2812,7 @@ class Sweeper:
                 "trace_epoch": self.trace_epoch,
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "forts": {"enabled": self.plan.get("forts", {}).get("enabled", False),
+                          "survey_priority": self.fort_survey_priority(),
                           "catalog": self.fort_catalog, "transfer_adapter": "unavailable",
                           "transfer_reason": "native commander transfer order and arrival are unverified"},
                 "requested_concurrency": requested_concurrency,
@@ -6127,15 +6128,42 @@ class Sweeper:
         if (not self.plan.get("session_id") or report.get("session_id") != self.plan["session_id"]
                 or report.get("effective_plan_revision") != self.revision or report.get("emulator") != self.binding[0]):
             return set()
-        catalog = (report.get("forts") or {}).get("catalog") or {}
-        return {tuple(survey["base"]) for survey in catalog.get("surveys", ())
-                if isinstance(survey, dict) and isinstance(survey.get("base"), (list, tuple))
-                and len(survey["base"]) == 2 and all(type(value) is int for value in survey["base"])
-                and survey.get("origin") == survey["base"]
-                and (survey.get("eligible_targets")
-                     or type(survey.get("result_count")) is int and survey["result_count"] > 0)
-                and type(survey.get("capacity")) is int and type(survey.get("occupied_slots")) is int
-                and survey["capacity"] > survey["occupied_slots"]}
+        forts = report.get("forts") or {}
+        hints = forts.get("survey_priority")
+        if hints is None:
+            return self.fort_priority_bases(forts.get("catalog") or {}, set())
+        if (not isinstance(hints, dict) or self.local_home is None or hints.get("home") != list(self.local_home)
+                or hints.get("binding") != list(self.binding)):
+            return set()
+        return {tuple(base) for base in hints.get("bases", ()) if self.valid_fort_base(base)}
+
+    @staticmethod
+    def valid_fort_base(base):
+        return (isinstance(base, (list, tuple)) and len(base) == 2
+                and all(type(value) is int and 0 <= value <= 9999 for value in base))
+
+    def fort_priority_bases(self, catalog, bases):
+        for survey in catalog.get("surveys", ()):
+            if (not isinstance(survey, dict) or not self.valid_fort_base(survey.get("base"))
+                    or survey.get("origin") != survey["base"]):
+                continue
+            base = tuple(survey["base"])
+            count, capacity, occupied_slots = (survey.get(key) for key in ("result_count", "capacity", "occupied_slots"))
+            has_capacity = type(capacity) is type(occupied_slots) is int and 0 <= occupied_slots <= capacity
+            if count == 0 or (has_capacity and occupied_slots == capacity):
+                bases.discard(base)
+            elif has_capacity and (survey.get("eligible_targets") or type(count) is int and count > 0):
+                bases.add(base)
+        return bases
+
+    def fort_survey_priority(self):
+        if self.local_home is None or not self.plan.get("forts", {}).get("enabled"):
+            return None
+        catalog = self.fort_catalog or {}
+        bases = self.prior_viable_forts()
+        if catalog.get("revision") == self.revision:
+            bases = self.fort_priority_bases(catalog, bases)
+        return {"home": list(self.local_home), "binding": list(self.binding), "bases": sorted(bases)}
 
     def survey_owned_fort_origin(self, page):
         from forts import configured_coordinates

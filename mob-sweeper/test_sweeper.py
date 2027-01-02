@@ -455,6 +455,29 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.prior_viable_forts(), set())
         self.assertEqual(self.device.taps, [])
 
+    def test_verified_fort_survey_priority_survives_an_idle_restart_and_expires_on_new_empty_count(self):
+        base = (350, 490)
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan.update(session_id="current", forts={"enabled": True})
+        self.bot.revision = s.plan_revision(self.bot.plan)
+        survey = {"base": base, "origin": base, "capacity": 2, "occupied_slots": 0, "result_count": 4}
+        self.bot.fort_catalog = {"surveys": [survey], "revision": self.bot.revision}
+        self.bot.report("fort survey complete")
+        self.bot.prior_fort_report = s.read_object(s.P("report.json"), {})
+        self.bot.fort_catalog = None
+        self.bot.report("idle after restart")
+        self.bot.prior_fort_report = s.read_object(s.P("report.json"), {})
+        self.assertEqual(self.bot.prior_viable_forts(), {base})
+
+        self.bot.local_home = (FIXTURE_HOME[0] + 1, FIXTURE_HOME[1])
+        self.assertEqual(self.bot.prior_viable_forts(), set())
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.fort_catalog = {"surveys": [{**survey, "result_count": 0}], "revision": self.bot.revision}
+        self.bot.report("fort search empty")
+        self.bot.prior_fort_report = s.read_object(s.P("report.json"), {})
+        self.bot.fort_catalog = None
+        self.assertEqual(self.bot.prior_viable_forts(), set())
+
     def test_owned_fort_survey_records_native_empty_notice_without_a_count(self):
         self.bot.observer = Mock()
         self.bot.report = Mock()
