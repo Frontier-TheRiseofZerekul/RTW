@@ -241,6 +241,9 @@ class FlowTests(unittest.TestCase):
                        {"command_used": 66}, {"troop_count": None}):
             with self.subTest(change=change):
                 self.assertIsNone(proposal("refill", plan, {**before, **change}, empty_totals()))
+        native_control = {**before, "native_control_verified": True, "positioned_stock": {}}
+        with_floor = validate_plan({**plan, "refill": {"reserves": {"Guardian": 1}}})
+        self.assertIsNone(proposal("refill", with_floor, native_control, empty_totals()))
 
     def test_native_refill_receipt_keeps_game_readback_even_above_internal_estimate(self):
         commander = "Fixture Commander"

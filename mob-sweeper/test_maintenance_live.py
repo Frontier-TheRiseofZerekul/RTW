@@ -113,11 +113,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.plan["selection"] = {"include": [before["commander"]]}
         self.scene("army")
         self.driver.select_refill_army = Mock(side_effect=lambda commander: self.bot.last_im)
-        self.driver.open_selected_outfit = Mock(return_value=("outfit", {
-            "panel": "outfit_reserves", "commander": before["commander"], "positioned_labels": ["Guardian"],
-            "visible_reserves": {"Guardian": 5482}, "command_cost_hundredths": {"Guardian": 1},
-        }))
-        self.driver.close_verified_outfit = Mock(return_value="army")
+        self.driver.open_selected_outfit = Mock(return_value=None)
         self.reader.army_refill_state.side_effect = lambda frame, _: {"army": before, "filled": after}.get(frame)
         self.reader.army_refill_control.return_value = (1353, 604)
         self.reader.army_auto_confirmation.side_effect = lambda frame, *, controls: (
@@ -135,6 +131,7 @@ class MaintenanceReplay(unittest.TestCase):
                                         subject="dain ironfoot"), "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["refill_units"], 1136)
         self.assertEqual(self.bot.tap.call_count, 2)
+        self.driver.open_selected_outfit.assert_not_called()
         self.assertIsNone(self.flow.pending)
 
     def test_refill_reads_a_named_army_even_when_the_roster_count_is_clipped(self):
@@ -184,6 +181,7 @@ class MaintenanceReplay(unittest.TestCase):
 
     def test_refill_reads_the_outfit_stock_once_after_the_verified_army(self):
         commander = "Isildur"
+        self.plan["refill"] = {"reserves": {"Guardian": 20}}
         before = {"commander": commander, "capacity": 74, "command_used": 46, "troop_count": 4469,
                   "formations": 2, "in_town": True}
         self.scene("army")

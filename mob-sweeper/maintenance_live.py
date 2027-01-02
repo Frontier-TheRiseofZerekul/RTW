@@ -8,7 +8,7 @@ import numpy as np
 
 from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment, training_units_remaining, treatment_grain_budget
-from maintenance_flow import LEVY_QUEUE, native_refill_enabled, proposal, return_job_identity
+from maintenance_flow import LEVY_QUEUE, native_refill_enabled, native_refill_limits, proposal, return_job_identity
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
@@ -190,26 +190,29 @@ class GameMaintenance:
             return self.observation(reason="army already at full command", retry_seconds=300)
         if not before["command_used"] or not before["troop_count"]:
             return self.observation(reason="army needs a verified formation before Auto refill", retry_seconds=120)
-        opened = self.open_selected_outfit(frame, commander)
-        if opened is None:
-            return self.observation(reason="named Outfit reserves unavailable", retry_seconds=120)
-        outfit_frame, outfit = opened
-        names = outfit["positioned_labels"]
-        stock = {troop: amount for troop in names if type(amount := outfit["visible_reserves"].get(troop)) is int}
-        costs = {troop: cost for troop in stock if (cost := outfit["command_cost_hundredths"].get(troop)) is not None}
-        frame = self.close_verified_outfit(outfit_frame)
-        if not any(stock.values()):
-            return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
-        if self.refill_state(frame, commander) != before:
-            return None
+        evidence = {}
+        if native_refill_limits(self.bot.plan, commander) is not None:
+            opened = self.open_selected_outfit(frame, commander)
+            if opened is None:
+                return self.observation(reason="named Outfit reserves unavailable", retry_seconds=120)
+            outfit_frame, outfit = opened
+            names = outfit["positioned_labels"]
+            stock = {troop: amount for troop in names if type(amount := outfit["visible_reserves"].get(troop)) is int}
+            costs = {troop: cost for troop in stock if (cost := outfit["command_cost_hundredths"].get(troop)) is not None}
+            frame = self.close_verified_outfit(outfit_frame)
+            if not any(stock.values()):
+                return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
+            if self.refill_state(frame, commander) != before:
+                return None
+            evidence = {"positioned_stock": stock, "positioned_cost": costs,
+                        "positioned_stock_complete": len(stock) == before["formations"]}
         button = self.reader.army_refill_control(frame)
         if button is None:
             return None
         expected = {"native": True, "commander": before["commander"], "capacity": before["capacity"],
                     "command_before": before["command_used"], "troops_before": before["troop_count"]}
         self.prepared = ("refill", expected, self.point(*button), frame)
-        return self.observation(ready=True, native=True, positioned_stock=stock, positioned_cost=costs,
-                                positioned_stock_complete=len(stock) == before["formations"], **before)
+        return self.observation(ready=True, native=True, native_control_verified=True, **before, **evidence)
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""

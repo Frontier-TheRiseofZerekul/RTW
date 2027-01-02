@@ -63,6 +63,19 @@ def native_refill_enabled(plan, commander=None):
                                   for field in ("manual", "ratios", "include", "exclude", "remove"))
 
 
+def native_refill_limits(plan, commander):
+    troop_settings = plan.get("troops", {})
+    base = {key: value for key, value in troop_settings.items() if key != "commanders"}
+    override = next((value for key, value in troop_settings.get("commanders", {}).items()
+                     if normalized(key) == normalized(commander)), {})
+    settings = plan.get("refill", {})
+    rules = troop_override(troop_override({"reserves": settings.get("reserves", {})}, base), override)
+    limit = settings.get("max_units_per_session")
+    if limit is not None or rules["global_reserve"] or any(rules["reserves"].values()):
+        return limit, rules
+    return None
+
+
 def native_refill_preview(plan, observed, totals):
     commander = observed["commander"]
     if not native_refill_enabled(plan, commander):
@@ -71,20 +84,16 @@ def native_refill_preview(plan, observed, totals):
     if not (type(used) is type(capacity) is type(troops) is int and 0 < used < capacity and troops > 0):
         return None
     try:
+        limits = native_refill_limits(plan, commander)
+        if limits is None and observed.get("native_control_verified") is True:
+            return {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
+                    "troops_before": troops, "max_gain": None}
         stock = troop_counts(observed.get("positioned_stock"), "auto refill positioned stock")
         costs = troop_counts(observed.get("positioned_cost", {}), "auto refill command costs")
         if not any(stock.values()):
             return None
-        troop_settings = plan.get("troops", {})
-        base = {k: v for k, v in troop_settings.items() if k != "commanders"}
-        override = next((value for key, value in troop_settings.get("commanders", {}).items()
-                         if normalized(key) == normalized(commander)), {})
-        settings = plan.get("refill", {})
-        rules = troop_override(troop_override({"reserves": settings.get("reserves", {})}, base), override)
     except ValueError:
         return None
-    limit = settings.get("max_units_per_session")
-    protected = limit is not None or rules["global_reserve"] or any(rules["reserves"].values())
     exposures = {}
     maximum = None
     if stock.keys() == costs.keys() and all(costs.values()):
@@ -92,7 +101,8 @@ def native_refill_preview(plan, observed, totals):
         spare = max(0, capacity * 100 - troops * cheapest)
         exposures = {troop: min(stock[troop], spare // cost) for troop, cost in costs.items()}
         maximum = min(sum(exposures.values()), spare // cheapest)
-    if protected:
+    if limits is not None:
+        limit, rules = limits
         if observed.get("positioned_stock_complete") is False or not maximum:
             return None
         if any(stock[troop] - needed < rules["reserves"].get(troop, 0)
