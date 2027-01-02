@@ -549,6 +549,11 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(after["command"], {"used": 66, "capacity": 66})
         self.assertFalse(after["reserve_delta_verified"])
 
+    def test_saved_army_distinguishes_displayed_zero_from_a_clipped_count(self):
+        armies = {row["name"]: row["troop_count"] for row in self.reader.armies(self.frame("all_armies"))}
+        self.assertEqual(armies["Gandalf the Grey"], 0)
+        self.assertIsNone(armies["Boromir"])
+
     def test_healing_draft_receipt_and_owned_inventory(self):
         draft = self.frame("qualification_final_heal_draft")
         tokens = self.reader.read(draft, *ROSTER_BOX)

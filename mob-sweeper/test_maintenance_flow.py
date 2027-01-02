@@ -212,6 +212,21 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(driver.inputs, ["levy"])
         self.assertEqual(self.journal().totals("test")["levy_gold"], 2500)
 
+    def test_free_gold_levy_holds_the_receipt_until_gems_are_verifiably_unchanged(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1}})
+        frame = {**LEVY, "verified_ui": True, "gold_owned": 9000}
+        self.assertIsNone(proposal("levy", plan, {**frame, "gems_owned": None}, empty_totals()))
+        receipt = {"levy_receipt": {"id": "free-1", "offer_id": LEVY["offer_id"], "gold": 1250, "gem_cost": 0},
+                   "claims_remaining": 3, "gold_owned": 10250}
+        driver = FixtureDriver(self, "levy", frame, {**receipt, "gems_owned": 30})
+        self.assertIn("no exact receipt", self.journal().step("levy", plan, "rev", driver, lambda: None))
+        self.assertEqual(self.journal().pending["gems_before"], 40)
+        driver.frame = receipt
+        self.assertIn("no exact receipt", self.journal().reconcile(driver))
+        driver.frame = {**receipt, "gems_owned": 40}
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        self.assertEqual(driver.inputs, ["levy"])
+
     def test_unavailable_levy_schedules_verified_reset_without_input(self):
         plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 2}})
         reset = self.clock + 3600

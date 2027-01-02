@@ -462,7 +462,7 @@ class Reader:
             return None
         counts = sorted((x, int(re.sub(r"[,.]", "", text.strip()))) for text, x, y in tokens
                         if 230 <= x <= 420 and 119 <= y - name_y <= TROOP_COUNT_MAX_OFFSET
-                        and re.fullmatch(r"[1-9]\d*(?:[,.]\d{3})*", text.strip()))
+                        and re.fullmatch(r"0|[1-9]\d*(?:[,.]\d{3})*", text.strip()))
         if not counts or len(counts) > 3 or any(b[0] - a[0] < 40 for a, b in zip(counts, counts[1:])):
             return None
         return sum(value for _, value in counts)
