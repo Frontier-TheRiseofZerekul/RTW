@@ -223,6 +223,42 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(flow.data["receipts"][-1]["proof"]["estimated_max_gain"], 0)
         self.assertEqual(driver.inputs, ["refill"])
 
+    def test_unknown_refill_exposure_survives_restart_and_only_blocks_a_capped_refill(self):
+        config = {"session_id": "test", "selection": {"include": ["Balin", "Dáin Ironfoot"]}}
+        uncapped = validate_plan(config)
+        before = {"native": True, "ready": True, "in_town": True, "commander": "Balin",
+                  "capacity": 66, "command_used": 56, "troop_count": 5600,
+                  "positioned_stock": {"Guardian": 6000}}
+        first = FixtureDriver(self, "refill", before, None)
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", uncapped, "revision-a", first, lambda: None, subject="balin"),
+                         "pending maintenance has no exact receipt")
+        self.assertIsNone(flow.pending["max_gain"])
+        self.clock += 45
+        self.assertEqual(flow.reconcile(first), "pending maintenance has no exact receipt")
+        self.assertTrue(flow.isolate_pending())
+
+        restarted = self.journal()
+        self.assertIsNotNone(restarted.unresolved_for("refill", "Balin"))
+        self.assertEqual(restarted.totals("test")["refill_units"], 0)
+        self.assertTrue(restarted.budget_totals("test")["refill_quantity_unverified"])
+        self.assertFalse(restarted.budget_totals("another-session").get("refill_quantity_unverified"))
+        self.assertEqual(restarted.step("refill", uncapped, "revision-a", first, lambda: None, subject="balin"),
+                         "earlier submission for this action still needs an exact receipt")
+        self.assertEqual(first.inputs, ["refill"])
+
+        second_before = {**before, "commander": "Dáin Ironfoot", "positioned_cost": {"Guardian": 1}}
+        second_after = {**second_before, "command_used": 66, "troop_count": 6600}
+        second = FixtureDriver(self, "refill", second_before, second_after)
+        capped = validate_plan({**config, "refill": {"enabled": True, "reserves": {"Guardian": 1},
+                                                    "max_units_per_session": 1500}})
+        restarted.step("refill", capped, "revision-b", second, lambda: None, subject="dain ironfoot")
+        self.assertEqual(second.inputs, [])
+        self.assertEqual(restarted.step("refill", uncapped, "revision-c", second, lambda: None, subject="dain ironfoot"),
+                         "maintenance verified")
+        self.assertEqual(second.inputs, ["refill"])
+        self.assertEqual(restarted.totals("test")["refill_units"], 1000)
+
 
     def test_fort_refill_keeps_an_empty_original_slot_with_two_replacements(self):
         army = {"A": 0, "B": 20, "C": 30}

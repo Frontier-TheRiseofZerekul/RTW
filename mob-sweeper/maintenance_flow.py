@@ -113,6 +113,8 @@ def refill_preview(plan, observed, totals, subject, roster):
     if ((subject is not None and key != subject) or key not in roster["named"] | roster["verified_auto"]
             or roster_status(plan, roster["reserved"], commander)):
         return None
+    if settings.get("max_units_per_session") is not None and totals.get("refill_quantity_unverified"):
+        return None
     if observed.get("native_fort") is True:
         return fort_refill_preview(plan, observed, totals)
     if observed.get("in_town") is not True:
@@ -772,7 +774,11 @@ class MaintenanceFlow:
                 else:
                     totals["recall_speedups"] += 1
             elif intent["kind"] == "refill":
-                totals["refill_units"] += intent["max_gain"] if intent.get("native") else sum(intent["allocation"].values())
+                reserved = intent["max_gain"] if intent.get("native") else sum(intent["allocation"].values())
+                if reserved is None:
+                    totals["refill_quantity_unverified"] = True
+                else:
+                    totals["refill_units"] += reserved
         return totals
 
     def schedule(self, session, revision):
