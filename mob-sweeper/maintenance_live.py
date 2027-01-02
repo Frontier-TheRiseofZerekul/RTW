@@ -119,15 +119,15 @@ class GameMaintenance:
     def inspect_in_town_army(self, commander, *, outfit=False):
         """Verify the named in-town Army and its Outfit control before opening any draft."""
         def selected(frame):
-            header = self.reader.outfit_commander(frame)
+            header = self.reader.outfit_commander(frame, expected=commander)
             return header is not None and normalized(header) == normalized(commander)
 
         frame = self.frame()
-        visible = self.reader.outfit_reserve_status(frame)
+        visible = self.reader.outfit_reserve_status(frame, expected=commander)
         if visible is not None:
-            if selected(frame):
-                self.opened = "Outfit"
-                return visible
+            self.opened = "Outfit"
+            return visible
+        if self.reader.outfit_reserve_status(frame) is not None:
             return None
         prompt = self.reader.army_auto_confirmation(frame)
         if isinstance(prompt, dict):
@@ -172,10 +172,13 @@ class GameMaintenance:
 
         def selected_stock(im):
             nonlocal stock
+            def read_stock():
+                return self.reader.outfit_reserve_status(im, expected=commander)
+
             if isinstance(im, np.ndarray) and self.bot.decision_evidence is not None:
-                stock = self.bot.read_decision_gate(im, "refill_outfit_stock", lambda: self.reader.outfit_reserve_status(im), explain)
+                stock = self.bot.read_decision_gate(im, "refill_outfit_stock", read_stock, explain)
             else:
-                stock = self.reader.outfit_reserve_status(im)
+                stock = read_stock()
             return paired(stock)
 
         confirmed = self.bot.wait_for(selected_stock, limit=4)

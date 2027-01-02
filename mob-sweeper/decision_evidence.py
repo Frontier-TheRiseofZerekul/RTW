@@ -19,7 +19,8 @@ MAX_EXAMINED_REGIONS = 8
 MAX_ANNOTATED_FRAMES = 2
 SLOTS = {"heal-refused", "training-refused", "maintenance-refused", "maintenance-submitted",
          "dispatch-refused", "dispatch-submitted", "outbound-refused", "navigation-refused", "recall-survey",
-         "levy-entry", "fort-catalog", "fort-survey", "fort-targets", "fort-move-preview", "return-refused"}
+         "outfit-survey", "levy-entry", "fort-catalog", "fort-survey", "fort-targets", "fort-move-preview",
+         "return-refused"}
 
 
 def mark_examined_regions(image, frame, gate):

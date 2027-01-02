@@ -1577,10 +1577,10 @@ class Reader:
         return [{"text": text, "position": [round(x), round(y)]}
                 for text, x, y in self.read(im, 335, 165, 1380, 635)]
 
-    def outfit_reserve_status(self, im):
+    def outfit_reserve_status(self, im, *, expected=None):
         """Read the visible reserve strip without treating it as a complete inventory."""
-        commander = self.outfit_commander(im)
-        if commander is None:
+        commander = self.outfit_commander(im) if expected is None else self.outfit_commander(im, expected=expected)
+        if commander is None or (expected is not None and normalized(commander) != normalized(expected)):
             return None
         command = self.army_command_gauge(im)
         if command is None:

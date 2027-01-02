@@ -134,6 +134,22 @@ class EmptyOutfitArmyCapture(unittest.TestCase):
         driver.bot.tap.assert_not_called()
 
 
+@unittest.skipUnless(os.getenv("RTW_SELECTED_OUTFIT_CAPTURE"), "saved selected Outfit was not supplied")
+class SelectedOutfitCapture(unittest.TestCase):
+    def test_outfit_binds_reserves_to_verified_heading_when_broad_name_is_distorted(self):
+        image = cv2.imread(os.environ["RTW_SELECTED_OUTFIT_CAPTURE"])
+        self.assertIsNotNone(image)
+        reader = Reader(inference_threads=2)
+        frame = recognition_frame(image, 1920)
+        commander = "Aragorn II, King of Men"
+        stock = reader.outfit_reserve_status(frame, expected=commander)
+        self.assertEqual(stock["commander"], commander)
+        self.assertEqual(stock["command"], {"used": 0, "capacity": 72})
+        self.assertGreater(stock["visible_reserves"]["Guardian"], 0)
+        self.assertGreater(stock["visible_reserves"]["Guard of the Tower"], 0)
+        self.assertIsNone(reader.outfit_reserve_status(frame, expected="Balin"))
+
+
 class MaintenanceReplay(unittest.TestCase):
     def test_merged_training_reserve_recovers_the_exact_label_location(self):
         tokens = [("Reserves3,300", 1069, 455), ("Reserves", 535, 392), ("6,919", 661, 391)]
@@ -269,14 +285,14 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.army_auto_confirmation.return_value = None
         stock = {"panel": "outfit_reserves", "commander": commander, "positioned_labels": ["Herald", "Guardian"],
                  "visible_reserves": {"Herald": 90, "Guardian": 250}, "command_cost_hundredths": {"Guardian": 1}}
-        self.reader.outfit_reserve_status.side_effect = lambda frame: stock if frame == "outfit" else None
+        self.reader.outfit_reserve_status.side_effect = lambda frame, **_: stock if frame == "outfit" else None
         actions = {("army", (1350, 720)): "outfit", ("outfit", self.driver.back): "returned"}
         self.bot.tap.side_effect = lambda point, *, verified_frame: self.scene(actions[(verified_frame, point)])
 
         quote = self.driver.observe_native_refill(commander)
         self.assertEqual(quote["positioned_stock"], {"Herald": 90, "Guardian": 250})
         self.assertTrue(quote["positioned_stock_complete"])
-        self.reader.outfit_reserve_status.assert_called_once_with("outfit")
+        self.reader.outfit_reserve_status.assert_called_once_with("outfit", expected=commander)
         self.assertEqual(self.driver.prepared[2:], ((1350, 605), "returned"))
         self.assertEqual(self.bot.tap.call_count, 2)
 
@@ -520,10 +536,11 @@ class MaintenanceReplay(unittest.TestCase):
     def test_named_outfit_inspection_separates_navigation_from_draft_controls(self):
         self.scene("army")
         self.driver.open = Mock(return_value="army")
-        expected = {"panel": "outfit_reserves", "commander": "Isildur", "complete_roster": False}
-        self.reader.outfit_reserve_status.side_effect = lambda frame: expected if frame == "outfit" else None
+        stock = {"panel": "outfit_reserves", "commander": "Isildur", "complete_roster": False}
+        self.reader.outfit_reserve_status.side_effect = lambda frame, expected=None: (
+            stock if frame == "outfit" and expected in (None, stock["commander"]) else None)
         names = {"army": "Balin", "selected": "Isildur", "outfit": "Isildur"}
-        self.reader.outfit_commander.side_effect = names.get
+        self.reader.outfit_commander.side_effect = lambda frame, **_: names.get(frame)
         prior = {"commander": "Isildur", "troop_count": 0, "command_used": 0,
                  "capacity": 73, "formations": 0, "in_town": True}
         self.reader.army_refill_state.side_effect = lambda frame, _: prior if frame == "selected" else None
@@ -531,7 +548,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.visible_army_rows.return_value = [{"name": "Isildur"}]
         self.bot.tap_army_row.side_effect = lambda *_: self.scene("selected") or True
         self.bot.tap.side_effect = lambda *_, **__: self.scene("outfit")
-        self.assertEqual(self.driver.inspect_outfit("Isildur"), {**expected, "selected_army_before": prior})
+        self.assertEqual(self.driver.inspect_outfit("Isildur"), {**stock, "selected_army_before": prior})
         self.bot.tap_army_row.assert_called_once_with("army", "Isildur")
         self.bot.tap.assert_called_once_with((1330, 715), verified_frame="selected")
         self.bot.tap.reset_mock()
