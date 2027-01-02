@@ -5,7 +5,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from control import read_object
+from control import DEFAULT_CONFIG, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
 from policy import OUTCOMES, VERIFIED_DIFFICULTIES
@@ -505,7 +505,7 @@ class Launcher:
             current = branch(owner, path)
             fields = PAGES[page][path]
             if page == "Connection":
-                current = {"search_from_stationed_armies": True, **current}
+                current = {**DEFAULT_CONFIG, **current}
             values = {key: current[key] for key in fields if key in current}
             form.set(values)
         for editor, raw, valid in ((self.plan_editor, self.settings.plan_raw, self.settings.plan),

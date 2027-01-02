@@ -5,6 +5,18 @@ import os
 import tempfile
 
 
+DEFAULT_CONFIG = {
+    "search_from_stationed_armies": False,
+    "search_rings": 0,
+    "spots_to_compare": 3,
+    "empty_spot_retry_minutes": 8,
+    "report_check_minutes": 10,
+    "lag_seconds": 0,
+    "shared_order_ocr": True,
+    "adb_path": "", "adb_serial": "", "adb_server_port": None, "display_id": None, "package": "",
+}
+
+
 class ControlChanged(Exception):
     """The plan was changed or paused before an action."""
 
@@ -135,12 +147,13 @@ def validate_config(config):
               "adb_server_port": (1, 65535), "display_id": (0, 1_000_000)}
     optional = {"adb_server_port", "display_id"}
     fields(config, {*bounds, "search_from_stationed_armies", "lag_seconds", "adb_path", "adb_serial",
-                    "package", "capture_mode", "ocr_width"}, "connection settings")
+                    "package", "capture_mode", "ocr_width", "shared_order_ocr"}, "connection settings")
     for key, (minimum, maximum) in bounds.items():
         if key in config and not (key in optional and config[key] is None):
             integer(config[key], minimum, maximum, key)
-    if "search_from_stationed_armies" in config and type(config["search_from_stationed_armies"]) is not bool:
-        raise ValueError("search_from_stationed_armies must be true or false")
+    for key in ("search_from_stationed_armies", "shared_order_ocr"):
+        if key in config and type(config[key]) is not bool:
+            raise ValueError(f"{key} must be true or false")
     lag = config.get("lag_seconds", 0)
     if type(lag) not in (int, float) or not 0 <= lag <= 60:
         raise ValueError("lag_seconds must be between 0 and 60")

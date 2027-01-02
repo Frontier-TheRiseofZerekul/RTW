@@ -533,6 +533,16 @@ class SweepTests(unittest.TestCase):
         self.bot.tap(s.SEND, mutation=True, verified_frame=fresh)
         self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
 
+    def test_cli_uses_shared_order_recognition_and_honors_the_connection_override(self):
+        with patch.object(s, "Device"), patch.object(s, "Reader") as reader, \
+             patch.object(s, "Sweeper") as sweeper, contextlib.redirect_stdout(io.StringIO()):
+            sweeper.return_value.run.return_value = 0
+            for settings, enabled in (({}, True), ({"shared_order_ocr": False}, False)):
+                with self.subTest(settings=settings):
+                    s.write_json("config.json", settings)
+                    self.assertEqual(s.main([]), 0)
+                    reader.assert_called_with(shared_order_ocr=enabled)
+
     def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
         self.bot.reload()

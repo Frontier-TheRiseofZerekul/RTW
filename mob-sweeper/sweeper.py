@@ -19,6 +19,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json, logging, os, re, sys, time, traceback
+from control import DEFAULT_CONFIG as CONFIG
 from control import ControlChanged, atomic_json, read_object, runner_lock, validate_config, validate_plan
 import cv2, numpy as np
 from emulator import Device
@@ -29,15 +30,6 @@ from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_comman
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
-CONFIG = {
-    "search_from_stationed_armies": False,
-    "search_rings": 0,           # opt in to directional fallback after native search
-    "spots_to_compare": 3,       # spots to check for a better level before settling
-    "empty_spot_retry_minutes": 8,
-    "report_check_minutes": 10,
-    "lag_seconds": 0,            # raise if taps land before the game has loaded
-    "adb_path": "", "adb_serial": "", "adb_server_port": None, "display_id": None, "package": "",
-}
 # One entry of plan["sweep"]
 RULE = {"min_level": 1, "max_level": 99, "min_stamina": 10, "min_power": 0, "max_march_minutes": 60, "avoid": []}
 
@@ -3215,7 +3207,8 @@ def main(argv=None):
         with runner_lock(P("runner.lock")):
             print("Connecting to the emulator and loading local text recognition...", flush=True)
             dev = Device(cfg)
-            bot = Sweeper(dev, Reader(), cfg, once=args.once, commands=args.allow_commands)
+            reader = Reader(shared_order_ocr=cfg["shared_order_ocr"])
+            bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             if args.live_maintenance:
                 from maintenance_live import GameMaintenance
 
