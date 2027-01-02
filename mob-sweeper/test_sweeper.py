@@ -1364,6 +1364,26 @@ class SweepTests(unittest.TestCase):
         self.bot.open_search_panel.assert_not_called()
         self.assertEqual(self.device.taps, [])
 
+    def test_local_start_recovers_from_a_town_army_through_the_navigation_graph(self):
+        from navigation import NavigationView
+
+        back = (0.04, 0.04)
+        native = (40, FIXTURE_HOME, 1, 4)
+        views = {"army": NavigationView("army", "back", back),
+                 "city": NavigationView("settlement", "back", back),
+                 "map": NavigationView("map")}
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+        self.reader.panel = lambda frame: frame
+        self.device.shot = Mock(side_effect=["army", "city", "map", native])
+        self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
+
+        self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner"), native)
+        self.assertEqual(self.device.taps, [back, back])
+        self.bot.open_search_panel.assert_called_once_with("map")
+        self.assertIsNone(self.bot.journal["pending"])
+
     def test_local_start_leaves_only_a_matching_battle_report_before_searching(self):
         report = self.reader.battle_detail("reports")
         native = (40, FIXTURE_HOME, 1, 4)

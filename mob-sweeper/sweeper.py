@@ -2903,13 +2903,11 @@ class Sweeper:
         frame = self.last_im if self.frame_current else self.shot()
         scene = self.search_scene(frame)
         if scene not in ("map", "search", "reports") and getattr(self.r, "navigation_view", None):
-            view = self.r.navigation_view(frame, scene)
-            if view.screen in ("recall speedup", "land overview"):
-                frame = self.recover_native_map(frame)
-                if frame is None:
-                    self.local_search_issue = f"local search startup could not close the native {view.screen} panel"
-                    return None
-                scene = self.search_scene(frame)
+            frame = self.recover_native_map(frame, preserve_search=True)
+            if frame is None:
+                self.local_search_issue = f"local search startup could not recover a verified sweep screen ({scene})"
+                return None
+            scene = self.search_scene(frame)
         if scene == "reports":
             battle = self.r.battle_detail(frame)
             if (battle is None or not self.is_current_frame(frame) or not any(
