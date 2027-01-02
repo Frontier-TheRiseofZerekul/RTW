@@ -190,6 +190,7 @@ class GameMaintenance:
                                           and draft["grain_cost"] > 0, limit=4)
                 if frame is None:
                     return self.defer("Select all treatment quote or duration unreadable", 180)
+        start_draft = self.reader.treatment_footer(frame)["draft"] if not restricted else None
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
         result = self.scan_treatment(
             frame, draft=True, complete=complete, desired=desired if restricted else None)
@@ -206,6 +207,8 @@ class GameMaintenance:
         draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
         if not draft or price is None or price[0] != draft["grain_cost"] or action is None:
             return self.defer("exact treatment price, duration or Treat button unreadable")
+        if not restricted and draft != start_draft:
+            return self.defer("Select all quote changed while checking the roster")
         units = sum(selected.values())
         spend = {"grain": price[0]}
         proof = {"selection": selected, "units": units, "spend": spend,

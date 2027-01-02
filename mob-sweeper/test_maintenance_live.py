@@ -230,6 +230,25 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 180)
         self.bot.tap.assert_not_called()
 
+    def test_select_all_refuses_a_changed_quote_after_verifying_the_roster(self):
+        self.simulate_heal("receipt")
+        original = self.reader.treatment_footer.side_effect
+
+        def footer(frame):
+            current = original("draft" if frame == "changed quote" else frame)
+            if frame == "changed quote":
+                current["draft"] = {"grain_cost": 219, "duration_seconds": 54}
+                current["quote"] = (219, 1_700_000)
+            return current
+
+        self.reader.treatment_footer.side_effect = footer
+        self.driver.scan_treatment = Mock(return_value=("changed quote", {"guard of...": (1, 1),
+                                                    "herald": (16, 16), "dunedain": (4, 4)}))
+        self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
+                         "Select all quote changed while checking the roster")
+        self.assertIsNone(self.flow.pending)
+        self.bot.tap.assert_called_once_with((820, 740))
+
     def test_ambiguous_heal_recovers_after_restart_without_resubmitting(self):
         self.simulate_heal("wrong receipt")
         reason = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
