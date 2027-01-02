@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 import hashlib
 import json, logging, os, re, sys, time, traceback
 from control import DEFAULT_CONFIG as CONFIG
-from control import ControlChanged, atomic_json, read_object, runner_lock, validate_config, validate_plan
+from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, runner_lock, validate_config, validate_plan
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
@@ -1073,6 +1073,11 @@ class Sweeper:
         self.check_dwell()
         if (mutation or verified_frame is not None) and not self.is_current_frame(verified_frame):
             raise ControlChanged("Verified input frame is missing or stale")
+        if self.observer:
+            phase = self.watch_phase["phase"] if self.watch_phase else None
+            frame_id = self.trace_epoch + self.capture_count if self.frame_current else None
+            if not self.observer.permit_input(phase, frame_id):
+                raise ObserverUnavailable("Observer could not record the next input")
         invalidate = getattr(self.r, "invalidate_frame", getattr(self.r, "invalidate", None))
         if invalidate is not None:
             invalidate()
@@ -1085,7 +1090,7 @@ class Sweeper:
         self.frame_current = False
         try:
             operation(*args)
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "unconfirmed")
             raise
         else:
@@ -1125,6 +1130,10 @@ class Sweeper:
 
     def observe_event(self, kind, **fields):
         if self.observer:
+            if self.watch_phase:
+                fields.setdefault("phase", self.watch_phase["phase"])
+            if self.frame_current:
+                fields.setdefault("frame", self.trace_epoch + self.capture_count)
             self.observer.event(kind, **fields)
 
     def observe_scene(self, frame, label):
@@ -1171,7 +1180,8 @@ class Sweeper:
             self.capture_decode_ms.append(self.d.capture_decode_ms)
         if self.observer:
             self.observer.capture(self.trace_epoch + self.capture_count, self.last_im,
-                                  at=self.last_frame_at, after_input=self.input_awaiting_capture)
+                                  at=self.last_frame_at, after_input=self.input_awaiting_capture,
+                                  phase=self.watch_phase["phase"] if self.watch_phase else None)
             self.observe_event("timing", stage="capture", elapsed_ms=(self.monotonic() - start) * 1000)
         self.input_awaiting_capture = None
         phase = self.watch_phase
@@ -1249,6 +1259,7 @@ class Sweeper:
                               "next_report_check": self.next_report_at(),
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
+                "observer": self.observer.status() if self.observer else None,
                 "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
                 "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
@@ -3007,12 +3018,16 @@ class Sweeper:
         self.nap_until_work(seconds)
 
     def run(self):
+        incomplete = False
         try:
-            return self.run_continuous()
+            result = self.run_continuous()
         finally:
             if self.observer:
-                self.observe_event("readiness", verified=True, eligible_count=0)
-                self.observer.close()
+                observer_closed = self.observer.close()
+                incomplete = not observer_closed or self.observer.status()["gap"] is not None
+                if incomplete and self.state != "stopped: observer evidence incomplete":
+                    self.report("stopped: observer evidence incomplete")
+        return 1 if incomplete and result in (0, 3) else result
 
     def run_continuous(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
@@ -3023,12 +3038,20 @@ class Sweeper:
                 self.report("stopped")
                 return 130
             try:
+                if self.observer and self.observer.status()["gap"] is not None:
+                    raise ObserverUnavailable("Observer evidence incomplete")
                 if self.updated():
                     self._sleep(3)
                     self.log("The script was updated; restarting")
                     return 3                 # start.bat decides whether to restart
                 self.cycle()
+                if self.observer and self.observer.status()["gap"] is not None:
+                    raise ObserverUnavailable("Observer evidence incomplete")
                 fails = 0
+            except ObserverUnavailable as error:
+                self.log(str(error))
+                self.report("stopped: observer evidence incomplete")
+                return 1
             except ControlChanged:
                 if self.stop_requested():
                     self.report("stopped")

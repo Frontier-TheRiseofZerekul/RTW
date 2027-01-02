@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from control import ControlChanged, atomic_json, read_object, validate_plan
+from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, validate_plan
 from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, empty_totals, proposal
 
 
@@ -84,6 +84,15 @@ class FlowTests(unittest.TestCase):
 
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
+
+    def test_observer_refusal_does_not_leave_a_phantom_training_job(self):
+        driver = FixtureDriver(self, "training", TRAINING, TRAINING_PROOF)
+        with patch.object(driver, "submit", side_effect=ObserverUnavailable("queue full")):
+            with self.assertRaises(ObserverUnavailable):
+                self.journal().step("training", PLAN, "revision-a", driver, lambda: None, subject="consign-1")
+        self.assertIsNone(self.journal().pending)
+        self.assertEqual(driver.inputs, [])
+        self.assertEqual(self.journal().totals("test")["trained"], {})
 
     def test_gold_levy_requires_an_exact_free_or_budgeted_paid_offer(self):
         plan = validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1}})

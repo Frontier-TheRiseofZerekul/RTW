@@ -21,6 +21,10 @@ class ControlChanged(Exception):
     """The plan was changed or paused before an action."""
 
 
+class ObserverUnavailable(ControlChanged):
+    """Required observer evidence was unavailable before sending an input."""
+
+
 def atomic_json(path, data):
     directory = os.path.dirname(os.path.abspath(path))
     fd, temporary_path = tempfile.mkstemp(prefix="sweeper-", suffix=".tmp", dir=directory)

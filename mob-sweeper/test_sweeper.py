@@ -9,7 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from benchmark_capture import raw_loopback_capture
 from control import ControlChanged, read_object, runner_lock, validate_plan
@@ -681,6 +681,43 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(action["frame"], before["seq"])
         self.assertEqual(after["after_input"], action["input_id"])
         self.assertEqual(self.device.taps, [s.SEARCH])
+
+    def test_observer_rejection_before_send_releases_unsent_dispatch(self):
+        feed = Mock()
+        feed.permit_input.return_value = False
+        self.bot.observer = feed
+        with self.assertRaises(s.ObserverUnavailable):
+            self.commit()
+        feed.permit_input.assert_called_once_with(None, self.bot.trace_epoch + 1)
+        self.assertEqual(self.device.taps, [])
+        self.assertIsNone(self.journal()["pending"])
+
+    def test_observer_loss_after_send_stops_with_original_pending_dispatch(self):
+        feed = Mock()
+        observation = {"run_id": "replay", "gap": None}
+        feed.status.side_effect = lambda: observation.copy()
+        feed.permit_input.side_effect = lambda phase, frame: observation["gap"] is None
+
+        def publish(kind, **evidence):
+            if kind == "input":
+                observation["gap"] = {"kind": "observer_gap", "dropped_total": 1,
+                                      "latest_by_kind": {"input": evidence}}
+                return False
+            return True
+
+        feed.event.side_effect = publish
+        self.bot.observer = feed
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.bot.cycle = Mock(side_effect=AssertionError("new work after observer loss"))
+        self.assertEqual(self.bot.run(), 1)
+        self.bot.cycle.assert_not_called()
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(self.journal()["pending"], pending)
+        report = read_object(s.P("report.json"), {})
+        self.assertEqual(report["state"], "stopped: observer evidence incomplete")
+        self.assertEqual(report["observer"]["gap"]["dropped_total"], 1)
+        self.assertEqual(report["pending_dispatch"], pending)
 
     def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
         from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
