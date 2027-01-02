@@ -60,8 +60,8 @@ def plan_revision(plan):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def verify_startup_source(expected_revision):
-    source = runner_source(SOURCE_FOLDER, expected_revision)
+def verify_startup_source(expected_revision, *, verify_origin=False):
+    source = runner_source(SOURCE_FOLDER, expected_revision, verify_origin=verify_origin)
     launch = os.environ.get("RTA_LAUNCH_SOURCE")
     if launch is not None and launch_identity(source) != json.loads(launch):
         raise ControlChanged("Runner source, checkout, or executable differs from the open RTA launcher")
@@ -4908,7 +4908,7 @@ def main(argv=None):
         else:
             lock_path = P("runner.lock")
         with runner_lock(lock_path, existing=bool(args.jpeg_first_order or recovery_targets)):
-            source = verify_startup_source(args.expect_revision)
+            source = verify_startup_source(args.expect_revision, verify_origin=True)
             plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']}; "
                   f"effective plan {plan_revision(plan)}", flush=True)

@@ -36,6 +36,7 @@ def launch_identity(source):
 
 def git_read(folder, *arguments):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
     try:
         return subprocess.run(("git", "--no-optional-locks", *arguments), cwd=folder, env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
@@ -44,13 +45,13 @@ def git_read(folder, *arguments):
         raise RuntimeError("Timed out verifying the RTA Git checkout") from error
 
 
-def runner_source(folder, expected_revision=None):
+def runner_source(folder, expected_revision=None, *, verify_origin=False):
     """Identify the loaded source and reject a dirty or superseded tracked checkout."""
     folder = Path(folder).resolve()
     source = hashlib.sha256()
     for filename in RUNNER_FILES:
         source.update(filename.encode() + b"\0" + hashlib.sha256((folder / filename).read_bytes()).digest())
-    revision = upstream = None
+    revision = upstream = advertised = None
     if (folder / ".git").exists() or (folder.parent / ".git").exists():
         head = git_read(folder, "rev-parse", "--verify", "HEAD")
         status = git_read(folder, "status", "--porcelain", "--untracked-files=no", "--", ".")
@@ -66,11 +67,21 @@ def runner_source(folder, expected_revision=None):
         remote = git_read(folder, "rev-parse", "--verify", "refs/remotes/origin/RTA")
         if not remote.returncode:
             upstream = remote.stdout.strip()
-            if git_read(folder, "merge-base", "--is-ancestor", upstream, revision).returncode:
+            if upstream != revision and git_read(folder, "merge-base", "--is-ancestor", upstream, revision).returncode:
                 raise ValueError("RTA checkout is behind or diverged from the fetched origin/RTA. Update before starting.")
+        if verify_origin:
+            result = git_read(folder, "ls-remote", "--exit-code", "--heads", "origin", "RTA")
+            fields = result.stdout.split()
+            if (result.returncode or len(fields) != 2 or fields[1] != "refs/heads/RTA"
+                    or len(fields[0]) != 40 or any(char not in "0123456789abcdef" for char in fields[0])):
+                raise ValueError("Could not verify the published RTA revision before connecting to the game")
+            advertised = fields[0]
+            if advertised != revision and git_read(folder, "merge-base", "--is-ancestor", advertised, revision).returncode:
+                raise ValueError("Published RTA is newer or diverged from this checkout. Update before starting.")
     if expected_revision is not None and revision != expected_revision.lower():
         raise ValueError("The current RTA revision does not match the requested tested revision")
-    return {"git_revision": revision, "fetched_origin_rta": upstream, "source_sha256": source.hexdigest(),
+    return {"git_revision": revision, "fetched_origin_rta": upstream, "verified_origin_rta": advertised,
+            "source_sha256": source.hexdigest(),
             "checkout": str(folder), "python": console_python()}
 
 

@@ -1813,7 +1813,27 @@ class SweepTests(unittest.TestCase):
         with patch.object(s, "Device") as device, patch.object(s, "runner_source",
                 side_effect=ValueError("revision mismatch")) as version, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(s.main(["--expect-revision", "a" * 40]), 1)
-        version.assert_called_once_with(s.SOURCE_FOLDER, "a" * 40)
+        version.assert_called_once_with(s.SOURCE_FOLDER, "a" * 40, verify_origin=True)
+        device.assert_not_called()
+
+    def test_live_cli_checks_the_published_ref_even_when_local_remote_tracking_is_current(self):
+        old, newest = "a" * 40, "b" * 40
+
+        def git(_folder, command, *args):
+            if command == "status":
+                return SimpleNamespace(returncode=0, stdout="")
+            if command == "rev-parse":
+                return SimpleNamespace(returncode=0, stdout=old)
+            if command == "ls-remote":
+                self.assertEqual(args, ("--exit-code", "--heads", "origin", "RTA"))
+                return SimpleNamespace(returncode=0, stdout=f"{newest}\trefs/heads/RTA\n")
+            self.assertEqual((command, *args), ("merge-base", "--is-ancestor", newest, old))
+            return SimpleNamespace(returncode=1)
+
+        with patch("control.git_read", side_effect=git), patch.object(s, "Device") as device, \
+             contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(s.main([]), 1)
+        self.assertIn("Published RTA is newer or diverged", output.getvalue())
         device.assert_not_called()
 
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
