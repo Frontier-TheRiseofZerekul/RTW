@@ -2815,8 +2815,13 @@ class Sweeper:
                 self.log(str(error))
                 self.report(f"recovering: {error}")
                 try:
-                    with self.watch_screen("map recovery", 6):
-                        recovered = self.leave_known_screen(self.shot())
+                    recover_maintenance = (getattr(self.maintenance_driver, "recover_to_sweep", None)
+                                           if recovery[0].startswith("maintenance") else None)
+                    with self.watch_screen("map recovery", 10 if recover_maintenance else 6):
+                        if recover_maintenance:
+                            recovered = self.last_im if recover_maintenance() else None
+                        else:
+                            recovered = self.leave_known_screen(self.shot())
                 except ScreenStalled:
                     recovered = None
                 except ControlChanged:

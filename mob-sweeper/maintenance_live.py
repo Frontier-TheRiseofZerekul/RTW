@@ -88,13 +88,9 @@ class GameMaintenance:
         if self.opened is None:
             return self.reader.screen(frame) == "map"
         if self.opened == "Treatment Speed+":
-            if self.reader.treatment_speed_inventory(frame) is None:
-                return False
-            self.bot.tap((1217 / 1280, 91 / 720))
-            frame = self.bot.wait_for(lambda im: self.title(im, "Apothecary"), limit=5)
+            frame = self.close_speedup(frame)
             if frame is None:
                 return False
-            self.opened = "Apothecary"
         if self.opened == "Conscript":
             if not self.title(frame, "Conscript"):
                 return self.accept_already_on_map(frame)
@@ -119,6 +115,20 @@ class GameMaintenance:
                 return False
         self.opened = None
         return True
+
+    def recover_to_sweep(self):
+        frame = self.bot.shot()
+        if self.reader.treatment_speed_inventory(frame) is not None:
+            self.opened = "Treatment Speed+"
+        else:
+            titles = [text.strip() for text, _, _ in self.reader.read(frame, 115, 23, 550, 102)
+                      if text.strip() in ("Apothecary", "Barracks", "Conscript")]
+            if len(titles) > 1:
+                return False
+            self.opened = titles[0] if titles else None
+            if self.opened is None and self.settlement(frame):
+                self.opened = "settlement"
+        return self.return_to_sweep(self.bot.action_allowed)
 
     def accept_already_on_map(self, frame):
         if self.reader.screen(frame) != "map":
@@ -215,6 +225,16 @@ class GameMaintenance:
         view = self.bot.wait_for(self.reader.treatment_speed_inventory, limit=5)
         if view is not None:
             self.opened = "Treatment Speed+"
+        return view
+
+    def close_speedup(self, frame):
+        if self.reader.treatment_speed_inventory(frame) is None:
+            return None
+        self.bot.tap((1217 / 1280, 91 / 720))
+        view = self.bot.wait_for(lambda im: self.title(im, "Apothecary")
+                                 and self.reader.treatment_speed_inventory(im) is None, limit=4)
+        if view is not None:
+            self.opened = "Apothecary"
         return view
 
     def observe_speedup(self):
@@ -461,7 +481,11 @@ class GameMaintenance:
 
     def speedup_receipt(self, intent):
         if self.opened != "Treatment Speed+":
-            frame = self.open("Apothecary")
+            frame = self.frame()
+            if self.reader.treatment_speed_inventory(frame) is not None:
+                frame = self.close_speedup(frame)
+            else:
+                frame = self.open("Apothecary")
             active = self.reader.active_treatment(frame) if frame is not None else None
             if not active or active["units"] != intent["active_units"] or self.open_speedup(frame) is None:
                 return None

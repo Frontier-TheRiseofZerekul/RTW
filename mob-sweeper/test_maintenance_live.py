@@ -234,9 +234,27 @@ class MaintenanceReplay(unittest.TestCase):
         state["after speedup"] = (9000, 134)
         self.assertIn("no exact receipt", self.flow.reconcile(self.driver))
         state["after speedup"] = (5293, 134)
-        self.assertEqual(self.flow.reconcile(self.driver), "maintenance verified")
-        self.assertEqual(self.flow.totals("fixture")["speedups"], 1)
-        self.bot.tap.assert_called_once()
+        restarted = self.journal()
+        restarted_driver = GameMaintenance(self.bot, lambda x, y: (x, y), (40, 50))
+        restarted_driver.title = Mock(side_effect=lambda frame, title: frame == "active" and title == "Apothecary")
+        self.reader.treatment_speed_inventory.side_effect = lambda frame: inventory(frame) if frame in state else None
+
+        def reopen(frame):
+            self.assertEqual(frame, "active")
+            restarted_driver.opened = "Treatment Speed+"
+            self.scene("after speedup")
+            return "after speedup"
+
+        def close(point):
+            self.assertEqual(point, (1217 / 1280, 91 / 720))
+            self.scene("active")
+
+        restarted_driver.open_speedup = reopen
+        self.bot.tap.side_effect = close
+        self.assertEqual(restarted.reconcile(restarted_driver), "maintenance verified")
+        self.assertEqual(restarted.totals("fixture")["speedups"], 1)
+        self.assertEqual(restarted.next_check("fixture", "rev", "heal", None)["at"], 119 + 5293)
+        self.assertEqual(self.bot.tap.call_count, 2)
 
     def test_number_formats_do_not_turn_rounded_costs_into_exact_spend(self):
         self.assertEqual(balance_floor("1.8m"), 1_700_000)
