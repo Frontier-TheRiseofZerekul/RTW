@@ -116,6 +116,7 @@ class Reader:
     shared_order_ocr = False
     fast_report_ocr = False
     scene_ocr = None
+    checkpoint = None
 
     @staticmethod
     def visible_back_control(im):
@@ -184,6 +185,8 @@ class Reader:
         return self._read(im, *box, scene=scene)
 
     def use_frame(self, im):
+        if self.checkpoint is not None:
+            self.checkpoint()
         if im is not self.frame:
             self.frame = im
             self.crops.clear()
@@ -199,34 +202,46 @@ class Reader:
     def _recognize(self, im, x0, y0, x1, y1, *, scene=False):
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
-        c = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
-        key = None
-        if c.nbytes <= 512 * 1024:
-            fingerprint = hashlib.blake2s(c.tobytes(), digest_size=8).digest()
-            key = (h, w, x0, y0, x1, y1, scene, fingerprint)
-            previous = self.previous_crops.get(key)
-            if previous is not None and np.array_equal(c, previous[0]):
-                self.previous_crops.move_to_end(key)
-                self.ocr_cache_hits += 1
-                return previous[1]
-            pixels = c.copy()
-        s = max(1.0, 1456 / w)
-        if s > 1.05:
-            c = cv2.resize(c, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
-        else:
-            s = 1.0
-        start = time.perf_counter()
+        crop = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
+
+        def recognize():
+            scale = 1456 / w if 1456 / w > 1.05 else 1.0
+            image = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale != 1 else crop
+            reading = self.infer(image, detect=True, scene=scene)
+            return [(text, (float(box[:, 0].mean()) / scale + a) / w * 1420 + 18,
+                     (float(box[:, 1].mean()) / scale + b) / h * 796 + 23)
+                    for box, text in zip(reading.boxes, reading.txts)] if reading.txts else []
+
+        return self.reuse_exact_crop(("tokens", h, w, x0, y0, x1, y1, scene), crop, recognize)
+
+    def reuse_exact_crop(self, key, crop, recognize):
+        """An identical crop can reuse its text, even on a newly acquired frame."""
+        previous_crops = getattr(self, "previous_crops", None)
+        if previous_crops is None or crop.nbytes > 512 * 1024:
+            return recognize()
+        fingerprint = hashlib.blake2s(crop.tobytes(), digest_size=8).digest()
+        key = key, fingerprint
+        previous = previous_crops.get(key)
+        if previous is not None and np.array_equal(crop, previous[0]):
+            previous_crops.move_to_end(key)
+            self.ocr_cache_hits += 1
+            return previous[1]
+        result = recognize()
+        previous_crops[key] = crop.copy(), result
+        if len(previous_crops) > 24:
+            previous_crops.popitem(last=False)
+        return result
+
+    def infer(self, image, *, detect=False, scene=False):
+        if self.checkpoint is not None:
+            self.checkpoint()
+        started = time.perf_counter()
         engine = self.scene_ocr if scene else self.ocr
-        r = engine(c, use_det=True, use_cls=False, use_rec=True)
-        self.ocr_seconds += time.perf_counter() - start
+        result = engine(image, use_det=detect, use_cls=False, use_rec=True)
+        self.ocr_seconds += time.perf_counter() - started
         self.ocr_calls += 1
-        result = [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
-                  for q, t in zip(r.boxes, r.txts)] if r.txts else []
-        if key is not None:
-            self.previous_crops[key] = pixels, result
-            self.previous_crops.move_to_end(key)
-            if len(self.previous_crops) > 24:
-                self.previous_crops.popitem(last=False)
+        if self.checkpoint is not None:
+            self.checkpoint()
         return result
 
     @staticmethod
@@ -431,18 +446,17 @@ class Reader:
             x0, y0, x1, y1 = box
             h, w = im.shape[:2]
             region = im[round(fy(y0) * h):round(fy(y1) * h), round(fx(x0) * w):round(fx(x1) * w)]
-            result = None
-            if region.size:
-                if scale != 1:
-                    region = cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-                start = time.perf_counter()
-                reading = self.ocr(region, use_det=False, use_cls=False, use_rec=True)
-                self.ocr_seconds += time.perf_counter() - start
-                self.ocr_calls += 1
+
+            def recognize():
+                image = (cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                         if scale != 1 else region)
+                reading = self.infer(image)
                 if (reading.txts and reading.scores and len(reading.txts) == len(reading.scores) == 1
                         and reading.scores[0] >= minimum_score):
-                    result = reading.txts[0].strip()
-            self.crops[key] = result
+                    return reading.txts[0].strip()
+                return None
+
+            self.crops[key] = self.reuse_exact_crop((key, h, w), region, recognize) if region.size else None
         return self.crops[key]
 
     def shared_order_header(self, im):
@@ -892,10 +906,7 @@ class Reader:
         letters = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
         contrast = cv2.normalize(letters, None, 0, 255, cv2.NORM_MINMAX)
         padded = cv2.copyMakeBorder(contrast, 6, 6, 6, 6, cv2.BORDER_REPLICATE)
-        started = time.perf_counter()
-        result = self.ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False, use_rec=True)
-        self.ocr_seconds += time.perf_counter() - started
-        self.ocr_calls += 1
+        result = self.infer(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR))
         label = None
         if result.txts and len(result.txts) == 1 and result.scores[0] >= .84:
             recognized = normalized(result.txts[0])
@@ -936,10 +947,7 @@ class Reader:
             return None
         enlarged = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
         padded = cv2.copyMakeBorder(enlarged, 6, 6, 6, 6, cv2.BORDER_REPLICATE)
-        start = time.perf_counter()
-        recognized = self.ocr(padded, use_det=False, use_cls=False, use_rec=True)
-        self.ocr_seconds += time.perf_counter() - start
-        self.ocr_calls += 1
+        recognized = self.infer(padded)
         return self.panel_capacity([(token, 0, 0) for token in recognized.txts or ()], limit=20)
 
     @staticmethod
@@ -1794,10 +1802,7 @@ class Reader:
             cell = cv2.resize(cell, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
 
             def read_amount(image):
-                started = time.perf_counter()
-                result = self.ocr(image, use_det=False, use_cls=False, use_rec=True)
-                self.ocr_seconds += time.perf_counter() - started
-                self.ocr_calls += 1
+                result = self.infer(image)
                 if (result.txts and len(result.txts) == 1 and result.scores and result.scores[0] >= .98
                         and re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
                     return result.txts[0]
@@ -1824,10 +1829,7 @@ class Reader:
             contrast = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
             enlarged = cv2.resize(contrast, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
             padded = cv2.copyMakeBorder(enlarged, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
-            started = time.perf_counter()
-            result = self.ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False, use_rec=True)
-            self.ocr_seconds += time.perf_counter() - started
-            self.ocr_calls += 1
+            result = self.infer(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR))
             if (not result.txts or len(result.txts) != 1 or not result.scores or result.scores[0] < .98
                     or not re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
                 return None
@@ -1903,6 +1905,7 @@ class Sweeper:
     jpeg_first_order = False
     order_frame_binding = None
     badge_before_send = None
+    control_poll_seconds = .05
 
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
                  monotonic=time.monotonic, maintenance_driver=None):
@@ -1930,6 +1933,7 @@ class Sweeper:
         self.phase_metrics = {}
         self.previous_input = None
         self.last_workflow_check = self.last_game_input = self.monotonic()
+        self.next_control_poll = self.last_game_input
         self.workflow_recovering = False
         self.workflow_search_result = None
         self.frame_current = False
@@ -2040,16 +2044,28 @@ class Sweeper:
             pass
 
     def wait(self, s):
-        self._sleep(s + self.cfg["lag_seconds"])
+        self.wait_cancellable(s + self.cfg["lag_seconds"])
+
+    def wait_cancellable(self, seconds):
+        """Explicit delays still honor control and the current workflow budget."""
+        remaining = max(0, seconds)
+        while remaining > 0:
+            self.workflow_checkpoint()
+            step = min(remaining, self.control_poll_seconds)
+            self._sleep(step)
+            remaining -= step
+        self.workflow_checkpoint()
 
     @contextmanager
-    def watch_screen(self, phase, seconds, *, failed_evidence=None):
+    def watch_screen(self, phase, seconds, *, failed_evidence=None, reconcile=False):
         previous = self.watch_phase
         now = self.monotonic()
         capture_at = self.capture_seconds
         ocr_at = getattr(self.r, "ocr_seconds", 0.0)
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
+                            "parent": previous,
+                            "reconcile": reconcile or bool(previous and previous["reconcile"]),
                             "fingerprint": None, "unchanged_since": now,
                             "progress_at": now, "progress_seen": set(),
                             "mob": failed_evidence[1].get("mob") if failed_evidence else None,
@@ -2071,21 +2087,46 @@ class Sweeper:
             sample["adb_input"].append((self.input_seconds - adb_at) * 1000)
             self.watch_phase = previous
 
-    def check_dwell(self):
+    def check_dwell(self, now=None):
         phase = self.watch_phase
+        now = self.monotonic() if now is None else now
+        while phase is not None:
+            if now >= phase["deadline"]:
+                self.last_watchdog = {"phase": phase["phase"], "elapsed_seconds": round(now - phase["started"], 2),
+                                      "unchanged_seconds": round(now - phase["unchanged_since"], 2),
+                                      "screen_fingerprint": phase["fingerprint"]}
+                raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
+            phase = phase["parent"]
+
+    def workflow_checkpoint(self, *, fresh_control=False, allow_yield=True):
+        """Check shared deadlines without reading the plan on every OCR region."""
         now = self.monotonic()
-        if phase is None or now < phase["deadline"]:
-            return
-        self.last_watchdog = {"phase": phase["phase"], "elapsed_seconds": round(now - phase["started"], 2),
-                              "unchanged_seconds": round(now - phase["unchanged_since"], 2),
-                              "screen_fingerprint": phase["fingerprint"]}
-        raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
+        if fresh_control or (self.revision is not None and now >= self.next_control_poll):
+            self.action_allowed()
+            now = self.monotonic()
+        self.check_dwell(now)
+        phase = self.watch_phase
+        if allow_yield and now >= self.workflow_yield_at():
+            mob = phase["mob"]
+            if mob is not None:
+                self.used[mob[1]] = self.now() + 60
+            raise WorkflowRecheck(f"ten seconds without input or verified progress during {phase['phase']}")
+
+    def workflow_yield_at(self):
+        phase = self.watch_phase
+        if (phase is not None and not phase["reconcile"] and not self.workflow_recovering
+                and (self.run_context or {}).get("mode") == "continuous"
+                and self.journal["pending"] is None and self.maintenance.pending is None):
+            return self.workflow_check_at()
+        return float("inf")
 
     def mark_workflow_progress(self, identity):
         phase = self.watch_phase
-        if phase is not None and identity not in phase["progress_seen"]:
-            phase["progress_seen"].add(identity)
-            phase["progress_at"] = self.monotonic()
+        while phase is not None:
+            if identity not in phase["progress_seen"]:
+                phase["progress_seen"].add(identity)
+                phase["progress_at"] = self.monotonic()
+            phase = phase["parent"]
 
     def mark_verified_army_progress(self, name):
         phase = self.watch_phase
@@ -2105,12 +2146,19 @@ class Sweeper:
         binding, received_at = self.order_frame_binding
         return self.d.raw_supported and binding == self.order_device_binding() and self.monotonic() - received_at <= 1.5
 
+    def invalidate_capture(self):
+        self.frame_current = False
+        self.order_frame_binding = None
+        self.selected_army_frame, self.selected_army_rows = None, ()
+        invalidate = getattr(self.r, "invalidate_frame", getattr(self.r, "invalidate", None))
+        if invalidate is not None:
+            invalidate()
+
     def input(self, operation, *args, ready=None, mutation=False, verified_frame=None):
         if ready is None:
             ready = time.perf_counter_ns()
         try:
-            self.action_allowed()
-            self.check_dwell()
+            self.workflow_checkpoint(fresh_control=True, allow_yield=not mutation)
         except (ControlChanged, ScreenStalled) as error:
             if mutation:
                 raise InputNotInvoked(str(error)) from error
@@ -2122,17 +2170,14 @@ class Sweeper:
             frame_id = self.trace_epoch + self.capture_count if self.frame_current else None
             if not self.observer.permit_input(phase, frame_id):
                 raise ObserverUnavailable("Observer could not record the next input")
-        invalidate = getattr(self.r, "invalidate_frame", getattr(self.r, "invalidate", None))
-        if invalidate is not None:
-            invalidate()
+        prior_frame_current = self.frame_current
+        self.invalidate_capture()
         invoked = time.perf_counter_ns()
         self.ready_ms.append((invoked - ready) / 1_000_000)
         if self.previous_input is not None:
             self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
         self.previous_input = invoked
         self.last_game_input = self.monotonic()
-        prior_frame_current = self.frame_current
-        self.frame_current = False
         try:
             operation(*args)
         except (Exception, KeyboardInterrupt):
@@ -2245,10 +2290,9 @@ class Sweeper:
                 "max_ms": round(ordered[-1], 3), "over_50_ms": sum(value > 50 for value in ordered)}
 
     def shot(self):
-        self.frame_current = False
-        self.check_dwell()
+        self.invalidate_capture()
+        self.workflow_checkpoint()
         start = self.monotonic()
-        self.order_frame_binding = None
         image = self.d.shot()
         return self.record_frame(image, start, getattr(self.d, "capture_transport_ms", None),
                                  getattr(self.d, "capture_decode_ms", None))
@@ -2257,6 +2301,10 @@ class Sweeper:
         self.selected_army_frame = None
         self.selected_army_rows = ()
         self.last_im = recognition_frame(image, self.cfg.get("ocr_width"))
+        if isinstance(image, np.ndarray):
+            # Evidence workers may retain either image after the next input or capture.
+            image.setflags(write=False)
+            self.last_im.setflags(write=False)
         self.last_frame_at = self.now()
         self.frame_received_at = self.monotonic()
         self.capture_seconds += self.frame_received_at - start
@@ -2281,8 +2329,12 @@ class Sweeper:
             fingerprint = hashlib.blake2s((thumbnail // 16).tobytes(), digest_size=8).hexdigest()
             if fingerprint != phase["fingerprint"]:
                 phase.update(fingerprint=fingerprint, unchanged_since=self.monotonic())
-        self.check_dwell()
         self.frame_current = True
+        try:
+            self.workflow_checkpoint()
+        except (ControlChanged, ScreenStalled):
+            self.invalidate_capture()
+            raise
         return self.last_im
 
     def save_state(self):
@@ -2456,6 +2508,7 @@ class Sweeper:
             raise ControlChanged("RTA source changed; restart from a tested revision")
         if fresh.get("paused") or plan_revision(fresh) != self.revision:
             raise ControlChanged("Plan paused or changed")
+        self.next_control_poll = self.monotonic() + self.control_poll_seconds
 
     def stop_now(self):
         try:
@@ -2737,7 +2790,7 @@ class Sweeper:
                         self.swipe(f(x1, y1), f(x2, y2), int(a.get("ms", 450)))
                         self.wait(0.8)
                     elif "wait" in a:
-                        self._sleep(min(30, float(a["wait"])))
+                        self.wait_cancellable(min(30, float(a["wait"])))
                     elif "shot" in a:
                         name = "shot_" + re.sub(r"\W", "", str(a["shot"]))[:30] + ".jpg"
                         cv2.imwrite(P(name), cv2.resize(self.shot(), FRAME, interpolation=cv2.INTER_AREA),
@@ -2746,14 +2799,15 @@ class Sweeper:
                     elif "read" in a:
                         out["text"].append([[t, round(fx(x) * FRAME[0]), round(fy(y) * FRAME[1])]
                                             for t, x, y in self.r.read(self.shot())])
+            except (ControlChanged, WorkflowRecheck, ScreenStalled):
+                raise
             except Exception as e:
                 out["error"] = repr(e)
             write_json("results.json", out)
             self.log(f"Commands {out['id']} done" + (f" with an error: {out['error']}" if out["error"] else ""))
             stay, end = bool(data.get("stay")), self.now() + 300
             while stay and self.now() < end:
-                self._sleep(1)
-                self.action_allowed()
+                self.wait_cancellable(1)
                 nxt = self.pending_commands()
                 if nxt:
                     data = nxt
@@ -3993,12 +4047,11 @@ class Sweeper:
         from subprocess import TimeoutExpired
 
         def check_binding():
-            self.action_allowed()
-            self.check_dwell()
+            self.workflow_checkpoint(fresh_control=True)
             if not self.d.raw_supported or self.order_device_binding() != binding:
                 raise ControlChanged("Army selection capture source or input generation changed")
 
-        self.frame_current = False
+        self.invalidate_capture()
         check_binding()
         start = self.monotonic()
         request, decode = live_screenshot_routes(self.d)["jpeg"]
@@ -4020,14 +4073,14 @@ class Sweeper:
                     return frame
                 self.observe_event("order_capture", format="jpeg", state="expired", input_generation=binding[-1])
             elif state not in ("unreadable", "identity_unreadable", "pending", "difficulty_unreadable"):
-                self.frame_current = False
+                self.invalidate_capture()
                 return None
         else:
             self.observe_event("order_capture", format="jpeg", state="unavailable", input_generation=binding[-1],
                                elapsed_ms=(self.monotonic() - start) * 1000)
 
         # Raw gets its own full validation. Fields from the first image are never carried forward.
-        self.frame_current = False
+        self.invalidate_capture()
         check_binding()
         frame = self.shot()
         self.order_frame_binding = (binding, self.monotonic())
@@ -4035,7 +4088,7 @@ class Sweeper:
         state = observe(frame, authoritative=True)
         self.observe_event("order_capture", format="raw", state=state, input_generation=binding[-1])
         if state != "ready" or not self.is_current_frame(frame):
-            self.frame_current = False
+            self.invalidate_capture()
             return None
         return frame
 
@@ -4258,7 +4311,7 @@ class Sweeper:
         if self.observer:
             self.observe_event("readiness", at=self.now(), verified=True, eligible_count=1,
                                valid_until=self.now() + 2)
-        self.action_allowed()
+        self.workflow_checkpoint(fresh_control=True)
         session_id = self.plan.get("session_id")
         sessions = deepcopy(self.journal["sessions"])
         prior_sessions = self.journal["sessions"]
@@ -4398,25 +4451,17 @@ class Sweeper:
         attempted = self.monotonic()
         deadline = attempted + limit
         while True:
+            self.workflow_checkpoint(fresh_control=True)
             im = self.shot()
-            refreshed = self.refresh_stalled_workflow(im)
             if predicate(im):
+                self.workflow_checkpoint()
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return im
-            if (refreshed and self.watch_phase and self.run_context
-                    and self.run_context.get("mode") == "continuous" and not self.workflow_recovering
-                    and self.journal["pending"] is None
-                    and not (self.maintenance.pending and self.watch_phase["phase"].startswith("maintenance"))):
-                mob = self.watch_phase["mob"]
-                if mob is not None:
-                    self.used[mob[1]] = self.now() + 60
-                raise WorkflowRecheck(f"ten seconds without input or verified progress during {self.watch_phase['phase']}")
-            interval = min(deadline, attempted + 0.025) - self.monotonic()
+            now = self.monotonic()
+            interval = min(deadline, attempted + 0.025) - now
             if interval > 0:
                 self._sleep(interval)
-            if self.monotonic() >= deadline:
-                break
-            self.action_allowed()
+            self.workflow_checkpoint()
             attempted = self.monotonic()
             if attempted >= deadline:
                 break
@@ -4446,7 +4491,9 @@ class Sweeper:
         quick = quick and not require_losses
         started = self.monotonic()
         self.quick_report_open_at = None
-        with self.watch_screen("battle report", 110 if review_pages > 1 else 14 if quick else 35):
+        current_return = initial_frame is not None and pending.get("report_checked_at") is not None
+        with self.watch_screen("battle report", 110 if review_pages > 1 else 14 if quick else 35,
+                               reconcile=current_return):
             result = self.find_report(pending, quick=quick, review=review, initial_frame=initial_frame,
                                       require_losses=require_losses, review_pages=review_pages)
         if quick or (initial_frame is not None and not result):
@@ -5058,6 +5105,7 @@ class Sweeper:
                 break
             inspected = True
             try:
+                self.workflow_checkpoint()
                 reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
                                                subject=subject, roster=roster)
             except ObserverUnavailable:
@@ -5402,13 +5450,16 @@ class Sweeper:
 
     def workflow_check_at(self):
         latest = self.last_game_input
-        if self.watch_phase and not self.workflow_recovering and (self.run_context or {}).get("mode") == "continuous":
-            latest = min(latest, self.watch_phase["progress_at"])
+        phase = self.watch_phase
+        if phase and not self.workflow_recovering and (self.run_context or {}).get("mode") == "continuous":
+            while phase["parent"] is not None:
+                phase = phase["parent"]
+            latest = min(latest, phase["progress_at"])
         return max(latest, self.last_workflow_check) + 10
 
-    def refresh_stalled_workflow(self, frame=None):
+    def refresh_stalled_workflow(self, frame=None, *, force=False):
         """Wake the scheduler from a long idle without issuing an input to test readiness."""
-        if self.monotonic() < self.workflow_check_at():
+        if not force and self.monotonic() < self.workflow_check_at():
             return False
         self.action_allowed()
         if not self.is_current_frame(frame):
@@ -5420,10 +5471,12 @@ class Sweeper:
         self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without input or verified progress")
         return True
 
-    def recover_stalled_workflow(self):
+    def recover_stalled_workflow(self, *, refresh=False):
         """Resume at the next verified search result or recover known navigation."""
         self.workflow_recovering = True
         try:
+            if refresh:
+                self.refresh_stalled_workflow(force=True)
             frame = self.last_im if self.has_fresh_frame() else self.shot()
             scene = self.search_scene(frame)
             if scene == "search" and not self.r.army_order_footer_visible(frame):
@@ -6148,9 +6201,15 @@ class Sweeper:
 
     def run(self, operation=None):
         incomplete = False
+        reader = self.r if isinstance(self.r, Reader) else None
+        if reader is not None:
+            reader.checkpoint = self.workflow_checkpoint
         try:
             result = (operation or self.run_continuous)()
         finally:
+            if reader is not None:
+                reader.checkpoint = None
+                reader.invalidate()
             if self.decision_evidence:
                 self.decision_evidence.close()
                 if self.decision_evidence.status()["latest"]:
@@ -6221,7 +6280,7 @@ class Sweeper:
                 self.report(f"recovering: {error}")
                 try:
                     with self.watch_screen("workflow recovery", 16):
-                        recovered = self.recover_stalled_workflow()
+                        recovered = self.recover_stalled_workflow(refresh=isinstance(error, WorkflowRecheck))
                 except ObserverUnavailable as error:
                     self.log(str(error))
                     self.report("stopped: observer evidence incomplete")

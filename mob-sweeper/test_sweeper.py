@@ -14,6 +14,7 @@ from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 from benchmark_capture import raw_loopback_capture
+from collections import OrderedDict
 from control import ControlChanged, read_object, runner_lock, validate_plan
 from copy import deepcopy
 import numpy as np
@@ -628,6 +629,7 @@ class SweepTests(unittest.TestCase):
 
     def test_completion_deadline_cannot_restart_a_focused_two_result_search(self):
         s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
+        self.bot.reload()
         first = (40, FIXTURE_HOME, 1, 2)
         second = (*first[:2], 2, first[3])
         cards = {"card 1": MOB, "card 2": (40, (121, 340), "Marshal")}
@@ -3552,7 +3554,51 @@ class SweepTests(unittest.TestCase):
                     self.bot.tap(s.BACK)
                     self.bot.mark_workflow_progress(("scene", "map"))
                 self.bot.wait_for(lambda frame: False)
-        self.assertEqual(self.device.taps, [s.BACK] * 5)
+        self.assertEqual(self.device.taps, [s.BACK] * 4)
+
+    def test_nested_screen_budget_does_not_hide_an_earlier_parent_deadline(self):
+        with self.bot.watch_screen("maintenance", 6):
+            self.now += 5
+            with self.bot.watch_screen("training selector", 20):
+                self.now += 1
+                with self.assertRaisesRegex(s.ScreenStalled, "maintenance exceeded"):
+                    self.bot.shot()
+        self.assertEqual(self.bot.capture_count, 0)
+
+    def test_pending_receipt_keeps_the_watchdog_from_abandoning_reconciliation(self):
+        self.bot.run_context = {"mode": "continuous"}
+        self.bot.journal["pending"] = {"commander": "Isildur"}
+        with self.bot.watch_screen("confirming dispatch", 25):
+            self.now += 10
+            self.assertEqual(self.bot.wait_for(lambda frame: frame == "armies"), "armies")
+            self.bot.journal["pending"] = None
+            with self.assertRaises(s.WorkflowRecheck):
+                self.bot.shot()
+        self.assertEqual(self.bot.capture_count, 1)
+
+    def test_shared_recognition_stops_before_a_second_crop_when_the_plan_pauses(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.frame, reader.crops, reader.previous_crops = None, {}, OrderedDict()
+        reader.ocr_calls = reader.ocr_seconds = reader.ocr_cache_hits = 0
+        self.bot.r = reader
+        image = np.zeros((540, 960, 3), np.uint8)
+
+        def pause_after_crop(*args, **kwargs):
+            self.now += .1
+            s.write_json("plan.json", {**PLAN, "paused": True})
+            return SimpleNamespace(txts=["Notification"], scores=[1])
+
+        reader.ocr = Mock(side_effect=pause_after_crop)
+
+        def workflow():
+            return (reader.read_fixed_line(image, (110, 26, 365, 82)),
+                    reader.read_fixed_line(image, (365, 26, 500, 82)))
+
+        with self.assertRaisesRegex(ControlChanged, "Plan paused or changed"):
+            self.bot.run(workflow)
+        reader.ocr.assert_called_once()
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(reader.crops, {})
 
     def test_workflow_recheck_does_not_tap_search_with_fresh_completion_due(self):
         self.device.frame = (40, FIXTURE_HOME, 1, 3)
@@ -4977,9 +5023,6 @@ class OcrTests(unittest.TestCase):
         reader._read.assert_called_once()
 
     def test_pixel_exact_crop_cache_rejects_changes_and_respects_invalidation(self):
-        from collections import OrderedDict
-        from types import SimpleNamespace
-
         reader = s.Reader.__new__(s.Reader)
         reader.frame, reader.crops, reader.previous_crops = None, {}, OrderedDict()
         reader.ocr_cache_hits = reader.ocr_calls = reader.ocr_seconds = 0
@@ -5001,6 +5044,25 @@ class OcrTests(unittest.TestCase):
         reader.invalidate()
         reader.read(inside, *box)
         self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 2))
+
+    def test_fixed_label_reuses_only_an_identical_crop_and_recognition_settings(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.frame, reader.crops, reader.previous_crops = None, {}, OrderedDict()
+        reader.ocr_calls = reader.ocr_seconds = reader.ocr_cache_hits = 0
+        reader.ocr = Mock(side_effect=[SimpleNamespace(txts=[label], scores=[.99])
+                                       for label in ("Choose Army", "Notification", "Barracks")])
+        first = np.zeros((796, 1420, 3), dtype=np.uint8)
+        outside_change = first.copy()
+        outside_change[-1, -1] = 255
+        inside_change = first.copy()
+        inside_change[20, 100] = 255
+        box = (110, 26, 365, 82)
+        self.assertEqual(reader.read_fixed_line(first, box), "Choose Army")
+        reader.invalidate_frame()
+        self.assertEqual(reader.read_fixed_line(outside_change, box), "Choose Army")
+        self.assertEqual(reader.read_fixed_line(inside_change, box), "Notification")
+        self.assertEqual(reader.read_fixed_line(inside_change, box, scale=2), "Barracks")
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 1))
 
     def test_treatment_rows_pair_selected_with_exact_labels_and_leave_truncation_unreadable(self):
         reader = s.Reader.__new__(s.Reader)
