@@ -2831,10 +2831,13 @@ class Sweeper:
                         if lv is None or lv < self.low or adjusted_origin != origin:
                             self.search_probe_reason = "search level or origin could not be verified after raising the level"
                             return None
-            elif scene == "map" or self.leave_known_screen(frame) is not None:
-                lv = self.open_search(top, frame=self.last_im)
             else:
-                return None
+                surface = frame if scene == "map" else self.leave_known_screen(frame)
+                if surface is None and getattr(self.r, "navigation_view", None) is not None:
+                    surface = self.recover_native_map(self.last_im)
+                if surface is None:
+                    return None
+                lv = self.open_search(top, frame=surface)
         elif a == "home":
             lv = self.open_home_search(top)
         else:
@@ -2923,14 +2926,16 @@ class Sweeper:
         if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
             return None
         land = self.r.centered_land_details(frame)
-        if land == (None, None):
-            def complete_land_card(image):
+        if land is not None and None in land:
+            def settled_map(image):
                 if self.search_scene(image) != "map" or not self.r.world_map_menu_visible(image):
                     return False
                 card = self.r.centered_land_details(image)
-                return card is not None and card[0] is not None and card[1] is not None
+                if card is None:
+                    return self.r.map_selection(image)[0] == "neutral"
+                return None not in card
 
-            frame = self.wait_for(complete_land_card, limit=4)
+            frame = self.wait_for(settled_map, limit=4)
             if frame is None:
                 return None
             land = self.r.centered_land_details(frame)

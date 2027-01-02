@@ -1597,8 +1597,9 @@ class SweepTests(unittest.TestCase):
         self.reader.panel = lambda frame: (40, FIXTURE_HOME, None, None)
         self.reader.world_map_menu_visible = lambda frame: True
         self.bot.search_scene = lambda frame: "search" if frame == "search" else "map"
-        land_states = {"opening land card": (None, None), "land card": ((316, 480), (834, 392))}
+        land_states = {"opening land card": (None, (834, 392)), "land card": ((316, 480), (834, 392))}
         self.reader.centered_land_details = land_states.get
+        self.reader.map_selection = lambda frame: ("land" if frame == "card unreadable" else "neutral", None)
         self.device.swipe = Mock(side_effect=lambda *args: self.assertEqual(self.device.taps, [s.pt(834, 392)]))
 
         def capture(frame):
