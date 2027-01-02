@@ -1,4 +1,6 @@
 """Deterministic troop, healing and training planners. No game input."""
+from array import array
+from collections import deque
 from decimal import Decimal
 from math import isfinite
 
@@ -237,32 +239,39 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
     if len(candidates) <= 1:
         raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
 
-    # Bounded knapsack in integer command units. Store the fewest reserve troops used
-    # for each reachable capacity so an exact solution can respect the global floor.
-    # Immutable predecessor chains avoid reusing a bundle during reconstruction.
-    empty = (0, None)
-    best = [None] * (left + 1)
-    best[0] = empty
-    for name, remaining in sorted(candidates.items()):
-        size = 1
-        while remaining:
-            take = min(size, remaining)
-            weight = command_cost[name] * take
-            for slot in range(left, weight - 1, -1):
-                source = best[slot - weight]
-                if source is None or source[0] + take > budget:
-                    continue
-                units = source[0] + take
-                if best[slot] is None or units < best[slot][0]:
-                    best[slot] = units, (name, take, source[1])
-            remaining -= take
-            size *= 2
-    if best[left] is None:
+    # Within each command-cost residue, keep the best prior state in the window
+    # that can be reached without exceeding this troop's available quantity.
+    unreachable = budget + 1
+    best = [0]
+    steps = []
+    for name, amount in sorted(candidates.items()):
+        cost = command_cost[name]
+        previous_limit = len(best) - 1
+        limit = min(left, previous_limit + amount * cost)
+        updated = [unreachable] * (limit + 1)
+        chosen = array("I", [0]) * (limit + 1)
+        for residue in range(min(cost, limit + 1)):
+            options = deque()
+            for units, slot in enumerate(range(residue, limit + 1, cost)):
+                while options and options[0][0] < units - amount:
+                    options.popleft()
+                if slot <= previous_limit and best[slot] < unreachable:
+                    score = best[slot] - units
+                    while options and options[-1][1] >= score:
+                        options.pop()
+                    options.append((units, score))
+                if options and (total := units + options[0][1]) < unreachable:
+                    updated[slot] = total
+                    chosen[slot] = units - options[0][0]
+        best = updated
+        steps.append((name, cost, chosen))
+    if left >= len(best) or best[left] == unreachable:
         raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
-    chain = best[left][1]
-    while chain is not None:
-        name, amount, chain = chain
-        increments[name] = increments.get(name, 0) + amount
+    for name, cost, chosen in reversed(steps):
+        taken = chosen[left]
+        if taken:
+            increments[name] = increments.get(name, 0) + taken
+            left -= taken * cost
     return increments
 
 
