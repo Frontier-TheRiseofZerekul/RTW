@@ -189,6 +189,9 @@ class Reader:
         """Which screen is this?"""
         top_box, menu_box = (100, 25, 1100, 95), (850, 790, 1300, 819)
         if fast and self.scene_ocr is not None:
+            fixed = self.fixed_screen_heading(im)
+            if fixed is not None:
+                return fixed
             title = " ".join(t for t, _, _ in self.read(im, *top_box, scene=True))
             if re.search(r"\bNotification\b", title):
                 return "reports"
@@ -203,6 +206,11 @@ class Reader:
         if re.search(r"ommander|arband|athom|tems", low):
             return self.map_screen(im)
         return "other"
+
+    def fixed_screen_heading(self, im):
+        title = self.read_fixed_line(im, (110, 26, 365, 82), scale=2)
+        return {"Choose Army": "armies", "Notification": "reports",
+                "Apothecary": "other", "Barracks": "other"}.get(title)
 
     def world_map_menu_visible(self, im):
         menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
@@ -223,6 +231,8 @@ class Reader:
         return int(value) if value and re.fullmatch(r"[1-9][0-9]?", value) else None
 
     def notification_visible(self, im):
+        if self.fixed_screen_heading(im) == "reports":
+            return True
         tokens = self._read(im, 110, 26, 365, 82, scene=self.scene_ocr is not None)
         return any(text.strip() == "Notification" for text, _, _ in tokens)
 
@@ -269,15 +279,22 @@ class Reader:
         return self.read_fixed_line(im, (910, 686, 1038, 719), minimum_score=.96, scale=2) == "Requires"
 
     def map_screen(self, im):
+        if self.fixed_mobs_caption(im):
+            return "search"
         panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
         if "wandering" in panel:
             return "search"
         return "other search" if re.search(r"Starting point|resource|Search for", panel) else "map"
 
+    def fixed_mobs_caption(self, im):
+        return (self.read_fixed_line(im, (398, 222, 524, 253), scale=2) == "Search for"
+                and self.read_fixed_line(im, (392, 249, 613, 289), scale=2) == "wandering troops")
+
     def mob_search_panel_ready(self, im):
-        caption = " ".join(t.strip() for t, _, _ in self.read(im, 310, 210, 625, 345))
-        if not re.search(r"\bSearch for wandering troops\b", caption, re.I):
-            return False
+        if not self.fixed_mobs_caption(im):
+            caption = " ".join(t.strip() for t, _, _ in self.read(im, 310, 210, 625, 345))
+            if not re.search(r"\bSearch for wandering troops\b", caption, re.I):
+                return False
         level, origin, _, _ = self.panel(im)
         return level is not None and origin is not None
 
@@ -3282,6 +3299,11 @@ class Sweeper:
         return self.search_scene(frame) == "search"
 
     def search_scene(self, frame):
+        heading = getattr(self.r, "fixed_screen_heading", None)
+        if heading:
+            scene = heading(frame)
+            if scene is not None:
+                return scene
         panel_ready = getattr(self.r, "mob_search_panel_ready", None)
         return "search" if panel_ready and panel_ready(frame) else self.r.screen(frame)
 

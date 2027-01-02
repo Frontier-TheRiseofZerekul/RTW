@@ -1055,6 +1055,7 @@ class SweepTests(unittest.TestCase):
 
     def test_fast_search_screen_requires_both_exact_caption_and_scope(self):
         reader = object.__new__(s.Reader)
+        reader.read_fixed_line = Mock(return_value=None)
         reader.read = Mock(return_value=[("Search for", 390, 240), ("wandering troops", 412, 275)])
         reader.panel = Mock(return_value=(40, FIXTURE_HOME, 2, 5))
         self.assertTrue(reader.mob_search_panel_ready(None))
@@ -1064,6 +1065,14 @@ class SweepTests(unittest.TestCase):
         reader.panel.return_value = (40, FIXTURE_HOME, 2, 5)
         self.assertFalse(reader.mob_search_panel_ready(None))
         self.assertEqual(reader.panel.call_count, 2)
+
+    def test_fixed_mobs_caption_reuses_the_authoritative_scope_read(self):
+        reader = object.__new__(s.Reader)
+        reader.read_fixed_line = Mock(side_effect=("Search for", "wandering troops", "Search for", "wandering troops"))
+        reader.read = Mock(side_effect=AssertionError("exact caption does not need detection"))
+        reader.panel = Mock(side_effect=((40, FIXTURE_HOME, 2, 5), (40, None, 2, 5)))
+        self.assertTrue(reader.mob_search_panel_ready(None))
+        self.assertFalse(reader.mob_search_panel_ready(None))
 
     def test_verified_search_panel_advances_without_reopening_or_recapturing_it(self):
         current = (40, FIXTURE_HOME, 2, 5)
@@ -3571,6 +3580,7 @@ class OcrTests(unittest.TestCase):
     def test_scene_fast_path_preserves_search_detection_and_defers_army_to_full_ocr(self):
         reader = s.Reader.__new__(s.Reader)
         reader.scene_ocr = object()
+        reader.read_fixed_line = Mock(return_value=None)
         top, menu, panel = (100, 25, 1100, 95), (850, 790, 1300, 819), (310, 210, 625, 345)
         tokens = {(top, True): "", (menu, True): "Items Commander Mathom", (panel, False): "wandering"}
         reader.read = lambda im, *box, scene=False: [(tokens[box, scene], 0, 0)]
@@ -3580,6 +3590,27 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reader.screen(None), "armies")
         tokens[top, True], tokens[menu, True], tokens[top, False], tokens[menu, False] = "", "Items", "", ""
         self.assertEqual(reader.screen(None), "other")
+
+    def test_fixed_heading_rejects_unrelated_scenes_before_mob_panel_ocr(self):
+        reader = object.__new__(s.Reader)
+        reader.read_fixed_line = Mock(side_effect=("Apothecary", "Notification", "Choose Army", "Unknown"))
+        reader.mob_search_panel_ready = Mock(return_value=True)
+        bot = SimpleNamespace(r=reader)
+        self.assertEqual(s.Sweeper.search_scene(bot, None), "other")
+        self.assertEqual(s.Sweeper.search_scene(bot, None), "reports")
+        self.assertEqual(s.Sweeper.search_scene(bot, None), "armies")
+        reader.mob_search_panel_ready.assert_not_called()
+        self.assertEqual(s.Sweeper.search_scene(bot, None), "search")
+
+    def test_exact_notification_header_bypasses_detection_and_unknown_header_falls_back(self):
+        reader = object.__new__(s.Reader)
+        reader.scene_ocr = object()
+        reader.read_fixed_line = Mock(side_effect=("Notification", None))
+        reader._read = Mock(return_value=[])
+        self.assertTrue(reader.notification_visible(None))
+        reader._read.assert_not_called()
+        self.assertFalse(reader.notification_visible(None))
+        reader._read.assert_called_once()
 
     def test_pixel_exact_crop_cache_rejects_changes_and_respects_invalidation(self):
         from collections import OrderedDict
