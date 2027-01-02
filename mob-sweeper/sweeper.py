@@ -2239,6 +2239,7 @@ class Sweeper:
         self.return_rail_reveals = set()
         self.recall_offer_checks = set()
         self.fort_catalog = None
+        self.fort_map_base = None
         try:
             self.prior_fort_report = read_object(P("report.json"), {})
         except (OSError, ValueError):
@@ -3427,6 +3428,7 @@ class Sweeper:
             if scene == "search":
                 lv, origin, index, count = self.r.panel(frame)
                 if self.local_scope_allows(origin) and lv is not None:
+                    self.fort_map_base = None
                     if index and count and self.low <= lv <= top:
                         self.search_result = (lv, origin, index, count)
                         return lv, count
@@ -3445,6 +3447,13 @@ class Sweeper:
                     surface = self.recover_native_map(self.last_im)
                 if surface is None:
                     return None
+                if self.fort_map_base is not None and not self.local_scope_allows(self.fort_map_base):
+                    if not self.go_anchor("home", frame=surface, owner=self.local_owner,
+                                          expected_home=self.local_home):
+                        self.search_probe_reason = "could not verify settlement after leaving an owned fort"
+                        return None
+                    surface = self.last_im
+                    self.fort_map_base = None
                 lv = self.open_search(top, frame=surface)
         elif a == "home":
             lv = self.open_home_search(top)
@@ -3472,6 +3481,7 @@ class Sweeper:
             if not self.local_scope_allows(origin):
                 self.search_probe_reason = f"native search origin {origin} remains outside the settlement radius"
                 return None
+            self.fort_map_base = None
         if self.same_scope_was_empty(origin, min(lv, top), retry_seconds=SEARCH_RETRY_SECONDS):
             return None
         while lv is not None and lv > top:
@@ -5956,6 +5966,8 @@ class Sweeper:
             self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"], controls=controls,
                                          keep_for_phase=True)
             self.observe_scene(frame, "map")
+            if controls is not None:
+                self.fort_map_base = base
             if controls is not None and self.fort_catalog is not None and self.fort_catalog.get("survey", {}).get("base") == base:
                 self.fort_catalog["survey"].update(occupied_slots=controls["occupied_slots"], capacity=controls["capacity"])
                 self.mark_workflow_progress(("owned fort card", base))

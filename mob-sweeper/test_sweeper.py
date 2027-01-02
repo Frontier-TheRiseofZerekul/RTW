@@ -1111,6 +1111,50 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.probe("current", 40))
         self.bot.search_once.assert_not_called()
 
+    def test_local_sweep_anchors_before_opening_search_after_a_far_owned_fort(self):
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.bot.fort_map_base = (412, 389)
+        self.bot.low = 40
+        panel = (40, FIXTURE_HOME, None, None)
+        self.reader.panel = lambda frame: frame
+        actions = Mock()
+
+        def verify_home(*args, **kwargs):
+            self.device.frame = "owned settlement map"
+            self.bot.shot()
+            return True
+
+        def open_at_home(level, *, frame):
+            self.device.frame = panel
+            self.bot.shot()
+            return level
+
+        self.bot.search_scene = Mock(return_value="map")
+        self.bot.go_anchor = actions.home
+        actions.home.side_effect = verify_home
+        self.bot.open_search = actions.search
+        actions.search.side_effect = open_at_home
+        self.bot.search_once = Mock(return_value=(40, FIXTURE_HOME, 1, 3))
+        self.device.frame = "map"
+        self.bot.shot()
+
+        actions.home.side_effect = None
+        actions.home.return_value = False
+        self.assertIsNone(self.bot.probe("current", 40))
+        actions.search.assert_not_called()
+        self.bot.search_once.assert_not_called()
+
+        actions.reset_mock()
+        actions.home.side_effect = verify_home
+        self.assertEqual(self.bot.probe("current", 40), (40, 3))
+        self.assertEqual(actions.mock_calls, [
+            call.home("home", frame="map", owner="Owner", expected_home=FIXTURE_HOME),
+            call.search(40, frame="owned settlement map"),
+        ])
+        self.bot.search_once.assert_called_once_with(panel)
+        self.assertIsNone(self.bot.fort_map_base)
+
     def test_candidate_budget_wraps_once_and_skips_occupied_target(self):
         start = (40, (1059, 1217), 3, 3)
         coordinates = {1: (110, 220), 2: (120, 240), 3: (130, 260)}
