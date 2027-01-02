@@ -1417,10 +1417,17 @@ class Reader:
             return None
         return {"position": position, "quantity": quantity, "duration_seconds": seconds}
 
-    def outfit_commander(self, im):
+    def outfit_commander(self, im, *, expected=None):
+        level_and_name = r"[1-9]\d?\s+([^\W\d_][^\d]+)"
+        if expected is not None and isinstance(im, np.ndarray):
+            heading = self.read_fixed_line(im, (1010, 24, 1375, 66), minimum_score=.94)
+            if match := re.fullmatch(level_and_name, heading or ""):
+                commander = self.commander_label(match[1])
+                if normalized(commander) == normalized(expected):
+                    return commander
         tokens = self.read(im, 1000, 12, 1455, 70)
         merged = [match[1] for token, _, _ in tokens
-                  if (match := re.fullmatch(r"[1-9]\d?\s+([^\W\d_][^\d]+)", token.strip()))]
+                  if (match := re.fullmatch(level_and_name, token.strip()))]
         split = [text.strip() for text, x, y in tokens if 1055 <= x < 1415
                  and re.fullmatch(r"[^\W\d_][^\d]+", text.strip())
                  and sum(1010 <= lx <= 1055 and abs(ly - y) <= 7
@@ -1454,6 +1461,10 @@ class Reader:
                 "troop_gained": {troop: count}, "visible_formation_counts": formations, "reserve_delta_verified": False}
 
     def army_command_gauge(self, im):
+        if isinstance(im, np.ndarray):
+            fixed = self.read_fixed_line(im, (1040, 131, 1135, 160), minimum_score=.94, scale=2)
+            if fixed and (gauge := self.panel_capacity([(fixed.replace("|", "/"), 0, 0)])) is not None:
+                return gauge
         box = (1000, 120, 1150, 173)
         tokens = self.read(im, *box)
         gauge = self.panel_capacity([(token.replace("|", "/") if re.fullmatch(r"\d+\|\d+", token) else token, x, y)
@@ -1498,7 +1509,7 @@ class Reader:
 
     def army_refill_state(self, im, commander):
         """Bind native command and troop readbacks to the selected in-town Army."""
-        header = self.outfit_commander(im)
+        header = self.outfit_commander(im, expected=commander)
         if not header or normalized(header) != normalized(commander):
             return None
         if self.army_refill_control(im) is None:

@@ -109,6 +109,11 @@ class EmptyOutfitArmyCapture(unittest.TestCase):
                 frame = recognition_frame(image, width)
                 self.assertEqual(reader.army_refill_state(frame, commander), expected)
                 self.assertIsNone(reader.army_refill_state(frame, "Balin"))
+        full = recognition_frame(image, 1920)
+        with patch.object(reader, "read", wraps=reader.read) as region_reads:
+            self.assertEqual(reader.army_refill_state(full, commander), expected)
+            boxes = [args[1:] for args, _ in region_reads.call_args_list]
+            self.assertNotIn((1000, 12, 1455, 70), boxes)
         plan = validate_plan({"session_id": "survey", "selection": {"include": [commander]}})
         driver = GameMaintenance(Mock(r=reader, last_im=frame, frame_current=True, last_frame_at=100, plan=plan),
                                  pt, pt(80, 55))
