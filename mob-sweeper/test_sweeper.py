@@ -704,6 +704,16 @@ class OcrTests(unittest.TestCase):
             self.assertIs(device.shot(), captured)
             grab.assert_called_once_with(None)
 
+    def test_defender_power_uses_the_exact_defender_row_from_the_shared_footer(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = [("¥51,810", 660, 711), ("Lv.40 1/1", 810, 711), ("X63,520", 660, 774)]
+        reader.read = lambda im, *box: tokens if box == (470, 500, 1438, 805) else []
+        self.assertEqual(reader.target_power(None), 51810)
+        tokens[0] = ("unknown", 660, 711)
+        self.assertIsNone(reader.target_power(None))
+        tokens[:1] = [("X51,810", 620, 711), ("X52,000", 680, 711)]
+        self.assertIsNone(reader.target_power(None))
+
     def test_chart_uses_only_matching_aligned_single_digit_casualties(self):
         reader = s.Reader.__new__(s.Reader)
         reader.battle_chart = lambda frame: True

@@ -6,6 +6,8 @@
 - Added screen time budgets, recognized-screen recovery, and runtime reporting for stalled phases, due work, and measured input, capture, and OCR latency.
 - Added optional return-march speedup controls in the existing launcher and JSON, with a shared reserve and session-limit controller. Live return speedups and unattended maintenance require qualified adapters.
 - Monitored game checks also verified actual healing, owned treatment speedups, training, and refill.
+- Reuses the verified order footer for the target level and exact defender power, including a sword-icon OCR variant observed in the live client. Due battle reports can interrupt the candidate search.
+- Passed 96 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 

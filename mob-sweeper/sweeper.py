@@ -294,7 +294,8 @@ class Reader:
         if not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95)):
             return None
         location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
-        order = " ".join(t for t, _, _ in self.read(im, 560, 665, 930, 752))
+        order = " ".join(t for t, x, y in self.read(im, 470, 500, 1438, 805)
+                         if 560 <= x <= 930 and 665 <= y <= 752)
         coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
         level = re.search(r"\bLv\.?\s*(\d{1,2})\b", order)
         if coords and level:
@@ -589,10 +590,12 @@ class Reader:
         return sorted(positions, reverse=True)
 
     def target_power(self, im):
-        tokens = self.read(im, 504, 690, 743, 738)
         values = []
-        for token, _, _ in tokens:
-            match = re.fullmatch(r"[Xx×]?\s*(\d+(?:,\d{3})*)", token.strip())
+        for token, x, y in self.read(im, 470, 500, 1438, 805):
+            if not (504 <= x <= 743 and 690 <= y <= 738):
+                continue
+            # OCR can render the crossed weapons beside defender power as X, × or ¥.
+            match = re.fullmatch(r"[Xx×¥]?\s*(\d+(?:,\d{3})*)", token.strip())
             if match:
                 values.append(int(match[1].replace(",", "")))
         return values[0] if len(values) == 1 else None
@@ -2242,6 +2245,12 @@ class Sweeper:
             return
         self.report("looking for a mob")
         for mob in self.candidates(rules):
+            if marches and self.now() >= max(oldest["eta_at"], self.next_report_check):
+                self.report("battle report due; yielding target search")
+                return
+            if self.next_maintenance_check is not None and self.now() >= self.next_maintenance_check:
+                self.report("maintenance due; yielding target search")
+                return
             with self.watch_screen("army selection", 18):
                 outcome = self.try_send(mob)
             if outcome == "pending":
