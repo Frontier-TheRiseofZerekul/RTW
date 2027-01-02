@@ -113,10 +113,11 @@ class MaintenanceReplay(unittest.TestCase):
         self.plan["selection"] = {"include": [before["commander"]]}
         self.scene("army")
         self.driver.select_refill_army = Mock(side_effect=lambda commander: self.bot.last_im)
-        self.driver.inspect_outfit = Mock(return_value={"panel": "outfit_reserves", "positioned_labels": ["Guardian"],
-                                                       "visible_reserves": {"Guardian": 5482},
-                                                       "command_cost_hundredths": {"Guardian": 1}})
-        self.driver.leave_outfit = Mock(return_value="army")
+        self.driver.open_selected_outfit = Mock(return_value=("outfit", {
+            "panel": "outfit_reserves", "commander": before["commander"], "positioned_labels": ["Guardian"],
+            "visible_reserves": {"Guardian": 5482}, "command_cost_hundredths": {"Guardian": 1},
+        }))
+        self.driver.close_verified_outfit = Mock(return_value="army")
         self.reader.army_refill_state.side_effect = lambda frame, _: {"army": before, "filled": after}.get(frame)
         self.reader.army_refill_control.return_value = (1353, 604)
         self.reader.army_auto_confirmation.side_effect = lambda frame, *, controls: (
@@ -162,6 +163,31 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertTrue(self.bot.scroll_armies.call_args.kwargs["up"])
         self.bot.tap_army_row.assert_called_once_with("upper roster", "Isildur")
         self.bot.tap.assert_not_called()
+
+    def test_refill_reads_the_outfit_stock_once_after_the_verified_army(self):
+        commander = "Isildur"
+        before = {"commander": commander, "capacity": 74, "command_used": 46, "troop_count": 4469,
+                  "formations": 2, "in_town": True}
+        self.scene("army")
+        self.driver.select_refill_army = Mock(return_value="army")
+        self.driver.title = Mock(side_effect=lambda frame, label: frame in ("army", "returned") and label == "Army")
+        self.driver.text = Mock(return_value=(1350, 785))
+        self.reader.army_refill_state.return_value = before
+        self.reader.army_refill_control.return_value = (1350, 605)
+        self.reader.outfit_commander.return_value = commander
+        self.reader.army_auto_confirmation.return_value = None
+        stock = {"panel": "outfit_reserves", "commander": commander, "positioned_labels": ["Herald", "Guardian"],
+                 "visible_reserves": {"Herald": 90, "Guardian": 250}, "command_cost_hundredths": {"Guardian": 1}}
+        self.reader.outfit_reserve_status.side_effect = lambda frame: stock if frame == "outfit" else None
+        actions = {("army", (1350, 720)): "outfit", ("outfit", self.driver.back): "returned"}
+        self.bot.tap.side_effect = lambda point, *, verified_frame: self.scene(actions[(verified_frame, point)])
+
+        quote = self.driver.observe_native_refill(commander)
+        self.assertEqual(quote["positioned_stock"], {"Herald": 90, "Guardian": 250})
+        self.assertTrue(quote["positioned_stock_complete"])
+        self.reader.outfit_reserve_status.assert_called_once_with("outfit")
+        self.assertEqual(self.driver.prepared[2:], ((1350, 605), "returned"))
+        self.assertEqual(self.bot.tap.call_count, 2)
 
     def test_conscript_exit_discards_exact_draft_and_recovers_the_world_map(self):
         modal = [("Tip", 728, 243), ("There are units about to be conscripted, exit", 722, 386),
@@ -348,6 +374,7 @@ class MaintenanceReplay(unittest.TestCase):
         names = {"army": "Balin", "selected": "Isildur", "outfit": "Isildur"}
         self.reader.outfit_commander.side_effect = names.get
         self.reader.find_text.side_effect = lambda im, text, box: (1330, 780) if text == "^Outfit$" else (220, 55)
+        self.bot.visible_army_rows.return_value = [{"name": "Isildur"}]
         self.bot.tap_army_row.side_effect = lambda *_: self.scene("selected") or True
         self.bot.tap.side_effect = lambda *_, **__: self.scene("outfit")
         self.assertEqual(self.driver.inspect_outfit("Isildur"), expected)

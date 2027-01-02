@@ -124,17 +124,31 @@ class GameMaintenance:
             frame = self.bot.wait_for(lambda im: self.title(im, "Army") and selected(im), limit=3)
             if frame is None:
                 return None
+        if not outfit:
+            if self.text(frame, "Outfit", (1300, 728, 1534, 840)):
+                return {"panel": "army_in_town", "commander": self.reader.outfit_commander(frame)}
+            return None
+        opened = self.open_selected_outfit(frame, commander)
+        return opened[1] if opened is not None else None
+
+    def open_selected_outfit(self, frame, commander):
+        """Enter Outfit from a verified Army and return the frame with its matched stock."""
         button = self.text(frame, "Outfit", (1300, 728, 1534, 840))
         if not button:
             return None
-        if not outfit:
-            return {"panel": "army_in_town", "commander": self.reader.outfit_commander(frame)}
         self.bot.tap(self.point(button[0], button[1] - 65), verified_frame=frame)
-        confirmed = self.bot.wait_for(lambda im: selected(im) and self.reader.outfit_reserve_status(im), limit=4)
+        stock = None
+
+        def selected_stock(im):
+            nonlocal stock
+            stock = self.reader.outfit_reserve_status(im)
+            return bool(stock and normalized(stock["commander"]) == normalized(commander))
+
+        confirmed = self.bot.wait_for(selected_stock, limit=4)
         if confirmed is None:
             return None
         self.opened = "Outfit"
-        return self.reader.outfit_reserve_status(confirmed)
+        return confirmed, stock
 
     def inspect_outfit(self, commander):
         """Open the named Outfit view for evidence without touching its draft controls."""
@@ -158,31 +172,15 @@ class GameMaintenance:
             frame = self.open("Army")
         if frame is None:
             return None
-        wanted, seen = normalized(commander), set()
 
         def selected(im):
             return self.title(im, "Army") and self.refill_state(im, commander) is not None
 
-        # The town roster can reopen below the selected army. Look toward the top first.
-        for up in (True, False):
-            while frame is not None:
-                if selected(frame):
-                    return frame
-                rows = self.bot.visible_army_rows(frame)
-                names = {row["name"] for row in rows}
-                signature = (up, frozenset(names))
-                named = [row for row in rows if normalized(row["name"]) == wanted]
-                if len(named) == 1 and self.bot.tap_army_row(frame, commander):
-                    return self.bot.wait_for(selected, limit=2)
-                if signature in seen or not names:
-                    break
-                seen.add(signature)
-                frame = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"),
-                                               return_settled_page=True)
-            frame = self.frame()
-            if not self.title(frame, "Army"):
-                return None
-        return None
+        if selected(frame):
+            return frame
+        if self.select_outfit_army(frame, commander) is None:
+            return None
+        return self.bot.wait_for(selected, limit=2)
 
     def observe_native_refill(self, commander):
         if not commander or not native_refill_enabled(self.bot.plan, commander):
@@ -193,13 +191,16 @@ class GameMaintenance:
             return self.observation(reason="in-town army, existing troops or native refill control unavailable", retry_seconds=120)
         if before["command_used"] == before["capacity"]:
             return self.observation(reason="army already at full command", retry_seconds=300)
-        outfit = self.inspect_outfit(commander)
-        if not outfit or outfit.get("panel") != "outfit_reserves":
-            return None
+        if not before["command_used"] or not before["troop_count"]:
+            return self.observation(reason="army needs a verified formation before Auto refill", retry_seconds=120)
+        opened = self.open_selected_outfit(frame, commander)
+        if opened is None:
+            return self.observation(reason="named Outfit reserves unavailable", retry_seconds=120)
+        outfit_frame, outfit = opened
         names = outfit["positioned_labels"]
         stock = {troop: amount for troop in names if type(amount := outfit["visible_reserves"].get(troop)) is int}
         costs = {troop: cost for troop in stock if (cost := outfit["command_cost_hundredths"].get(troop)) is not None}
-        frame = self.leave_outfit(self.frame())
+        frame = self.close_verified_outfit(outfit_frame)
         if not any(stock.values()):
             return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
         if self.refill_state(frame, commander) != before:
@@ -215,16 +216,19 @@ class GameMaintenance:
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""
-        for up in (False, True):
+        # The town roster can reopen below the selected army. Look toward the top first.
+        wanted = normalized(commander)
+        for up in (True, False):
             pages = set()
             while frame is not None:
-                if self.bot.tap_army_row(frame, commander):
-                    return frame
                 names = frozenset(row["name"] for row in self.bot.visible_army_rows(frame))
+                if any(normalized(name) == wanted for name in names) and self.bot.tap_army_row(frame, commander):
+                    return frame
                 if not names or names in pages:
                     break
                 pages.add(names)
-                changed = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"))
+                changed = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"),
+                                                return_settled_page=True)
                 if changed is None:
                     frame = self.frame()
                     break
@@ -275,6 +279,9 @@ class GameMaintenance:
     def leave_outfit(self, frame):
         if self.reader.outfit_reserve_status(frame) is None:
             return None
+        return self.close_verified_outfit(frame)
+
+    def close_verified_outfit(self, frame):
         self.bot.tap(self.back, verified_frame=frame)
         frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=4)
         if frame is not None:
