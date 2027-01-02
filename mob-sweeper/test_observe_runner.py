@@ -249,6 +249,26 @@ class ObservationTests(unittest.TestCase):
             self.assertIsNone(current["first_capture_after_input"])
             self.assertEqual(current["last_recorded_input"]["input_id"], "prior")
 
+    def test_monitor_reads_pinned_input_path_and_ignores_an_older_run_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "watcher"
+            output.mkdir()
+            temp = root / ".tmp"
+            temp.mkdir()
+            (root / "report.json").write_text(json.dumps({"trace_epoch": 2000}), encoding="utf-8")
+            old = {"at": 98, "input_id": "1000:3", "frame": 70, "action": "tap", "result": "sent", "dispatch_ms": 990}
+            current = {**old, "at": 99, "input_id": "2000:1", "frame": 71, "dispatch_ms": 50}
+            (temp / "live-inputs.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+            pinned = temp / "pinned-inputs.jsonl"
+            pinned.write_text("\n".join(map(json.dumps, (old, current))) + "\n", encoding="utf-8")
+            with patch("observe_runner.time.monotonic", side_effect=[10, 10, 12]), patch("observe_runner.time.sleep"):
+                monitor(root, output, duration=1, poll=0.1, input_trace=pinned)
+            status = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["last_input"]["input_id"], "2000:1")
+            self.assertEqual(status["performance"]["trace_run_started"], 99)
+            self.assertIsNone(status["performance"]["traced_inter_input"])
+
     def test_sequence_loss_and_runner_report_fallback_both_mark_incomplete_coverage(self):
         coverage = FeedCoverage()
         coverage.observe({"observer_run": "replay", "feed_sequence": 1})

@@ -2449,6 +2449,7 @@ class Sweeper:
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
                 "observer": self.observer.status() if self.observer else None,
+                "trace_epoch": self.trace_epoch,
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "forts": {"enabled": self.plan.get("forts", {}).get("enabled", False),
                           "catalog": self.fort_catalog, "transfer_adapter": "unavailable"},

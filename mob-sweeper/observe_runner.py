@@ -511,11 +511,12 @@ def retain_finding(output, frames, issue, slot):
     return manifest
 
 
-def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=None):
+def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=None, input_trace=None):
     report_path, snapshot = root / "report.json", root / "latest.jpg"
     feed_dir = root / ".tmp" / "observer-feed"
     trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768, previous=feed_dir / "events.previous.jsonl")
-    direct = LineTail(root / ".tmp" / "live-inputs.jsonl", initial_bytes=32768)
+    input_path = input_trace or root / ".tmp" / "live-inputs.jsonl"
+    direct = LineTail(input_path, initial_bytes=32768, previous=input_path.with_suffix(input_path.suffix + ".1"))
     logs = LineTail(root / "sweeper.log", initial_bytes=8192)
     summary_stamp = image_stamp = maintenance_stamp = None
     report, maintenance, stage_times = {}, {}, {}
@@ -530,6 +531,7 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
     capture_index = OrderedDict()
     clip_index = 0
     identity_mismatch = None
+    trace_epoch = None
 
     def publish(issue, at):
         nonlocal clip_index
@@ -555,6 +557,10 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
                 reported_observer = data.get("observer") or {}
                 build = (data.get("runner_source") or {}).get("git_revision")
                 effective_plan = data.get("effective_plan_revision")
+                epoch = data.get("trace_epoch")
+                if type(epoch) is int and epoch != trace_epoch:
+                    trace_epoch = epoch
+                    direct_scanner = InputTraceReview()
                 report = {"updated": data.get("updated"), "state": data.get("state"),
                           "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
                           "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
@@ -638,13 +644,17 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
                 publish(issue, event.get("time"))
             changed = True
 
-        for line in direct.read():
+        for line in direct.read() if trace_epoch is not None or input_trace is None else ():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
             if not isinstance(event, dict):
                 continue
+            if trace_epoch is not None:
+                input_id = event.get("input_id")
+                if not isinstance(input_id, str) or input_id.partition(":")[0] != str(trace_epoch):
+                    continue
             for issue in direct_scanner.observe(event):
                 publish(issue, event.get("at"))
             changed = True
@@ -685,7 +695,7 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
                 after_input = {**after_input, "thumbnail": None}
             atomic_json(output / "current.json", {"report": report, "maintenance": maintenance, "screenshots": list(frames.frames),
                                                    "recent_log": list(activity), "findings": list(findings),
-                                                   "action_trace_available": trace.identity is not None or direct.identity is not None,
+                                                   "action_trace_available": trace.identity is not None or direct_scanner.last is not None,
                                                    "scene_trace_available": trace.identity is not None,
                                                    "observer_coverage": observer_status,
                                                    "performance": {"runner": stage_times, "trace_run_started": direct_scanner.run_started,
@@ -709,6 +719,7 @@ def main():
     parser.add_argument("--poll", type=float, default=0.75)
     parser.add_argument("--expected-build", help="Git revision approved for this observation")
     parser.add_argument("--expected-plan", help="Effective plan revision approved for this observation")
+    parser.add_argument("--input-trace", type=Path, help="The runner's input timing file, relative to the runner directory or absolute")
     args = parser.parse_args()
     runner, output = args.runner.resolve(), args.output.resolve()
     if not runner.is_dir() or runner == output or runner in output.parents or output in runner.parents:
@@ -716,7 +727,9 @@ def main():
     if args.seconds <= 0 or args.poll < 0.25:
         parser.error("Duration must be positive and polling must be at least 250 ms")
     output.mkdir(parents=True, exist_ok=True)
-    monitor(runner, output, args.seconds, args.poll, expected_build=args.expected_build, expected_plan=args.expected_plan)
+    input_trace = (runner / args.input_trace).resolve() if args.input_trace is not None else None
+    monitor(runner, output, args.seconds, args.poll, expected_build=args.expected_build,
+            expected_plan=args.expected_plan, input_trace=input_trace)
 
 
 if __name__ == "__main__":
