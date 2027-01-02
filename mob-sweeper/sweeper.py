@@ -3683,6 +3683,7 @@ class Sweeper:
         self.search_result = None
         self.search_probe_reason = "search scope or result unreadable"
         self.search_probe_empty = False
+        reanchored = False
         if a == "current":
             frame = self.last_im if self.frame_current else self.shot()
             scene = self.search_scene(frame)
@@ -3708,13 +3709,15 @@ class Sweeper:
                     surface = self.recover_native_map(self.last_im)
                 if surface is None:
                     return None
-                if self.fort_map_base is not None and not self.local_scope_allows(self.fort_map_base):
+                if (self.sweep_fort_base is None and self.fort_map_base is not None
+                        and not self.local_scope_allows(self.fort_map_base)):
                     if not self.go_anchor("home", frame=surface, owner=self.local_owner,
-                                          expected_home=self.local_home):
+                                          expected_home=self.local_home, allow_neutral_map=True):
                         self.search_probe_reason = "could not verify settlement after leaving an owned fort"
                         return None
+                    self.mark_workflow_progress(("native home navigation", self.local_home))
                     surface = self.last_im
-                    self.fort_map_base = None
+                    reanchored = True
                 lv = (self.open_search(top, frame=surface, expected_origin=self.sweep_fort_base)
                       if self.sweep_fort_base is not None else self.open_search(top, frame=surface))
         elif a == "home":
@@ -3731,18 +3734,22 @@ class Sweeper:
         if self.sweep_fort_base is not None and origin != self.sweep_fort_base:
             self.search_probe_reason = f"native search did not confirm the stationed fort at {self.sweep_fort_base}"
             return None
-        if self.local_home is not None and origin is not None and not self.local_scope_allows(origin):
+        if (not reanchored and self.local_home is not None and origin is not None
+                and not self.local_scope_allows(origin)):
             self.log(f"Search origin {origin} is outside the local radius; returning to verified home {self.local_home}")
             frame = self.leave_known_screen(self.last_im)
             if frame is None or not self.go_anchor("home", frame=frame, owner=self.local_owner,
-                                                   expected_home=self.local_home):
+                                                   expected_home=self.local_home, allow_neutral_map=True):
                 self.search_probe_reason = "could not return to the verified settlement from an out-of-range search"
                 return None
+            self.mark_workflow_progress(("native home navigation", self.local_home))
             lv = self.open_search(top, frame=self.last_im)
             if lv is None:
                 self.search_probe_reason = "could not open native search at the verified settlement"
                 return None
             _, origin, _, _ = self.r.panel(self.last_im)
+            reanchored = True
+        if reanchored:
             if not self.local_scope_allows(origin):
                 self.search_probe_reason = f"native search origin {origin} remains outside the settlement radius"
                 return None

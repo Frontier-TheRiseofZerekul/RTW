@@ -1696,7 +1696,8 @@ class SweepTests(unittest.TestCase):
         self.device.frame = outside
         self.bot.shot()
         self.assertEqual(self.bot.probe("current", 40), (40, 3))
-        self.bot.go_anchor.assert_called_once_with("home", frame="map", owner="owner", expected_home=FIXTURE_HOME)
+        self.bot.go_anchor.assert_called_once_with("home", frame="map", owner="owner", expected_home=FIXTURE_HOME,
+                                                   allow_neutral_map=True)
         self.bot.search_once.assert_called_once_with(inside)
 
         self.bot.go_anchor.return_value = False
@@ -1744,11 +1745,24 @@ class SweepTests(unittest.TestCase):
         actions.home.side_effect = verify_home
         self.assertEqual(self.bot.probe("current", 40), (40, 3))
         self.assertEqual(actions.mock_calls, [
-            call.home("home", frame="map", owner="Owner", expected_home=FIXTURE_HOME),
+            call.home("home", frame="map", owner="Owner", expected_home=FIXTURE_HOME, allow_neutral_map=True),
             call.search(40, frame="owned settlement map"),
         ])
         self.bot.search_once.assert_called_once_with(panel)
         self.assertIsNone(self.bot.fort_map_base)
+
+        actions.reset_mock()
+        self.bot.search_once.reset_mock()
+        self.bot.fort_map_base = (412, 389)
+        panel = (40, self.bot.fort_map_base, None, None)
+        self.device.frame = "fort map"
+        self.bot.shot()
+
+        self.assertIsNone(self.bot.probe("current", 40))
+        actions.home.assert_called_once()
+        actions.search.assert_called_once()
+        self.bot.search_once.assert_not_called()
+        self.assertEqual(self.bot.fort_map_base, (412, 389))
 
     def test_candidate_budget_wraps_once_and_skips_occupied_target(self):
         start = (40, (1059, 1217), 3, 3)
