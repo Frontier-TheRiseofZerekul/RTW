@@ -4280,6 +4280,10 @@ class Sweeper:
                         refill_candidates.append(row["name"])
                     unsuited += why in ("mob level", "mob type")
                     continue
+                if self.refill_due_before_sweep(row["name"]):
+                    self.cmd[rule["commander"]]["waiting_for"] = "current army needs its due refill check"
+                    refill_candidates.append(row["name"])
+                    continue
                 travel_limit = rule["max_march_minutes"] * 60
                 selected = self.select_order(im, row["name"], mob, travel_limit=travel_limit)
                 if selected is None:
@@ -4688,6 +4692,8 @@ class Sweeper:
             return "error"
         row = selected[0]
         rule, reason = self.check_row(row, mob)
+        if rule is not None and not reason and self.refill_due_before_sweep(commander):
+            return self.qualify_refill(commander) or "skip"
         ok, seconds, cost = self.r.order(im)
         defender_power = self.r.target_power(im)
         needs_refill = self.can_prepare_low_troop_refill(reason, commander)
@@ -4790,6 +4796,18 @@ class Sweeper:
         return (reason == "current troop count below the plan minimum"
                 and (self.plan.get("refill", {}).get("enabled") or native_refill_enabled(self.plan, commander))
                 and self.maintenance_driver is not None and "refill" in self.maintenance_driver.kinds)
+
+    def refill_due_before_sweep(self, commander):
+        """Give a changed army its native refill check without delaying other ready armies."""
+        session = self.plan.get("session_id")
+        key = normalized(commander)
+        if (self.once or not session or not native_refill_enabled(self.plan, commander)
+                or "refill" not in self.maintenance_kinds()[0]
+                or self.maintenance.unresolved_for("refill", key)):
+            return False
+        entry = self.maintenance.next_check(session, self.revision, "refill", key)
+        return (entry.get("reason") in ("refill check required after sweep", "current army troop count changed")
+                and entry.get("at", 0) <= self.now())
 
     def qualify_refill(self, commander):
         """Schedule exact in-town outfit verification for an eligible army."""

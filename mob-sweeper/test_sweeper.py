@@ -3801,6 +3801,43 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.cmd["Balin"]["waiting_for"], "current troop count below the plan minimum")
         self.assertEqual(driver.observations, [])
 
+    def test_changed_native_army_is_rechecked_before_send_without_blocking_other_armies(self):
+        plan = {**PLAN, "session_id": "native-refill-priority",
+                "sweep": [{**PLAN["sweep"][0], "commander": name, "min_troops": 1}
+                          for name in ("Balin", "Isildur")]}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.device.frame = "map"
+        reduced = {**ROW, "name": "Balin", "y": 230, "troop_count": 80}
+        healthy = {**ROW, "troop_count": 500}
+        self.reader.armies = lambda _: [reduced, healthy]
+        driver = RoutingMaintenanceDriver(self, {("refill", "balin"): None}, {})
+        driver.native_refill = True
+        self.bot.maintenance_driver = driver
+        schedule = self.bot.maintenance.updated_schedule(
+            plan["session_id"], self.bot.revision, "refill", "balin", self.now,
+            "army already at full command", full_troops=500)
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.bot.candidates = lambda _: (MOB,)
+        self.bot.cycle()
+        self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
+        self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
+        self.assertEqual(self.bot.cmd["Balin"]["waiting_for"], "current army needs its due refill check")
+        self.assertEqual(driver.observations, [])
+
+        self.bot.save_journal(None, [])
+        self.device.frame = "armies"
+        self.reader.armies = lambda _: [reduced]
+        self.bot.highlighted_army_rows = Mock(return_value=[reduced])
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), MOB, "Balin", 279), "maintenance")
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
+        schedule = self.bot.maintenance.updated_schedule(
+            plan["session_id"], self.bot.revision, "refill", "balin", self.now + 120,
+            "existing formation reserves unavailable; needs exact Outfit")
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.assertFalse(self.bot.refill_due_before_sweep("Balin"))
+
     def test_hybrid_sweep_hands_verified_auto_candidate_to_refill_before_send_across_restart(self):
         from test_maintenance_flow import REFILL, REFILL_PROOF
 
