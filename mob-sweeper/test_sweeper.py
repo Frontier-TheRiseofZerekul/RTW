@@ -302,11 +302,18 @@ class SweepTests(unittest.TestCase):
             {"name": "Distant", "base": (350, 490), "point": (0.76, 0.42), "access": "owned"},
         ]})
         self.reader.panel = lambda frame: (45, destination, 1, 3) if frame == "result" else (45, destination, None, None)
-        self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
+        # The observed run spent ~18s opening the list, focusing the fort and
+        # getting the result. Each native transition progressed independently.
+        def open_search_panel(frame):
+            self.now += 9
+            return self.bot.shot()
+
+        self.bot.open_search_panel = Mock(side_effect=open_search_panel)
 
         def tap(x, y):
             self.device.taps.append((x, y))
             self.device.frame = {1: "owned forts", 2: "map", 3: "result"}[len(self.device.taps)]
+            self.now += {1: 4, 2: 4, 3: 2}[len(self.device.taps)]
 
         self.device.tap = tap
         self.assertTrue(self.bot.observe_forts_when_idle())
@@ -989,6 +996,31 @@ class SweepTests(unittest.TestCase):
         self.device.shot.assert_called_once()
         self.reader.current_sweep_finished.assert_called_once_with("map", order)
         self.assertEqual(self.device.taps, [])
+
+    def test_depleted_native_results_allow_fort_survey_but_unverified_results_do_not(self):
+        self.bot.observe_forts_when_idle = Mock(return_value=True)
+        self.bot.idle_maintenance = Mock(return_value=True)
+
+        def native_results(rules):
+            self.bot.search_observed_results = True
+            self.bot.search_remaining = 0
+            return iter(())
+
+        self.bot.candidates = Mock(side_effect=native_results)
+        self.bot.cycle()
+        self.bot.observe_forts_when_idle.assert_called_once()
+        self.bot.idle_maintenance.assert_not_called()
+
+        def unverified_results(rules):
+            self.bot.search_observed_results = True
+            self.bot.search_remaining = 0
+            self.bot.search_issue = "one or more search results could not be verified"
+            return iter(())
+
+        self.bot.candidates.side_effect = unverified_results
+        self.bot.cycle()
+        self.bot.observe_forts_when_idle.assert_called_once()
+        self.bot.idle_maintenance.assert_called_once()
 
     def test_empty_search_retry_survives_a_maintenance_watchdog_yield(self):
         def empty_search(rules):

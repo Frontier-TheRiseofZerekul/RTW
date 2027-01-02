@@ -5562,7 +5562,7 @@ class Sweeper:
             return False
         if self.deferred_maintenance_at(12) is not None:
             return False
-        with self.watch_screen("observe owned forts", 18, failed_evidence=("fort-catalog", {})):
+        with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
             if (not self.is_current_frame(frame) or not self.r.world_map_menu_visible(frame)
                     or self.r.army_order_footer_visible(frame)):
@@ -5584,16 +5584,19 @@ class Sweeper:
                 self.fort_catalog["state"] = "native land list unverified"
                 page = self.last_im
             self.retain_decision_evidence("fort-catalog", self.fort_catalog["state"])
-            state = self.fort_catalog["state"]
-            if self.is_current_frame(page):
-                if self.fort_catalog.get("visible_forts") and self.survey_owned_fort_origin(page):
+        state = self.fort_catalog["state"]
+        if self.is_current_frame(page):
+            if self.fort_catalog.get("visible_forts"):
+                with self.watch_screen("survey owned fort search", 18):
+                    surveyed = self.survey_owned_fort_origin(page)
+                if surveyed:
                     state = self.fort_catalog["survey"]["state"]
                     if state in {"native fort origin verified", "native fort search count verified"}:
                         self.report(state)
                         return True
                     page = self.last_im
-                if self.is_current_frame(page) and self.recover_native_map(page) is None:
-                    self.log("Fort observation could not verify the return to the map")
+            if self.is_current_frame(page) and self.recover_native_map(page) is None:
+                self.log("Fort observation could not verify the return to the map")
         self.report(state)
         return True
 
@@ -5613,6 +5616,7 @@ class Sweeper:
                               and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view), limit=5)
         if self.is_current_frame(frame):
             self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"])
+            self.observe_scene(frame, "map after selecting fort")
             return frame
         return None
 
@@ -5947,7 +5951,9 @@ class Sweeper:
         if self.once:
             self.finished_once, self.exit_code = True, 1
         else:
-            if self.search_observed_empty and not self.search_remaining and self.observe_forts_when_idle():
+            local_targets_depleted = (not self.search_remaining and not self.search_issue and not orders_unverified
+                                      and (self.search_observed_empty or self.search_observed_results))
+            if local_targets_depleted and self.observe_forts_when_idle():
                 return
             if not self.idle_maintenance():
                 delay = (max(0, self.empty_search_due_at - self.monotonic()) if status == EMPTY_SEARCH_STATUS
