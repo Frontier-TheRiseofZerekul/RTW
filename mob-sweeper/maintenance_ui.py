@@ -64,7 +64,7 @@ def treatment_command_units(troops):
     return total
 
 
-def treatment_row_geometry(tokens, *, draft, clipped_bottom=False):
+def treatment_row_geometry(tokens, *, draft, clipped_bottom=False, resolve_name=None):
     """Pair each visible row's name and counts with its vertical position."""
     names = [(name, y) for text, x, y in tokens if 570 <= x <= 765
              and (name := troop_label(text)) is not None]
@@ -78,7 +78,12 @@ def treatment_row_geometry(tokens, *, draft, clipped_bottom=False):
             amounts.append(((count(match[1]), count(match[2])), y, 7, 24))
     paired = {}
     for (chosen, total), y, minimum, maximum in amounts:
-        label = unique([name for name, name_y in names if minimum <= name_y - y <= maximum])
+        candidates = [(name, name_y) for name, name_y in names if minimum <= name_y - y <= maximum]
+        if len(candidates) > 1:
+            return None
+        label, label_y = candidates[0] if candidates else (None, y + (45 if draft else 15))
+        if resolve_name is not None and label not in load_test5_catalog():
+            label = resolve_name(label_y) if label_y <= 587 else None
         if label is None and clipped_bottom and y >= 565:
             continue
         if label is None or label in paired or not 0 <= chosen <= total:

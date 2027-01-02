@@ -697,6 +697,15 @@ class Reader:
                 candidates.append({"used": used, "capacity": capacity})
         return candidates[0] if len(candidates) == 1 else None
 
+    def apothecary_capacity(self, im):
+        """Read the gauge after the Apothecary title has been identified."""
+        gauge = self.read_fixed_line(im, (202, 146, 341, 193), minimum_score=.88, scale=3)
+        if gauge:
+            capacity = self.panel_capacity([(gauge, 0, 0)], decimal=True)
+            if capacity is not None:
+                return capacity
+        return self.panel_capacity(self.read(im, 135, 125, 395, 205), decimal=True)
+
     def read_queue_counter(self, im, box):
         # Direct recognition excludes the adjacent hourglass, which full-line OCR can read as an 8.
         h, w = im.shape[:2]
@@ -778,7 +787,7 @@ class Reader:
         if self.find_text(im, r"^Treatment Speed\+$", (555, 81, 922, 170)):
             return self.treatment_speed_inventory(im)
         if title:
-            occupancy = self.panel_capacity(self.read(im, 156, 137, 382, 201), decimal=True)
+            occupancy = self.apothecary_capacity(im)
             footer = self.treatment_footer(im)
             draft = footer["draft"]
             if draft is not None:
@@ -923,7 +932,7 @@ class Reader:
         tokens = self.read(im, 570, 601, 1380, 779)
         buttons = self.treatment_buttons(tokens)
         active = self.active_treatment_tokens(tokens)
-        draft = self.treatment_draft_tokens(tokens) if len(buttons) == 2 and active is None else None
+        draft = self.treatment_draft_tokens(tokens) if "Treat" in buttons and active is None else None
         quote = treatment_quote(tokens) if draft is not None else None
         return {"active": active, "draft": draft, "quote": quote, "buttons": buttons}
 

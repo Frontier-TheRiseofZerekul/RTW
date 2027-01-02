@@ -10,10 +10,10 @@ from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
     gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
-    treatment_command_units, treatment_rows, treatment_slider, troop_label,
+    treatment_command_units, troop_label,
 )
 from policy import troop_key
-from troop_catalog import COMMAND_UNITS_PER_POINT
+from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
 class GameMaintenance:
@@ -167,7 +167,7 @@ class GameMaintenance:
                 return self.defer("treatment still marked active at zero", 45)
             return self.observation(job=self.busy_job(APOTHECARY, active["remaining_seconds"]))
         settings = self.bot.plan["apothecary"]
-        capacity = self.reader.panel_capacity(self.reader.read(frame, 135, 125, 395, 205), decimal=True)
+        capacity = self.reader.apothecary_capacity(frame)
         if ((capacity and capacity["used"] == 0) or ("Select all" not in footer["buttons"]
                 and self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474)))):
             return self.defer("no wounded troops displayed", 180)
@@ -176,8 +176,6 @@ class GameMaintenance:
         if not apothecary_due(settings, capacity["used"], capacity["capacity"]):
             return self.defer("wounds below treatment threshold", 180)
         select = footer["buttons"].get("Select all")
-        if select is None:
-            return self.defer("treatment draft controls unreadable")
         restricted = bool(settings.get("include") or settings.get("exclude"))
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
@@ -186,7 +184,12 @@ class GameMaintenance:
 
         if not restricted:
             visible = self.read_treatment_rows(frame, draft=True)
-            if not visible or not complete(visible) or any(chosen != total for chosen, total in visible.values()):
+            draft = footer["draft"]
+            already_selected = visible and draft and draft["grain_cost"] > 0 and all(
+                chosen == total for chosen, total in visible.values())
+            if not already_selected or (select is not None and not complete(visible)):
+                if select is None:
+                    return self.defer("treatment draft controls unreadable")
                 self.bot.tap(self.point(*select))
                 frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_footer(im)["draft"])
                                           and draft["grain_cost"] > 0
@@ -223,23 +226,36 @@ class GameMaintenance:
                                 duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
                                 verified_ui=True)
 
-    def treatment_tokens(self, frame):
-        return self.reader.read(frame, 520, 90, 1380, 597)
+    def treatment_geometry(self, frame, *, draft):
+        def resolve_name(y):
+            if not self.text(frame, "Apothecary", (115, 23, 550, 102)):
+                return None
+            raw = self.reader.read_fixed_line(frame, (617, round(y) - 15, 727, round(y) + 15),
+                                              minimum_score=.88, scale=3)
+            label = troop_label(raw) if isinstance(raw, str) else None
+            return label if label in load_test5_catalog() else None
+
+        tokens = self.reader.read(frame, 520, 90, 1380, 597)
+        return treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
 
     def read_treatment_rows(self, frame, *, draft):
-        return treatment_rows(self.treatment_tokens(frame), draft=draft, clipped_bottom=True)
+        geometry = self.treatment_geometry(frame, draft=draft)
+        return {name: counts for name, (counts, _) in geometry.items()} if geometry else None
 
     def select_treatment_rows(self, frame, rows, desired):
         for troop, (_, total) in rows.items():
             wanted = desired(troop, total)
-            current = self.read_treatment_rows(frame, draft=True)
-            if not current or troop not in current or current[troop][1] != total:
+            current = self.treatment_geometry(frame, draft=True)
+            if not current or troop not in current:
                 return None
-            if current[troop][0] == wanted:
+            (selected, wounded), slider_label_y = current[troop]
+            if wounded != total:
+                return None
+            if selected == wanted:
                 continue
-            y = treatment_slider(self.treatment_tokens(frame), troop)
+            y = slider_label_y + 32
             left, right = 853, 1331
-            thumb = gold_slider_thumb(frame, self.point, left, right, y) if y is not None else None
+            thumb = gold_slider_thumb(frame, self.point, left, right, y)
             if thumb is None:
                 return None
             self.bot.swipe(thumb, self.point(right if wanted else left, y), 280)
@@ -254,7 +270,7 @@ class GameMaintenance:
         visited_pages = set()
         toward_bottom = True
         for page in range(6):
-            geometry = treatment_row_geometry(self.treatment_tokens(frame), draft=draft, clipped_bottom=True)
+            geometry = self.treatment_geometry(frame, draft=draft)
             if not geometry:
                 return None
             if desired is not None:
@@ -262,7 +278,7 @@ class GameMaintenance:
                 frame = self.select_treatment_rows(frame, rows, desired)
                 if frame is None:
                     return None
-                geometry = treatment_row_geometry(self.treatment_tokens(frame), draft=True, clipped_bottom=True)
+                geometry = self.treatment_geometry(frame, draft=True)
                 if not geometry:
                     return None
             aligned = align_treatment_page(seen, geometry)
@@ -319,7 +335,7 @@ class GameMaintenance:
         frame = self.open("Apothecary")
         if frame is None or (active := self.reader.active_treatment(frame)) is None:
             return self.observation(reason="no active treatment for owned speedups", retry_seconds=45)
-        capacity = self.reader.panel_capacity(self.reader.read(frame, 135, 125, 395, 205), decimal=True)
+        capacity = self.reader.apothecary_capacity(frame)
         if not capacity or not apothecary_due(settings, capacity["used"], capacity["capacity"]):
             return self.observation(reason="wounds below speedup threshold", retry_seconds=45)
         view = self.open_speedup(frame)
