@@ -164,9 +164,15 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         details = {"queue_id": LEVY_QUEUE, **choice}
         if observed.get("verified_ui") is True:
             gold = observed.get("gold_owned")
-            if type(gold) is not int or gold < 0:
+            native = observed.get("native_offer") is True
+            if not native and (type(gold) is not int or gold < 0):
                 return None
             details.update(verified_ui=True, gold_before=gold)
+            if native:
+                display = observed.get("gold_display")
+                if not name(display):
+                    return None
+                details.update(native_offer=True, gold_display_before=display)
         return details
     if kind == "training":
         settings = plan.get("training", {})
@@ -342,7 +348,8 @@ def confirmation(intent, observed):
                     and gained > 0):
                 return {"troops_added": gained, "troop_count": count, "command_used": used,
                         "full": used == intent["capacity"], "estimated_max_gain": intent["max_gain"],
-                        "exceeds_estimated_gain": gained > intent["max_gain"]}
+                        "exceeds_estimated_gain": (gained > intent["max_gain"]
+                                                  if intent["max_gain"] is not None else None)}
             return None
         if (observed.get("saved") is not True or observed.get("commander") != intent["commander"]
                 or observed.get("capacity") != intent["capacity"]):
@@ -369,7 +376,8 @@ def confirmation(intent, observed):
         receipt = observed.get("levy_receipt")
         if (not isinstance(receipt, dict) or not name(receipt.get("id"))
                 or receipt.get("offer_id") != intent["offer_id"]
-                or type(receipt.get("gold")) is not int or receipt["gold"] != intent["gold"]
+                or type(receipt.get("gold")) is not int or receipt["gold"] <= 0
+                or (intent.get("native_offer") is not True and receipt["gold"] != intent["gold"])
                 or type(receipt.get("gem_cost")) is not int or receipt["gem_cost"] != intent["gem_cost"]
                 or type(observed.get("claims_remaining")) is not int
                 or observed["claims_remaining"] != intent["claims_before"] - 1):
@@ -377,6 +385,16 @@ def confirmation(intent, observed):
         if (type(intent["gems_before"]) is not int or type(observed.get("gems_owned")) is not int
                 or observed["gems_owned"] != intent["gems_before"] - intent["gem_cost"]):
             return None
+        if intent.get("native_offer") is True:
+            if (receipt.get("native_success") is not True or receipt.get("mode") != intent["mode"]
+                    or not name(observed.get("gold_display"))):
+                return None
+            before, after = intent.get("gold_before"), observed.get("gold_owned")
+            return {"application_id": receipt["id"], "gold": receipt["gold"], "gems_spent": receipt["gem_cost"],
+                    "gold_display_before": intent["gold_display_before"], "gold_display_after": observed["gold_display"],
+                    "gold_source": "accepted native per-levy quote",
+                    "gold_wallet_delta_verified": type(before) is int and type(after) is int
+                                                  and after - before == receipt["gold"]}
         if intent.get("verified_ui") is True and (type(observed.get("gold_owned")) is not int
                                                    or observed["gold_owned"] != intent["gold_before"] + intent["gold"]):
             return None
@@ -527,7 +545,10 @@ def valid_intent(value):
                 or type(value["gem_cost"]) is not int):
             return False
         wallet_verified = value.get("verified_ui") is True
-        if wallet_verified and (type(value.get("gold_before")) is not int or value["gold_before"] < 0):
+        if value.get("native_offer") is True:
+            if not name(value.get("gold_display_before")):
+                return False
+        elif wallet_verified and (type(value.get("gold_before")) is not int or value["gold_before"] < 0):
             return False
         if value["mode"] == "free":
             gems = value["gems_before"]
@@ -638,6 +659,18 @@ class MaintenanceFlow:
         except InputNotInvoked:
             self.save(before)
             raise
+        return True
+
+    def confirm_levy_entry(self, observed):
+        """Release an entry survey only when the unchanged native quote proves it did not claim."""
+        entry = self.unresolved_for("levy", None)
+        if (entry is None or entry.get("mode") != "entry" or entry["binding"] != self.binding
+                or observed.get("native_offer") is not True
+                or observed.get("claims_remaining") != entry["claims_before"]
+                or observed.get("gems_owned") != entry["gems_before"]
+                or observed.get("gold_display") != entry["gold_display_before"]):
+            return False
+        self.save({**self.data, "unresolved": [row for row in self.data["unresolved"] if row != entry]})
         return True
 
     def isolate_pending(self):

@@ -8,7 +8,7 @@ import numpy as np
 
 from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment, treatment_grain_budget
-from maintenance_flow import native_refill_enabled
+from maintenance_flow import LEVY_QUEUE, native_refill_enabled, proposal
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
@@ -20,7 +20,7 @@ from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
 class GameMaintenance:
-    kinds = {"heal", "training", "owned_speedup", "refill"}
+    kinds = {"heal", "training", "owned_speedup", "refill", "levy"}
     native_refill = True
     one_visit_per_cycle = True
     shares_navigation_recovery = True
@@ -350,6 +350,117 @@ class GameMaintenance:
         self.bot.retain_decision_evidence("levy-entry", "one authorized Gold Levy entry with before and after frames")
         return observation
 
+    def levy_panel(self, frame, *, title_verified=False):
+        """Read the attempt count, per-levy quote, and exact payment controls from one frame."""
+        if not title_verified and not self.title(frame, "Gold Levy"):
+            return None
+        rows = self.reader.read(frame, 500, 492, 900, 670)
+        buttons = self.reader.read(frame, 420, 650, 1020, 770)
+        wallet = self.reader.read(frame, 1040, 22, 1361, 75)
+
+        def match(text, *, rows=rows):
+            matches = [parsed for value, _, _ in rows if (parsed := re.fullmatch(text, value.strip(), re.I))]
+            return matches[0] if len(matches) == 1 else None
+
+        count = match(r"Levy attempts[.:]?\s*(\d+)\s*/\s*(\d+)")
+        award = match(r"Per levy[.:]?\s*(\d[\d,]*)")
+        timer = match(r"Next levy[.:]?\s*(\d{1,3}):(\d{2}):(\d{2})")
+        if count is None or timer is None:
+            return None
+        attempts, capacity = map(int, count.groups())
+        hours, minutes, seconds = map(int, timer.groups())
+        if not 0 <= attempts <= capacity or minutes >= 60 or seconds >= 60:
+            return None
+
+        number = r"(?:\d+|\d{1,3}(?:,\d{3})+)"
+        gold = match(number + r"|\d+(?:\.\d+)?[km]", rows=[row for row in wallet if row[1] < 1200])
+        gems = match(number, rows=[row for row in wallet if row[1] >= 1200])
+        if gold is None or gems is None:
+            return None
+        gold_display = gold[0]
+        exact_gold = int(gold_display.replace(",", "")) if re.fullmatch(number, gold_display) else None
+        gem_count = int(gems[0].replace(",", ""))
+        base_gold = int(award[1].replace(",", "")) if award else None
+        price = match(number, rows=[row for row in buttons if row[1] < 620 and row[2] < 720])
+        controls = {}
+        for mode, label in (("free", "Levy"), ("double", "Double Levy")):
+            hits = [(x, y) for token, x, y in buttons if token == label and y >= 720]
+            if len(hits) == 1:
+                controls[mode] = self.point(*hits[0])
+        return {
+            "native_offer": True, "verified_ui": True, "claims_remaining": attempts,
+            "claims_capacity": capacity, "gold_display": gold_display, "gold_owned": exact_gold,
+            "gems_owned": gem_count, "reset_in_seconds": hours * 3600 + minutes * 60 + seconds,
+            "free_gold": base_gold, "free_cost_gems": 0 if "free" in controls else None,
+            "double_gold": 2 * base_gold if base_gold and "double" in controls else None,
+            "double_cost_gems": int(price[0].replace(",", "")) if price else None, "controls": controls,
+        }
+
+    def open_levy_panel(self):
+        frame = self.frame()
+        if self.title(frame, "Gold Levy"):
+            self.opened = "Gold Levy"
+            return frame
+        if not self.settlement(frame):
+            frame = self.enter_settlement(frame, self.levy_entry)
+        entry = self.levy_entry(frame) if frame is not None else None
+        if entry is None:
+            return None
+        self.opened = "settlement"
+        self.bot.tap(self.point(entry[0], entry[1] - 75), verified_frame=frame)
+        frame = self.bot.wait_for(lambda image: self.title(image, "Gold Levy"), limit=4)
+        if frame is not None:
+            self.opened = "Gold Levy"
+        return frame
+
+    def observe_levy(self):
+        frame = self.open_levy_panel()
+        panel = self.levy_panel(frame, title_verified=True) if frame is not None else None
+        if panel is None:
+            return self.observation(reason="Gold Levy quote unreadable", retry_seconds=120)
+        if not panel["claims_remaining"]:
+            return self.observation(next_available_at=self.bot.last_frame_at + panel["reset_in_seconds"],
+                                    reason="waiting for the native Gold Levy timer")
+        self.bot.mark_workflow_progress(("gold levy", "available", panel["claims_remaining"]))
+        observed = self.observation(**panel, ready=True, job={"id": LEVY_QUEUE, "state": "free"},
+                                    offer_id=f"levy:{self.bot.last_frame_at:.6f}")
+        session = self.bot.plan.get("session_id")
+        details = proposal("levy", self.bot.plan, observed, self.bot.maintenance.budget_totals(session))
+        if details is not None and details["mode"] in panel["controls"]:
+            self.prepared = ("levy", details, panel["controls"][details["mode"]], frame)
+        return observed if self.prepared else {**observed, "ready": False,
+                                              "reason": "configured Gold Levy offer unavailable"}
+
+    def levy_receipt(self, intent):
+        frame = self.frame()
+        if not self.title(frame, "Gold Levy"):
+            frame = self.open_levy_panel()
+        if frame is None:
+            return None
+
+        def accepted(image):
+            panel = self.levy_panel(image)
+            if (not panel or panel["claims_remaining"] != intent["claims_before"] - 1
+                    or panel["gems_owned"] != intent["gems_before"] - intent["gem_cost"]):
+                return None
+            return panel
+
+        panel = accepted(frame)
+        if panel is None:
+            frame = self.bot.wait_for(accepted, limit=3)
+            panel = accepted(frame) if frame is not None else None
+        if panel is None:
+            return None
+        self.bot.annotate_decision_frame(frame, "levy_receipt", **panel)
+        return self.observation(
+            **panel, levy_receipt={"id": intent["offer_id"], "offer_id": intent["offer_id"],
+                                   "gold": intent["gold"], "gem_cost": intent["gem_cost"],
+                                   "mode": intent["mode"], "native_success": True},
+            next_available_at=(self.bot.last_frame_at + panel["reset_in_seconds"]
+                               if not panel["claims_remaining"] else None),
+            retry_seconds=1, reason="next Gold Levy check",
+        )
+
     def inspect_recall(self, commander, expected, portrait):
         """Focus one known return using its portrait and confirm its exact reverse route."""
         frame = self.frame()
@@ -502,7 +613,7 @@ class GameMaintenance:
             frame = self.leave_outfit(frame)
             if frame is None:
                 return False
-        if self.opened in ("Apothecary", "Barracks", "Army"):
+        if self.opened in ("Apothecary", "Barracks", "Army", "Gold Levy"):
             if self.opened == "Army" and (controls := self.reader.army_auto_confirmation(frame, controls=True)):
                 self.bot.tap(self.point(*controls["Cancel"]), verified_frame=frame)
                 frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=3)
@@ -563,6 +674,8 @@ class GameMaintenance:
                 reason="training screen or exact draft could not be verified", retry_seconds=120)
         if kind == "owned_speedup":
             return self.observe_speedup()
+        if kind == "levy":
+            return self.observe_levy()
         return None
 
     def survey_heal(self):
@@ -1260,6 +1373,8 @@ class GameMaintenance:
             return self.training_receipt(intent)
         if kind == "owned_speedup":
             return self.speedup_receipt(intent)
+        if kind == "levy":
+            return self.levy_receipt(intent)
         return None
 
     def heal_receipt(self, intent):

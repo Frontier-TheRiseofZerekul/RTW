@@ -347,6 +347,37 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(inputs, ["entry"])
         self.assertEqual(self.journal().totals(plan["session_id"])["levy_claims"], 0)
 
+    def test_native_levy_uses_accepted_gold_and_exact_gems_with_a_rounded_wallet(self):
+        plan = validate_plan({**PLAN, "levy": LEVY_POLICY})
+        before = {**LEVY, "native_offer": True, "verified_ui": True,
+                  "gold_display": "121.7k", "gold_owned": None}
+        receipt = {"id": "native", "offer_id": LEVY["offer_id"], "gold": 2501,
+                   "gem_cost": 10, "mode": "double", "native_success": True}
+        after = {"levy_receipt": receipt, "gold_display": "124.2k", "gold_owned": None,
+                 "gems_owned": 30, "claims_remaining": 3, "next_available_at": self.clock + 240}
+        driver = FixtureDriver(self, "levy", before, {**after, "gems_owned": 29})
+        flow = self.journal()
+        self.assertIn("no exact receipt", flow.step("levy", plan, "revision", driver, lambda: None))
+        driver.frame = after
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        proof = self.journal().data["receipts"][-1]["proof"]
+        self.assertEqual((proof["gold"], proof["gems_spent"]), (2501, 10))
+        self.assertFalse(proof["gold_wallet_delta_verified"])
+        self.assertEqual(driver.inputs, ["levy"])
+
+    def test_levy_entry_was_nonmutating_only_when_its_native_panel_matches(self):
+        plan = validate_plan({**PLAN, "levy": {"enabled": True}})
+        flow = self.journal()
+        before = {"claims_remaining": 5, "gems_owned": 40, "gold_display": "121.7k",
+                  "observed_at": self.clock}
+        self.assertTrue(flow.open_levy_entry_once(plan, "entry", before, lambda: None, lambda: None))
+        panel = {**before, "native_offer": True}
+        self.assertFalse(flow.confirm_levy_entry({**panel, "claims_remaining": 4}))
+        self.assertFalse(flow.confirm_levy_entry({**panel, "gems_owned": 39}))
+        self.assertTrue(flow.confirm_levy_entry(panel))
+        self.assertIsNone(self.journal().unresolved_for("levy", None))
+        self.assertEqual(self.journal().totals("test")["levy_claims"], 0)
+
     def test_gold_levy_reconciles_exactly_after_restart_without_retrying_the_claim(self):
         plan = validate_plan({**PLAN, "levy": LEVY_POLICY})
         receipt = {"levy_receipt": {"id": "claim-1", "offer_id": LEVY["offer_id"], "gold": 2500, "gem_cost": 10},

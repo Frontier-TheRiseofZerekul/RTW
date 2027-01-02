@@ -16,7 +16,7 @@ MAX_FRAME_BYTES = 112 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 24 * 1024 * 1024
 MANIFEST_BYTES = 128 * 1024
 SLOTS = {"heal-refused", "training-refused", "maintenance-refused", "maintenance-submitted",
-         "dispatch-refused", "dispatch-submitted", "outbound-refused", "navigation-refused", "recall-survey"}
+         "dispatch-refused", "dispatch-submitted", "outbound-refused", "navigation-refused", "recall-survey", "levy-entry"}
 
 
 class DecisionEvidence:

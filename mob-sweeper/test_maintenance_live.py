@@ -37,6 +37,43 @@ BINDING = ["fixture", "game", 0]
 ITEM = "Treatment Speed+ (3 hours)"
 
 
+class GoldLevyReplay(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_LEVY_CAPTURE"), "saved Gold Levy panel was not supplied")
+    def test_read_native_panel_and_local_controls_from_actual_frame(self):
+        image = cv2.imread(os.environ["RTW_LEVY_CAPTURE"])
+        self.assertIsNotNone(image)
+        frame = recognition_frame(image, 1536)
+        reader = Reader()
+        driver = GameMaintenance(Mock(r=reader), pt, pt(80, 55))
+        offer = driver.levy_panel(frame)
+        self.assertEqual((offer["claims_remaining"], offer["claims_capacity"]), (5, 5))
+        self.assertEqual((offer["free_gold"], offer["double_gold"], offer["double_cost_gems"]), (17200, 34400, 100))
+        self.assertIsNone(offer["gold_owned"])
+        self.assertTrue(offer["gems_owned"] >= 100)
+        self.assertGreater(offer["controls"]["free"][0], offer["controls"]["double"][0])
+
+    def test_native_receipt_refuses_wrong_gem_delta_and_schedules_real_cooldown(self):
+        before, after = object(), object()
+        bot = Mock()
+        bot.last_frame_at = 100
+        driver = GameMaintenance(bot, pt, pt(80, 55))
+        driver.frame = Mock(return_value=before)
+        driver.title = Mock(return_value=True)
+        panel = {"claims_remaining": 0, "gems_owned": 400, "reset_in_seconds": 560}
+        driver.levy_panel = Mock(side_effect=lambda image: {**panel, "gems_owned": 500} if image is before else panel)
+        driver.observation = lambda **details: details
+        bot.wait_for.side_effect = lambda accepted, **_: after if accepted(after) else None
+        intent = {"claims_before": 1, "gems_before": 500, "gem_cost": 100,
+                  "offer_id": "native-1", "mode": "double", "gold": 34400}
+        receipt = driver.levy_receipt(intent)
+        self.assertEqual(receipt["next_available_at"], 660)
+        self.assertEqual(receipt["levy_receipt"]["mode"], "double")
+        bot.tap.assert_not_called()
+
+        panel["gems_owned"] = 390
+        self.assertIsNone(driver.levy_receipt(intent))
+        bot.tap.assert_not_called()
+
 class MaintenanceReplay(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
