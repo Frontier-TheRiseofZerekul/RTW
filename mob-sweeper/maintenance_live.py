@@ -35,6 +35,7 @@ class GameMaintenance:
         self.treatment_frame = None
         self.treatment_pages = {}
         self.recall_intent = None
+        self.refill_read = None
 
     def text(self, frame, label, box):
         return self.reader.find_text(frame, "^" + label + "$", box)
@@ -138,34 +139,45 @@ class GameMaintenance:
         """Open the named Outfit view for evidence without touching its draft controls."""
         return self.inspect_in_town_army(commander, outfit=True)
 
+    def refill_state(self, frame, commander):
+        if frame is None:
+            return None
+        cached = self.refill_read
+        if cached is None or cached[0] is not frame or cached[1] != commander:
+            cached = self.refill_read = (frame, commander, self.reader.army_refill_state(frame, commander))
+        return cached[2]
+
     def select_refill_army(self, commander):
         frame = self.frame()
-        if self.bot.is_army_screen(frame) is True:
-            self.bot.leave_army_search(frame)
-        frame = self.open("Army")
+        if self.title(frame, "Army"):
+            self.opened = "Army"
+        else:
+            if self.bot.is_army_screen(frame) is True:
+                self.bot.leave_army_search(frame)
+            frame = self.open("Army")
         if frame is None:
             return None
         wanted, seen = normalized(commander), set()
 
         def selected(im):
-            return self.title(im, "Army") and self.reader.army_refill_state(im, commander) is not None
+            return self.title(im, "Army") and self.refill_state(im, commander) is not None
 
-        for up in (False, True):
+        # The town roster can reopen below the selected army. Look toward the top first.
+        for up in (True, False):
             while frame is not None:
                 if selected(frame):
                     return frame
                 rows = self.bot.visible_army_rows(frame)
                 names = {row["name"] for row in rows}
                 signature = (up, frozenset(names))
+                named = [row for row in rows if normalized(row["name"]) == wanted]
+                if len(named) == 1 and self.bot.tap_army_row(frame, commander):
+                    return self.bot.wait_for(selected, limit=2)
                 if signature in seen or not names:
                     break
                 seen.add(signature)
-                row = next((row for row in rows if normalized(row["name"]) == wanted), None)
-                if row is not None and row.get("troop_count") == 0:
-                    return None
-                if row is not None and row.get("troop_count") is not None and self.bot.tap_army_row(frame, commander):
-                    return self.bot.wait_for(selected, limit=2)
-                frame = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"))
+                frame = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"),
+                                               return_settled_page=True)
             frame = self.frame()
             if not self.title(frame, "Army"):
                 return None
@@ -175,7 +187,7 @@ class GameMaintenance:
         if not commander or not native_refill_enabled(self.bot.plan, commander):
             return self.observation(reason="configured composition requires exact Outfit", retry_seconds=300)
         frame = self.select_refill_army(commander)
-        before = self.reader.army_refill_state(frame, commander) if frame is not None else None
+        before = self.refill_state(frame, commander)
         if before is None:
             return self.observation(reason="in-town army, existing troops or native refill control unavailable", retry_seconds=120)
         if before["command_used"] == before["capacity"]:
@@ -189,7 +201,7 @@ class GameMaintenance:
         frame = self.leave_outfit(self.frame())
         if not any(stock.values()):
             return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
-        if frame is None or self.reader.army_refill_state(frame, commander) != before:
+        if self.refill_state(frame, commander) != before:
             return None
         button = self.reader.army_refill_control(frame)
         if button is None:
@@ -1422,7 +1434,7 @@ class GameMaintenance:
         def outcome(im):
             if self.reader.army_auto_confirmation(im, controls=True) is not None:
                 return True
-            state = self.reader.army_refill_state(im, intent["commander"])
+            state = self.refill_state(im, intent["commander"])
             return bool(state and state["troop_count"] > intent["troops_before"])
 
         frame = self.bot.wait_for(outcome, limit=2.5)
@@ -1443,12 +1455,12 @@ class GameMaintenance:
             frame = self.select_refill_army(intent["commander"])
             if frame is not None:
                 def gained(im):
-                    state = self.reader.army_refill_state(im, intent["commander"])
+                    state = self.refill_state(im, intent["commander"])
                     return state is not None and state["troop_count"] > intent["troops_before"]
 
                 if not gained(frame):
                     frame = self.bot.wait_for(gained, limit=2.5)
-                if frame is not None and (state := self.reader.army_refill_state(frame, intent["commander"])):
+                if (state := self.refill_state(frame, intent["commander"])) is not None:
                     return self.observation(**state)
             return None
         if intent.get("verified_ui") is not True:

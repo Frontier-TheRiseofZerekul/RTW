@@ -1211,19 +1211,57 @@ class Reader:
         return (x, y) if .12 <= np.count_nonzero(gold) / gold.size <= .70 else None
 
     def army_refill_state(self, im, commander):
-        """Bind the selected commander to the game's direct roster count."""
+        """Bind native command and troop readbacks to the selected in-town Army."""
         header = self.outfit_commander(im)
         if not header or normalized(header) != normalized(commander) or self.army_refill_control(im) is None:
             return None
         command = self.army_command_gauge(im)
-        rows = [row for row in self.armies(im) if normalized(row["name"]) == normalized(header)]
-        counts = [int(token.strip().replace(",", "")) for token, x, y in self.read(im, 600, 174, 1350, 435)
-                  if 640 <= x <= 1325 and 205 <= y <= 429
-                  and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", token.strip())]
-        if not command or len(rows) != 1 or type(rows[0]["troop_count"]) is not int:
+        if not command:
             return None
+        tokens = self.read(im, 600, 174, 1350, 435)
+        counts = self.army_formation_counts(im, tokens)
+        if counts is not None:
+            troop_count, formations = sum(counts), len(counts)
+        else:
+            rows = [row for row in self.armies(im) if normalized(row["name"]) == normalized(header)]
+            if len(rows) != 1 or type(rows[0]["troop_count"]) is not int:
+                return None
+            troop_count = rows[0]["troop_count"]
+            formations = sum(640 <= x <= 1325 and 205 <= y <= 429
+                             and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", token.strip()) is not None
+                             for token, x, y in tokens)
         return {"commander": header, "capacity": command["capacity"], "command_used": command["used"],
-                "troop_count": rows[0]["troop_count"], "formations": len(counts), "in_town": True}
+                "troop_count": troop_count, "formations": formations, "in_town": True}
+
+    @staticmethod
+    def army_formation_counts(im, tokens):
+        """Read one quantity next to each gold shield in the selected formation."""
+        left, top, right, bottom = 560, 180, 1370, 451
+        height, width = im.shape[:2]
+        patch = im[round(fy(top) * height):round(fy(bottom) * height),
+                   round(fx(left) * width):round(fx(right) * width)]
+        pixels = cv2.resize(patch, (right - left, bottom - top), interpolation=cv2.INTER_LINEAR)
+        hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+        gold = cv2.inRange(hsv, (10, 55, 100), (44, 255, 255))
+        components = cv2.connectedComponentsWithStats(gold)[2][1:].tolist()
+        shields = [(x + left, y + top + size_y / 2) for x, y, size_x, size_y, area in components
+                   if 22 <= size_x <= 40 and 29 <= size_y <= 48 and 100 <= area <= 420
+                   and any(8 <= sx - x <= 22 and 12 <= sy - y <= 29 and 3 <= sw <= 12 and 9 <= sh <= 23
+                           for sx, sy, sw, sh, _ in components)]
+        if not 1 <= len(shields) <= 3:
+            return None
+        counts, used = [], set()
+        for x, y in shields:
+            labels = [index for index, (_, dx, dy) in enumerate(tokens) if 42 <= dx - x <= 135 and abs(dy - y) <= 10]
+            if len(labels) != 1 or labels[0] in used:
+                return None
+            index = labels[0]
+            value = tokens[index][0].strip()
+            if not re.fullmatch(r"[1-9]\d*(?:,\d{3})*", value):
+                return None
+            counts.append(int(value.replace(",", "")))
+            used.add(index)
+        return tuple(counts)
 
     def outfit_field_evidence(self, im):
         """Preserve scoped text for review without treating OCR tokens as a draft allocation."""
@@ -3863,19 +3901,23 @@ class Sweeper:
             self.leave_army_search(im)
         return result
 
-    def scroll_armies(self, previous_names, *, up=False, needed_counts=(), screen_check=None):
+    def scroll_armies(self, previous_names, *, up=False, needed_counts=(), screen_check=None, return_settled_page=False):
         high, low = pt(243, 270), pt(243, 565)
         previous = self.army_list_sample(self.last_im)
         screen_check = screen_check or self.is_army_screen
         self.swipe(high, low, 380) if up else self.swipe(low, high, 380)
+        samples = 0
 
         def settled(frame):
-            nonlocal previous
+            nonlocal previous, samples
+            samples += 1
             sample = self.army_list_sample(frame)
             stationary = float(cv2.absdiff(previous, sample).mean()) <= 3
             previous = sample
             if not stationary or not screen_check(frame):
                 return False
+            if return_settled_page and samples > 1:
+                return True
             rows = self.visible_army_rows(frame)
             return bool({row["name"] for row in rows} - previous_names) or any(
                 normalized(row["name"]) in needed_counts and row.get("troop_count") is not None for row in rows

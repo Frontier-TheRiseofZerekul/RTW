@@ -136,6 +136,33 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.bot.tap.call_count, 2)
         self.assertIsNone(self.flow.pending)
 
+    def test_refill_reads_a_named_army_even_when_the_roster_count_is_clipped(self):
+        self.scene("lower roster")
+        self.driver.title = Mock(side_effect=lambda frame, label: label == "Army")
+        self.driver.open = Mock(return_value="lower roster")
+        selected = {"commander": "Isildur", "troop_count": 6085}
+        self.reader.army_refill_state.side_effect = lambda frame, _: selected if frame == "selected" else None
+        self.bot.visible_army_rows.side_effect = lambda frame: ([{"name": "Isildur", "troop_count": None}]
+                                                               if frame == "upper roster" else [{"name": "Faramir"}])
+
+        def scroll(names, *, up, **kwargs):
+            self.assertEqual(names, {"Faramir"})
+            self.scene("upper roster" if up else "lower roster")
+            return self.bot.last_im
+
+        def select(frame, commander):
+            self.assertEqual((frame, commander), ("upper roster", "Isildur"))
+            self.scene("selected")
+            return True
+
+        self.bot.scroll_armies.side_effect = scroll
+        self.bot.tap_army_row.side_effect = select
+        self.assertEqual(self.driver.select_refill_army("Isildur"), "selected")
+        self.bot.scroll_armies.assert_called_once()
+        self.assertTrue(self.bot.scroll_armies.call_args.kwargs["up"])
+        self.bot.tap_army_row.assert_called_once_with("upper roster", "Isildur")
+        self.bot.tap.assert_not_called()
+
     def test_conscript_exit_discards_exact_draft_and_recovers_the_world_map(self):
         modal = [("Tip", 728, 243), ("There are units about to be conscripted, exit", 722, 386),
                  ("anyway?", 729, 420), ("Cancel", 595, 573), ("OK", 861, 573)]
@@ -1141,6 +1168,19 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(self.reader.army_refill_state(army, "Isildur")["troop_count"], 7190)
         self.assertEqual(self.reader.army_refill_state(after, "Dáin Ironfoot")["troop_count"], 6600)
         self.assertIsNone(self.reader.army_refill_state(after, "Isildur"))
+
+    @unittest.skipUnless(os.getenv("RTW_REFILL_FAILURE_CAPTURE"), "saved scroll-end Army screen was not supplied")
+    def test_saved_refill_timeout_reads_selected_army_outside_the_visible_roster(self):
+        with ZipFile(os.environ["RTW_REFILL_FAILURE_CAPTURE"]) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            raw = archive.read(manifest["frames"][-1]["file"])
+        frame = recognition_frame(cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR), 1920)
+        self.assertNotIn("Balin", {row["name"] for row in self.reader.armies(frame)})
+        self.assertEqual(self.reader.army_refill_state(frame, "Balin"), {
+            "commander": "Balin", "capacity": 71, "command_used": 71, "troop_count": 7040,
+            "formations": 1, "in_town": True,
+        })
+        self.assertIsNone(self.reader.army_refill_state(frame, "Isildur"))
 
     def test_real_levy_entry_and_known_return_are_observed_without_taps(self):
         bot = Mock(r=self.reader, last_im=self.frame("settlement"), frame_current=True, last_frame_at=100)
