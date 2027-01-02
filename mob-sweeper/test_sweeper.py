@@ -433,6 +433,24 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(next(self.bot.find(45)), MOB)
         self.assertEqual(checked, ["current"])
 
+    def test_one_spot_search_uses_first_productive_anchor_without_reopening_it(self):
+        self.bot.top_seen = 45
+        self.bot.cfg["spots_to_compare"] = 1
+        self.bot.anchors = lambda: ["current", "home", "east1"]
+        checked = []
+
+        def probe(anchor, highest):
+            checked.append(anchor)
+            if anchor == "home":
+                self.bot.search_result = (40, FIXTURE_HOME, 1, 3)
+                return 40, 3
+            return None
+
+        self.bot.probe = probe
+        self.bot.search_candidates = lambda anchor, first, visited: iter([MOB])
+        self.assertEqual(next(self.bot.find(45)), MOB)
+        self.assertEqual(checked, ["current", "home"])
+
     def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
         self.bot.low = 30
         origin = FIXTURE_HOME

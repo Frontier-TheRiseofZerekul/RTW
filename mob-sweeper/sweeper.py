@@ -1617,6 +1617,7 @@ class Sweeper:
         while an army waits."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
         top, tried = allowed_max, set()
+        compare_limit = max(1, int(self.cfg["spots_to_compare"]))
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
         spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
@@ -1624,7 +1625,7 @@ class Sweeper:
         while queue or best:
             if self.scheduled_work_due():
                 return
-            if best and (not queue or looked >= max(1, int(self.cfg["spots_to_compare"]))):
+            if best and (not queue or looked >= compare_limit):
                 a, lv = best[2], best[0]
                 with self.watch_screen("mob search", 27):
                     got = self.probe(a, lv)
@@ -1640,7 +1641,8 @@ class Sweeper:
                     self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")
                     if best is None or (got[0], got[1]) > best[:2]:
                         best = (got[0], got[1], a)
-                    if a != "current" and not (got[0] >= self.top_seen and best[2] == a):
+                    if (a != "current" and compare_limit > 1
+                            and not (got[0] >= self.top_seen and best[2] == a)):
                         continue                 # compare with another spot first
                     best = None
                 else:
