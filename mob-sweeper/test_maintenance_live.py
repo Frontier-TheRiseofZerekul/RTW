@@ -844,10 +844,11 @@ class MaintenanceReplay(unittest.TestCase):
         self.driver.open_conscript = Mock(side_effect=conscript)
         self.driver.title = Mock(side_effect=lambda frame, title: frame == "barracks receipt" and title == "Barracks")
 
-        def select_batch(*args):
+        def select_batch(*args, stock):
             self.assertEqual(args, ("ready", "upper_left", (535, 392), 300))
+            self.assertEqual(stock, STOCK)
             self.scene("draft")
-            return "draft"
+            return "draft", states["draft"]["draft"]
 
         def tap(_, **kwargs):
             self.assertEqual(read_object(self.path, {})["pending"]["spend"], COSTS)
@@ -956,7 +957,7 @@ class MaintenanceReplay(unittest.TestCase):
 
         states["running_slots"] = {"upper_left": ACTIVE_SLOT}
         self.driver.observe("training", "upper_right")
-        self.driver.select_batch.assert_called_once_with("conscript", "upper_right", (393, 456), 300)
+        self.driver.select_batch.assert_called_once_with("conscript", "upper_right", (393, 456), 300, stock=STOCK)
 
         states["running_slots"] = {"upper_left": ACTIVE_SLOT, "upper_right": {"remaining_seconds": 520},
                                    "lower_left": {"remaining_seconds": 620}}
@@ -1029,6 +1030,72 @@ class MaintenanceReplay(unittest.TestCase):
 
 
 class CapturedGuardianCalibration(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_SHIFTED_TRAINING_ARCHIVE"), "shifted Conscript sequence was not supplied")
+    def test_shifted_training_rail_can_move_below_its_old_floor(self):
+        reader = Reader(inference_threads=2, shared_order_ocr=True)
+        with ZipFile(os.environ["RTW_SHIFTED_TRAINING_ARCHIVE"]) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            maximum, shorter, incorrect = [
+                recognition_frame(cv2.imdecode(np.frombuffer(archive.read(row["file"]), np.uint8),
+                                               cv2.IMREAD_COLOR), 1920)
+                for row in manifest["frames"]
+            ]
+        swipes = [row for row in manifest["inputs"] if row["operation"] == "swipe"]
+        empty_thumb = tuple(swipes[-3]["position"][0])
+        anchor = (1049.35, 469.6)
+        unreadable_50 = object()
+        clear = object()
+        native_status = reader.conscript_status
+
+        def status(frame, **kwargs):
+            if frame is clear:
+                return IDLE
+            if frame is unreadable_50:
+                return None
+            return native_status(frame, **kwargs)
+
+        reader.conscript_status = status
+        bot = Mock(r=reader, d=Mock(w=3840), frame_current=True, last_im=clear, last_frame_at=100)
+        bot.plan = validate_plan({"session_id": "fixture", "training": {"enabled": True, "queues": ["upper_left"],
+                                  "quantities": {"Guardian": 50}, "max_spend": COSTS}})
+        bot.maintenance.totals.return_value = {"trained": {}}
+        bot.now.return_value = 100
+        driver = GameMaintenance(bot, pt, (0, 0))
+        reserve = driver.training_reserve_anchor
+        self.assertTrue(all(not action["mutation"] for action in manifest["inputs"]))
+        self.assertEqual([status(frame, slider_anchor=anchor)["draft"]["quantity"]
+                          for frame in (maximum, shorter, incorrect)], [5000, 850, 800])
+        driver.open = Mock(return_value=clear)
+        driver.find_training_card = Mock(return_value=("Guardian", {
+            "position": anchor, "stock": 1979, "training": None}))
+        driver.open_conscript = Mock(return_value=clear)
+        driver.training_reserve_anchor = lambda im, position, stock: (
+            anchor if im is clear else reserve(im, position, stock))
+
+        def thumb(frame, *geometry):
+            return empty_thumb if frame is clear else gold_slider_thumb(frame, *geometry)
+
+        def swipe(start, end, duration, *, verified_frame):
+            self.assertIs(verified_frame, bot.last_im)
+            if verified_frame is clear:
+                bot.last_im = maximum
+            elif verified_frame is maximum:
+                self.assertAlmostEqual(end[0], swipes[-2]["position"][1][0], places=3)
+                bot.last_im = shorter
+            else:
+                self.assertIs(verified_frame, shorter)
+                self.assertTrue(.661 < end[0] < .666, f"proposed slider coordinate {end[0]}")
+                bot.last_im = unreadable_50
+
+        bot.swipe.side_effect = swipe
+        bot.wait_for.side_effect = lambda predicate, limit: bot.last_im if predicate(bot.last_im) else None
+        with patch("maintenance_live.gold_slider_thumb", side_effect=thumb):
+            result = driver.observe_training("upper_left")
+        self.assertIn("could not be verified", result["reason"])
+        self.assertEqual(bot.swipe.call_count, 3)
+        self.assertIsNone(driver.prepared)
+        bot.tap.assert_not_called()
+
     @unittest.skipUnless(os.getenv("RTW_NATIVE_CONSCRIPT_ARCHIVE"), "saved native Conscript sequence was not supplied")
     def test_native_guardian_refusal_replays_through_guarded_training(self):
         with ZipFile(os.environ["RTW_NATIVE_CONSCRIPT_ARCHIVE"]) as archive:

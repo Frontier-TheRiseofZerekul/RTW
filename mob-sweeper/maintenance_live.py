@@ -1328,17 +1328,19 @@ class GameMaintenance:
             return {**self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180),
                     "queue_snapshot": snapshot}
         quantity = quantities[troop] if remaining is None else min(quantities[troop], remaining)
+        if card["training"] is not None:
+            return {**self.defer(f"{troop} already has a training batch", 180), "queue_snapshot": snapshot}
         anchor = self.training_reserve_anchor(panel, card["position"], card["stock"])
         self.bot.annotate_decision_frame(panel, "conscript_selector", troop=troop, reserve=card["stock"],
                                          roster_position=card["position"], selector_position=anchor)
-        if card["training"] is not None:
-            return self.defer(f"{troop} already has a training batch", 180)
         if anchor is None:
             return self.defer("Conscript selector could not be paired with the troop's exact Barracks stock")
-        selected = self.select_batch(panel, subject, anchor, quantity)
-        state = self.reader.conscript_status(selected, slider_anchor=anchor) if selected is not None else None
-        draft = state.get("draft") if state else None
-        if draft is None or (draft["position"], draft["quantity"]) != (subject, quantity):
+        self.bot.mark_workflow_progress(("conscript idle queue", subject))
+        selection = self.select_batch(panel, subject, anchor, quantity, stock=card["stock"])
+        if selection is None:
+            return self.defer("configured troop quantity and designated queue could not be verified in the draft")
+        selected, draft = selection
+        if (draft["position"], draft["quantity"]) != (subject, quantity):
             return self.defer("configured troop quantity and designated queue could not be verified in the draft")
         if conscript_queue_troop(selected, subject) != troop_key(troop):
             return self.defer(f"the selected Conscript queue portrait could not verify {troop}")
@@ -1394,65 +1396,87 @@ class GameMaintenance:
         hsv = cv2.cvtColor(button, cv2.COLOR_BGR2HSV)
         return np.count_nonzero(cv2.inRange(hsv, (11, 72, 130), (42, 255, 255))) > hsv.shape[0] * hsv.shape[1] / 4
 
-    def select_batch(self, frame, subject, anchor, quantity):
-        """Use the displayed slider. Only an exact, read-back draft can be submitted."""
-        x, y = anchor
-        left, right, y = x - 45, x + 136, y - 47
+    def select_batch(self, frame, subject, anchor, quantity, *, stock):
+        """Calibrate using actual thumb positions and retain the exact matching draft frame."""
+        def next_draft(previous, limit):
+            accepted = None
 
-        def read_quantity(im):
-            state = self.reader.conscript_status(im, slider_anchor=anchor)
-            result = state.get("draft") if state else None
-            if result:
-                # A draft in another queue is a definite refusal, even while waiting for a transition.
-                return result["quantity"] if result["position"] == subject else -1
-            if state and state["empty_draft"] and state["visible_slots"].get(subject) == "idle":
-                return 0
-            return None
+            def changed(im):
+                nonlocal accepted
+                state = self.reader.conscript_status(im, slider_anchor=anchor)
+                draft = state.get("draft") if state else None
+                if draft is None or (draft["position"] == subject and draft["quantity"] == previous):
+                    return False
+                accepted = draft
+                return True
+
+            im = self.bot.wait_for(changed, limit=limit)
+            if im is None or accepted is None or accepted["position"] != subject:
+                return None, None
+            self.bot.mark_workflow_progress(("conscript draft", subject, accepted["quantity"]))
+            return im, accepted
 
         def thumb(im):
             return gold_slider_thumb(im, self.point, left, right, y)
 
-        start = thumb(frame)
-        if start is None or read_quantity(frame) != 0:
+        x, y = anchor
+        left, right, y = x - 45, x + 136, y - 47
+        empty_thumb = thumb(frame)
+        if empty_thumb is None:
             return None
         width = self.bot.d.w
-        lower = int(start[0] * width)
-        self.bot.swipe(start, (self.point(right, y)[0], start[1]), 350, verified_frame=frame)
-        frame = self.bot.wait_for(lambda im: (read_quantity(im) or 0) != 0, limit=4)
-        if frame is None:
+        empty_x = int(empty_thumb[0] * width)
+        end_x = self.point(right, y)[0]
+        self.bot.swipe(empty_thumb, (end_x, empty_thumb[1]), 350, verified_frame=frame)
+        frame, draft = next_draft(0, 4)
+        if draft is None or draft["quantity"] < quantity:
             return None
-        observed = read_quantity(frame)
-        if observed == quantity:
-            return frame
-        if observed is None or observed < quantity:
-            return None
+        if draft["quantity"] == quantity:
+            return frame, draft
+
         start = thumb(frame)
         if start is None:
             return None
-        upper = int(start[0] * width)
-        low_count, high_count = 0, observed
-        for _ in range(3):
-            if upper - lower < 2:
+        maximum = (int(start[0] * width), draft["quantity"])
+        moved = abs(start[1] - empty_thumb[1]) > 6 / 720 or abs(start[0] - end_x) > .018
+        if moved:
+            # Opening a draft can move the troop cards and slider rail. Bind
+            # the new rail to the very same reserve before calibrating on it.
+            relocated = self.training_reserve_anchor(frame, anchor, stock)
+            if relocated is None:
                 return None
-            fraction = (quantity - low_count) / (high_count - low_count)
-            target = max(lower + 1, min(upper - 1, round(lower + (upper - lower) * fraction)))
+            anchor = relocated
+            x, y = anchor
+            left, right, y = x - 45, x + 136, y - 47
+        rail_floor = int(self.point(left - 16, y)[0] * width) if moved else empty_x
+        low, high = (empty_x, 0), maximum
+        observed = draft["quantity"]
+        for _ in range(3):
+            if high[0] <= low[0] or high[1] <= low[1] or maximum[0] - rail_floor < 2:
+                return None
+            span = (high[0] - low[0]) * (quantity - low[1]) / (high[1] - low[1])
+            target = max(rail_floor + 1, min(maximum[0] - 1, round(low[0] + span)))
             if target == int(start[0] * width):
                 return None
-            end = ((target + .5) / width, start[1])
-            self.bot.swipe(start, end, 280, verified_frame=frame)
-            frame = self.bot.wait_for(lambda im: (current := read_quantity(im)) is not None
-                                      and current != observed, limit=3)
-            if frame is None or (current := read_quantity(frame)) is None or not low_count <= current <= high_count:
+            self.bot.swipe(start, ((target + .5) / width, start[1]), 280, verified_frame=frame)
+            frame, draft = next_draft(observed, 3)
+            if draft is None or draft["quantity"] > maximum[1]:
                 return None
-            if current == quantity:
-                return frame
-            if current > quantity:
-                upper, high_count = target, current
-            else:
-                lower, low_count = target, current
-            observed, start = current, thumb(frame)
+            if draft["quantity"] == quantity:
+                return frame, draft
+            start = thumb(frame)
             if start is None:
                 return None
+            observed = draft["quantity"]
+            # The first settled point on a displaced rail replaces the old
+            # zero marker. The next move can extend below that old position.
+            point = (int(start[0] * width), observed)
+            if observed < quantity:
+                low = point
+            elif moved and (low[1] == 0 or low[1] > quantity):
+                low, high = sorted((point, high) if low[1] == 0 else (point, low), key=lambda sample: sample[1])
+            else:
+                high = point
         return None
 
     def submit(self, kind, intent):
