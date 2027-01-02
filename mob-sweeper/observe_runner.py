@@ -15,17 +15,34 @@ import numpy as np
 
 
 class LineTail:
-    def __init__(self, path, initial_bytes=None):
+    def __init__(self, path, initial_bytes=None, previous=None):
         self.path = path
         self.initial_bytes = initial_bytes
+        self.previous = previous
         self.identity = None
         self.position = 0
+
+    def read_complete(self, stream):
+        stream.seek(self.position)
+        data = stream.read(64 * 1024)
+        complete_end = data.rfind(b"\n") + 1
+        self.position += complete_end
+        return data[:complete_end].decode("utf-8", errors="replace").splitlines()
 
     def read(self):
         try:
             with self.path.open("rb") as stream:
                 stat = fstat(stream.fileno())
                 identity = (stat.st_dev, stat.st_ino)
+                if self.identity is not None and identity != self.identity and self.previous is not None:
+                    try:
+                        with self.previous.open("rb") as rotated:
+                            old = fstat(rotated.fileno())
+                            if (old.st_dev, old.st_ino) == self.identity and self.position < old.st_size:
+                                if lines := self.read_complete(rotated):
+                                    return lines
+                    except FileNotFoundError:
+                        pass
                 if self.identity != identity or stat.st_size < self.position:
                     initial = self.initial_bytes if self.identity is None else None
                     self.position = max(0, stat.st_size - initial) if initial is not None else 0
@@ -34,13 +51,9 @@ class LineTail:
                     if self.position:
                         stream.readline()
                         self.position = stream.tell()
-                stream.seek(self.position)
-                data = stream.read(64 * 1024)
+                return self.read_complete(stream)
         except OSError:
             return []
-        complete_end = data.rfind(b"\n") + 1
-        self.position += complete_end
-        return data[:complete_end].decode("utf-8", errors="replace").splitlines()
 
 
 MAINTENANCE_SCENES = {
@@ -398,7 +411,7 @@ class FeedCoverage:
 def monitor(root, output, duration, poll):
     report_path, snapshot = root / "report.json", root / "latest.jpg"
     feed_dir = root / ".tmp" / "observer-feed"
-    trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768)
+    trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768, previous=feed_dir / "events.previous.jsonl")
     direct = LineTail(root / ".tmp" / "live-inputs.jsonl", initial_bytes=32768)
     logs = LineTail(root / "sweeper.log", initial_bytes=8192)
     summary_stamp = image_stamp = maintenance_stamp = None

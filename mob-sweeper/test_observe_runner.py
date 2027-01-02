@@ -238,6 +238,30 @@ class ObservationTests(unittest.TestCase):
             path.write_bytes(b"new\n")
             self.assertEqual(tail.read(), ["new"])
 
+    def test_observer_drains_the_previous_feed_in_sequence_before_a_rotated_feed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            previous = path.with_suffix(".previous.jsonl")
+            tail = LineTail(path, previous=previous)
+            coverage = FeedCoverage()
+
+            def event(sequence):
+                return (json.dumps({"observer_run": "live", "feed_sequence": sequence}) + "\n").encode()
+
+            path.write_bytes(event(33))
+            for line in tail.read():
+                coverage.observe(json.loads(line))
+            with path.open("ab") as stream:
+                stream.write(event(34))
+            path.replace(previous)
+            path.write_bytes(event(35))
+            for line in tail.read() + tail.read():
+                coverage.observe(json.loads(line))
+
+            self.assertEqual(coverage.sequence, 35)
+            self.assertIsNone(coverage.gap)
+            self.assertEqual(tail.read(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
