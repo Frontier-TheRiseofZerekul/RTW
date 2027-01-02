@@ -1353,6 +1353,7 @@ class Sweeper:
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
         self.stuck, self.state = 0, "starting"
         self.anchor, self.top_seen, self.last_im = None, 0, None
+        self.local_owner = None
         self.version = self.file_times()
         st = read_object(P("state.json"), {})
         self.st = {"outfit": {}, "armies": {}, "reserves": {}, "last_command": None, **(st or {})}
@@ -2052,6 +2053,21 @@ class Sweeper:
                                         else "search upper bound could not be set within the plan")
             return None
         _, origin, _, _ = self.r.panel(self.last_im)
+        if self.local_home is not None and origin is not None and not self.local_scope_allows(origin):
+            self.log(f"Search origin {origin} is outside the local radius; returning to verified home {self.local_home}")
+            frame = self.leave_known_screen(self.last_im)
+            if frame is None or not self.go_anchor("home", frame=frame, owner=self.local_owner,
+                                                   expected_home=self.local_home):
+                self.search_probe_reason = "could not return to the verified settlement from an out-of-range search"
+                return None
+            lv = self.open_search(top, frame=self.last_im)
+            if lv is None:
+                self.search_probe_reason = "could not open native search at the verified settlement"
+                return None
+            _, origin, _, _ = self.r.panel(self.last_im)
+            if not self.local_scope_allows(origin):
+                self.search_probe_reason = f"native search origin {origin} remains outside the settlement radius"
+                return None
         if self.same_scope_was_empty(origin, min(lv, top)):
             return None
         while lv is not None and lv > top:
@@ -3516,6 +3532,9 @@ class Sweeper:
     def report_due_at(self, order):
         if order.get("report_checked_at") is not None:
             return float("inf")
+        eta = order.get("eta_at")
+        if eta is not None and order.get("home") is not None and self.now() > eta + 18:
+            return float("inf")
         key = order.get("attempted_at")
         if key is None:
             return order.get("eta_at", float("inf"))
@@ -4043,6 +4062,7 @@ class Sweeper:
         if not self.rules() or self.maintenance.pending:
             self.report("local sweep start requires configured commanders and no unresolved maintenance")
             return 1
+        self.local_owner = owner
         orders = [order for order in [self.journal["pending"], *self.journal["marches"]] if order]
         if orders:
             if any(order["binding"] != self.binding or order.get("session_id") != self.plan.get("session_id")

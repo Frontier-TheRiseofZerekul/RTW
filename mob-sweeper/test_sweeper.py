@@ -341,6 +341,39 @@ class SweepTests(unittest.TestCase):
         self.bot.wait_for = lambda predicate, limit: start if predicate(start) else None
         self.assertEqual(self.bot.search_once(start), start)
 
+    def test_outside_native_origin_recovers_only_through_verified_home(self):
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.local_owner = "owner"
+        self.bot.plan["local_search_radius"] = 15
+        self.bot.low = 40
+        outside = (40, (313, 461), None, None)
+        inside = (40, (315, 479), None, None)
+        result = (40, inside[1], 1, 3)
+        self.reader.panel = lambda frame: frame
+        self.bot.search_scene = lambda frame: "search"
+        self.bot.leave_known_screen = Mock(return_value="map")
+        self.bot.go_anchor = Mock(return_value=True)
+
+        def open_verified_panel(level, *, frame):
+            self.device.frame = inside
+            self.bot.shot()
+            return level
+
+        self.bot.open_search = Mock(side_effect=open_verified_panel)
+        self.bot.search_once = Mock(return_value=result)
+        self.device.frame = outside
+        self.bot.shot()
+        self.assertEqual(self.bot.probe("current", 40), (40, 3))
+        self.bot.go_anchor.assert_called_once_with("home", frame="map", owner="owner", expected_home=FIXTURE_HOME)
+        self.bot.search_once.assert_called_once_with(inside)
+
+        self.bot.go_anchor.return_value = False
+        self.bot.search_once.reset_mock()
+        self.device.frame = outside
+        self.bot.shot()
+        self.assertIsNone(self.bot.probe("current", 40))
+        self.bot.search_once.assert_not_called()
+
     def test_candidate_budget_wraps_once_and_skips_occupied_target(self):
         start = (40, (1059, 1217), 3, 3)
         coordinates = {1: (110, 220), 2: (120, 240), 3: (130, 260)}
