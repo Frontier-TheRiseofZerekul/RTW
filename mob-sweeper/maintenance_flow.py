@@ -527,8 +527,7 @@ def confirmation(intent, observed):
                 and applied.get("item") == intent["item"]
                 and type(applied.get("seconds")) is int and applied["seconds"] == intent["item_seconds"]
                 and type(observed.get("owned_speedups")) is int and observed["owned_speedups"] == intent["owned_before"] - 1
-                and type(after) is int and 0 <= after <= max(0, intent["remaining_before"] - intent["item_seconds"]) + 2
-                and after >= max(0, intent["remaining_before"] - intent["item_seconds"] - elapsed - 5)):
+                and type(after) is int and 0 <= after < intent["remaining_before"] - elapsed):
             return {"application_id": applied["id"], "remaining_seconds": after}
     if kind == "owned_speedup":
         applied = observed.get("applied")

@@ -593,6 +593,8 @@ class FlowTests(unittest.TestCase):
                  "applied": {"id": "apply-1", "job_id": "return-2", "item": "Return 1m", "seconds": 60}}
         intent.update(kind="recall_speedup", at=1000)
         self.assertEqual(confirmation(intent, proof), {"application_id": "apply-1", "remaining_seconds": 37})
+        native_timer = {**proof, "job": {**proof["job"], "remaining_seconds": 52}}
+        self.assertEqual(confirmation(intent, native_timer), {"application_id": "apply-1", "remaining_seconds": 52})
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "state": "outbound"}}))
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "remaining_seconds": 98}}))
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [5, 6]}}))
