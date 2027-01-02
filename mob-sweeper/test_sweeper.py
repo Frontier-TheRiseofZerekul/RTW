@@ -1402,12 +1402,16 @@ class OcrTests(unittest.TestCase):
                 self.sent.append(request)
 
         stream = FragmentedStream(b"OKAYOKAY" + payload)
-        with patch("benchmark_capture.socket.create_connection", return_value=stream) as connect:
-            frame = raw_loopback_capture("127.0.0.1:6610", 5037, 2, 1, "37")
+        timings = {}
+        with patch("benchmark_capture.socket.create_connection", return_value=stream) as connect, \
+             patch("benchmark_capture.perf_counter_ns", side_effect=[0, 4_000_000, 29_000_000, 39_000_000, 41_000_000]):
+            frame = raw_loopback_capture("127.0.0.1:6610", 5037, 2, 1, "37", timings=timings)
         connect.assert_called_once_with(("127.0.0.1", 5037), timeout=5)
         self.assertEqual(stream.sent, [b"001dhost:transport:127.0.0.1:6610", b"0014exec:screencap -d 37"])
         self.assertEqual(frame, payload)
         np.testing.assert_array_equal(Device.decode_raw(frame), Device.decode_raw(payload))
+        self.assertEqual(timings, {"host_transport_selection": 4.0, "capture_to_raw_header": 25.0,
+                                   "raw_payload_receive": 10.0, "raw_stream_close": 2.0})
 
         failures = (
             (b"FAIL", "rejected"),

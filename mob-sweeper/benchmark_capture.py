@@ -70,15 +70,15 @@ def receive_exact(stream, destination):
 
 def check_capture_endpoint(serial, port):
     if not isinstance(serial, str) or not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", serial):
-        raise ValueError("Raw transport comparison requires an explicit 127.0.0.1 ADB serial")
+        raise ValueError("Capture comparison requires an explicit 127.0.0.1 ADB serial")
     if not 1 <= int(serial.rsplit(":", 1)[1]) <= 65535:
         raise ValueError("The ADB serial port is out of range")
     if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("Raw transport comparison requires an explicit adb_server_port")
+        raise ValueError("Capture comparison requires an explicit adb_server_port")
 
 
 @contextmanager
-def local_adb_stream(serial, port, service):
+def local_adb_stream(serial, port, service, *, timing=None):
     check_capture_endpoint(serial, port)
     with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
         status = bytearray(4)
@@ -88,28 +88,41 @@ def local_adb_stream(serial, port, service):
             receive_exact(stream, status)
             if status != b"OKAY":
                 raise ValueError("ADB rejected the explicit device or capture service")
+            if timing is not None and request.startswith("host:transport:"):
+                timing["selected"] = perf_counter_ns()
         yield stream
 
 
-def raw_loopback_capture(serial, port, width, height, display_id):
+def raw_loopback_capture(serial, port, width, height, display_id, *, timings=None):
     """Receive raw screencap through the existing ADB server without launching a client."""
+    started = perf_counter_ns()
     check_capture_endpoint(serial, port)
     if not 0 < width <= 8192 or not 0 < height <= 8192:
         raise ValueError("Expected capture dimensions are out of range")
     if display_id is not None and not re.fullmatch(r"[0-9]{1,20}", str(display_id)):
         raise ValueError("Invalid screencap display ID")
     display = "" if display_id is None else f" -d {display_id}"
-    with local_adb_stream(serial, port, f"exec:screencap{display}") as stream:
+    timing = {} if timings is not None else None
+    with local_adb_stream(serial, port, f"exec:screencap{display}", timing=timing) as stream:
         header = bytearray(16)
         receive_exact(stream, header)
+        first_header = perf_counter_ns()
         observed_width, observed_height, pixel_format, _ = struct.unpack("<IIII", header)
         if (observed_width, observed_height, pixel_format) != (width, height, 1):
             raise ValueError("ADB returned a different frame size or pixel format")
         frame = bytearray(16 + width * height * 4)
         frame[:16] = header
         receive_exact(stream, memoryview(frame)[16:])
+        payload_received = perf_counter_ns()
         if stream.recv(1):
             raise ValueError("ADB sent unexpected trailing bytes after the raw frame")
+        eof = perf_counter_ns()
+    if timings is not None:
+        selected = timing["selected"]
+        timings.update(host_transport_selection=(selected - started) / 1_000_000,
+                       capture_to_raw_header=(first_header - selected) / 1_000_000,
+                       raw_payload_receive=(payload_received - first_header) / 1_000_000,
+                       raw_stream_close=(eof - payload_received) / 1_000_000)
     return frame
 
 
@@ -172,8 +185,9 @@ def compare_raw_transport(config, samples, screen, threads=None, fast_scene=True
         raise ValueError("The configured Android display did not supply supported raw RGBA")
     width, height, display_id = device.w, device.h, device.capture_id[0]
     display = "" if display_id is None else f" -d {display_id}"
-    captures = {"cli": lambda: device.sh(f"screencap{display}", timeout=5),
-                "loopback": lambda: raw_loopback_capture(serial, port, width, height, display_id)}
+    captures = {"cli": lambda stages: device.sh(f"screencap{display}", timeout=5),
+                "loopback": lambda stages: raw_loopback_capture(serial, port, width, height, display_id,
+                                                                 timings=stages)}
     readers = {route: Reader(inference_threads=threads, fast_scene=fast_scene) for route in captures}
     timings = {route: {name: [] for name in ("transport", "decode", "capture_to_decision")} for route in captures}
     expected = None
@@ -183,7 +197,8 @@ def compare_raw_transport(config, samples, screen, threads=None, fast_scene=True
             reader = readers[route]
             reader.invalidate()
             start = perf_counter_ns()
-            raw = captures[route]()
+            stages = {}
+            raw = captures[route](stages)
             received = perf_counter_ns()
             image = Device.decode_raw(raw)
             decoded = perf_counter_ns()
@@ -200,6 +215,8 @@ def compare_raw_transport(config, samples, screen, threads=None, fast_scene=True
                 timings[route]["transport"].append((received - start) / 1_000_000)
                 timings[route]["decode"].append((decoded - received) / 1_000_000)
                 timings[route]["capture_to_decision"].append((decided - start) / 1_000_000)
+                for stage, elapsed in stages.items():
+                    timings[route].setdefault(stage, []).append(elapsed)
     return {"screen": screen, "samples": samples, "bytes_per_frame": 16 + width * height * 4,
             "recognition_parity": True, "routes": {
                 route: {stage: Sweeper.sample_summary(values) for stage, values in readings.items()}
