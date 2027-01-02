@@ -817,7 +817,20 @@ class Reader:
                     "individual_queue_state": None}
         if self.find_text(im, r"^Conscript$", (115, 23, 550, 102)):
             return self.conscript_status(im)
-        return self.outfit_reserve_status(im)
+        outfit = self.outfit_reserve_status(im)
+        if outfit is not None:
+            return outfit
+        if self.find_text(im, r"^Army$", (115, 23, 550, 102)):
+            return self.army_refill_notice(im)
+        if (self.find_text(im, r"^Gold Levy$", (270, 454, 770, 548))
+                and (self.find_text(im, r"^Main Hall$", (600, 168, 900, 263))
+                     or {"Build", "Barracks"} <= {text.strip() for text, _, _ in self.read(im, 25, 760, 380, 819)})):
+            return {"panel": "settlement", "gold_levy_control_visible": True, "levy_quote": None}
+        march = self.focused_march_route(im)
+        if march:
+            current = next(iter(self.observed_sweeping_marches(im)), {})
+            return {"panel": "march_route", **march, "remaining_seconds": current.get("remaining_seconds")}
+        return None
 
     def conscript_status(self, im):
         """Read an idle-slot grid as screen positions. Active jobs and draft rows need separate proof."""
@@ -873,18 +886,50 @@ class Reader:
                 matching_sliders += 1
         return {"position": position, "quantity": quantity, "duration_seconds": seconds} if matching_sliders == 1 else None
 
+    def outfit_commander(self, im):
+        tokens = self.read(im, 1000, 23, 1270, 70)
+        merged = [match[1] for token, _, _ in tokens
+                  if (match := re.fullmatch(r"[1-9]\d?\s+([^\W\d_][^\d]+)", token.strip()))]
+        split = [text.strip() for text, x, y in tokens if 1055 <= x < 1260
+                 and re.fullmatch(r"[^\W\d_][^\d]+", text.strip())
+                 and sum(1010 <= lx <= 1055 and abs(ly - y) <= 7
+                         and re.fullmatch(r"[1-9]\d?", level.strip()) is not None
+                         for level, lx, ly in tokens) == 1]
+        names = {self.commander_label(name) for name in [*merged, *split]}
+        return names.pop() if len(names) == 1 else None
+
+    def army_refill_notice(self, im):
+        commander = self.outfit_commander(im)
+        command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
+        if commander is None or command is None or command["used"] != command["capacity"]:
+            return None
+        tokens = self.read(im, 530, 380, 950, 453)
+        found = []
+        for token, x, y in tokens:
+            match = re.fullmatch(r"([^\W\d_][^\d]+) gained(?: (\d+(?:,\d{3})*))?", token.strip())
+            if match is None:
+                continue
+            counts = [match[2]] if match[2] else [text.strip() for text, tx, ty in tokens if 30 <= tx - x <= 145
+                                                   and abs(ty - y) <= 6 and re.fullmatch(r"\d+(?:,\d{3})*", text.strip())]
+            if len(counts) == 1 and (count := int(counts[0].replace(",", ""))) > 0:
+                found.append((match[1], count))
+        if len(found) != 1:
+            return None
+        troop, count = found[0]
+        return {"panel": "army_refill_notice", "commander": commander, "command": command,
+                "troop_gained": {troop: count}, "reserve_delta_verified": False}
+
     def outfit_reserve_status(self, im):
         """Read the visible reserve strip without treating it as a complete inventory."""
-        header = [match[1] for token, _, _ in self.read(im, 1000, 23, 1270, 70)
-                  if (match := re.fullmatch(r"[1-9]\d?\s+([^\W\d_][^\d]+)", token.strip()))]
-        if len(header) != 1:
+        commander = self.outfit_commander(im)
+        if commander is None:
             return None
         command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
         if command is None:
             return None
         strip = self.read(im, 100, 723, 1240, 802)
         labels = [(token.strip(), x) for token, x, y in strip if 738 <= y <= 764
-                  and re.fullmatch(r"[^\W\d_][^\W\d_ '\u2019-]+", token.strip())]
+                  and re.fullmatch(r"[^\W\d_]+(?:[ '\u2019-][^\W\d_]+)*", token.strip())]
         values = [(int(token.strip().replace(",", "")), x) for token, x, y in strip if 774 <= y <= 797
                   and re.fullmatch(r"\d+(?:,\d{3})*", token.strip())]
         if len(labels) < 2 or len({normalized(label) for label, _ in labels}) != len(labels):
@@ -895,7 +940,7 @@ class Reader:
             reserves[label] = nearby[0] if len(nearby) == 1 else None
         if not any(value is not None for value in reserves.values()):
             return None
-        return {"panel": "outfit_reserves", "commander": header[0], "command": command,
+        return {"panel": "outfit_reserves", "commander": commander, "command": command,
                 "visible_reserves": reserves, "complete_roster": False}
 
     def treatment_draft(self, im):
@@ -968,7 +1013,7 @@ class Reader:
     @staticmethod
     def commander_label(text):
         label = re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", text.strip())
-        if normalized(label) == "dain lronfoot":
+        if normalized(label) in {"dain lronfoot", "dain iranfoot", "dein iranfoot"}:
             return "Dáin Ironfoot"
         return label
 
@@ -4252,6 +4297,30 @@ class Sweeper:
     def heal_once(self):
         return self.maintenance_once("heal")
 
+    def survey_refill(self, commander):
+        """Gather current named reserve and command evidence with no draft or receipt mutation."""
+        self.reload()
+        self.action_allowed()
+        if (self.journal["pending"] is not None or self.maintenance.pending is not None
+                or occupied(self.journal["marches"], commander=commander)
+                or roster_status(self.plan, self.commander_reservations(), commander)):
+            self.report("refill inspection stopped; commander unavailable or an action needs reconciliation")
+            return 1
+        driver = self.maintenance_driver
+        with self.watch_screen("inspect named Outfit", 22):
+            observation = driver.inspect_outfit(commander)
+        if observation is None:
+            self.report("refill inspection stopped; matching Outfit and named reserves could not be verified")
+            return 1
+        print(json.dumps(observation, ensure_ascii=False), flush=True)
+        if driver.opened:
+            with self.watch_screen("leave inspected Outfit", 12):
+                if not driver.return_to_sweep(self.action_allowed):
+                    self.report("refill inspection stopped; map exit not verified")
+                    return 1
+        self.report("Outfit observation verified; draft controls untouched")
+        return 0
+
     def maintenance_once(self, kind):
         self.reload()
         self.action_allowed()
@@ -4652,6 +4721,8 @@ def main(argv=None):
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--heal-once", action="store_true", help="Run one observed Apothecary visit from the healing plan")
     modes.add_argument("--train-once", action="store_true", help="Run one observed Barracks visit for a designated queue")
+    modes.add_argument("--survey-refill", metavar="COMMANDER",
+                       help="Observe one named Outfit without adjusting troops or saving a draft")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
                        help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
@@ -4676,14 +4747,18 @@ def main(argv=None):
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
-    if maintenance_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
-        parser.error("--heal-once and --train-once require RTW_SWEEPER_OBSERVER=1")
+    if (maintenance_once or args.survey_refill) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
+        parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")
     maintenance_home = None
     if args.maintenance_home:
         owner, x, y = args.maintenance_home
-        if not maintenance_once or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y)):
-            parser.error("--maintenance-home requires a one-visit maintenance mode and an owner with map coordinates")
+        if (not (maintenance_once or args.survey_refill) or not owner.strip()
+                or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y))):
+            parser.error("--maintenance-home requires an observed maintenance mode and an owner with map coordinates")
         maintenance_home = (owner, (int(x), int(y)))
+    if args.survey_refill is not None and (not args.survey_refill.strip() or not maintenance_home or not args.plan_file
+                                           or os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json"))):
+        parser.error("--survey-refill requires a named commander, verified --maintenance-home, and a separate --plan-file")
     local_home = None
     if args.local_home:
         owner, x, y = args.local_home
@@ -4703,8 +4778,8 @@ def main(argv=None):
             recovery_targets.append(tuple(map(int, match.groups())))
         if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
             parser.error("specify one or two distinct casualty targets")
-    if args.plan_file and not (maintenance_once or recovery_targets or local_home):
-        parser.error("--plan-file requires --heal-once, --train-once, --recover-casualties, or --local-home")
+    if args.plan_file and not (maintenance_once or args.survey_refill or recovery_targets or local_home):
+        parser.error("--plan-file requires an observed maintenance mode, --recover-casualties, or --local-home")
     if args.train_once and not args.plan_file:
         parser.error("--train-once requires a separate --plan-file")
     if args.train_once and os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json")):
@@ -4715,9 +4790,9 @@ def main(argv=None):
                  or args.inspect_battle or args.window_capture_checkpoint)
     if local_home and (read_only or maintenance_once or recovery_targets or args.allow_commands):
         parser.error("--local-home is for an observed sweep only")
-    if args.allow_commands and (args.once or maintenance_once or read_only or recovery_targets):
+    if args.allow_commands and (args.once or maintenance_once or args.survey_refill or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or maintenance_once or read_only or recovery_targets):
+    if args.live_maintenance and (args.once or maintenance_once or args.survey_refill or read_only or recovery_targets):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -4778,6 +4853,8 @@ def main(argv=None):
             plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']}; "
                   f"effective plan {plan_revision(plan)}", flush=True)
+            if args.survey_refill and plan.get("paused"):
+                raise ControlChanged("Refill inspection plan is paused")
             if recovery_targets and plan.get("paused"):
                 raise ControlChanged("Casualty recovery plan is paused")
             if args.jpeg_first_order:
@@ -4809,7 +4886,7 @@ def main(argv=None):
                                "config_sha256": plan_revision(cfg), "config": cfg}
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
-            if args.live_maintenance or maintenance_once:
+            if args.live_maintenance or maintenance_once or args.survey_refill:
                 from maintenance_live import GameMaintenance
 
                 bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=maintenance_home or local_home)
@@ -4819,6 +4896,8 @@ def main(argv=None):
                 return bot.run(lambda: bot.run_local(*local_home))
             if maintenance_once:
                 return bot.run(lambda: bot.maintenance_once(maintenance_once))
+            if args.survey_refill:
+                return bot.run(lambda: bot.survey_refill(args.survey_refill))
             return bot.run()
     except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)

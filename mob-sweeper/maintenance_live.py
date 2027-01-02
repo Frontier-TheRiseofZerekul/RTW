@@ -12,7 +12,7 @@ from maintenance_ui import (
     gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
     treatment_command_units, troop_label,
 )
-from policy import troop_key
+from policy import normalized, troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
@@ -55,7 +55,8 @@ class GameMaintenance:
                 if frame is not None:
                     self.opened = label
                 return frame
-        box = (750, 155, 1160, 250) if label == "Apothecary" else (105, 750, 360, 819)
+        box = {"Apothecary": (750, 155, 1160, 250), "Barracks": (105, 750, 360, 819),
+               "Army": (1090, 400, 1250, 505)}[label]
         if not self.settlement(frame):
             home = {"owner": self.home[0], "expected_home": self.home[1]} if self.home else {}
             if not self.bot.go_anchor("home", frame=frame, **home):
@@ -72,7 +73,7 @@ class GameMaintenance:
         if building is None:
             return None
         x, y = building
-        self.bot.tap(self.point(x, y - 75))
+        self.bot.tap(self.point(x, y - 75), verified_frame=frame)
         frame = self.bot.wait_for(lambda im: self.title(im, label), limit=5)
         if frame is not None:
             self.opened = label
@@ -80,6 +81,35 @@ class GameMaintenance:
 
     def settlement(self, frame):
         return self.text(frame, "Main Hall", (600, 168, 900, 263))
+
+    def inspect_outfit(self, commander):
+        """Open the named Outfit view for evidence without touching its draft controls."""
+        def selected(frame):
+            header = self.reader.outfit_commander(frame)
+            return header is not None and normalized(header) == normalized(commander)
+
+        frame = self.frame()
+        visible = self.reader.outfit_reserve_status(frame)
+        if visible is not None:
+            return visible if selected(frame) else None
+        frame = self.open("Army")
+        if frame is None:
+            return None
+        if not selected(frame):
+            if not self.bot.tap_army_row(frame, commander):
+                return None
+            frame = self.bot.wait_for(lambda im: self.title(im, "Army") and selected(im), limit=3)
+            if frame is None:
+                return None
+        button = self.text(frame, "Outfit", (1240, 760, 1438, 819))
+        if not button:
+            return None
+        self.bot.tap(self.point(button[0], button[1] - 65), verified_frame=frame)
+        confirmed = self.bot.wait_for(lambda im: selected(im) and self.reader.outfit_reserve_status(im), limit=4)
+        if confirmed is None:
+            return None
+        self.opened = "Outfit"
+        return self.reader.outfit_reserve_status(confirmed)
 
     def open_conscript(self, frame):
         button = self.text(frame, "Conscript", (1250, 766, 1425, 815))
@@ -108,7 +138,15 @@ class GameMaintenance:
             if frame is None:
                 return False
             self.opened = "Barracks"
-        if self.opened in ("Apothecary", "Barracks"):
+        if self.opened == "Outfit":
+            if self.reader.outfit_reserve_status(frame) is None:
+                return False
+            self.bot.tap(self.back, verified_frame=frame)
+            frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=4)
+            if frame is None:
+                return False
+            self.opened = "Army"
+        if self.opened in ("Apothecary", "Barracks", "Army"):
             if not self.title(frame, self.opened):
                 return self.accept_already_on_map(frame)
             self.bot.tap(self.back)

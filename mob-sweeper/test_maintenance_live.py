@@ -90,6 +90,23 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.journal().data["receipts"], [])
         self.bot.tap.assert_called_once()
 
+    def test_named_outfit_inspection_separates_navigation_from_draft_controls(self):
+        self.scene("army")
+        self.driver.open = Mock(return_value="army")
+        expected = {"panel": "outfit_reserves", "commander": "Isildur", "complete_roster": False}
+        self.reader.outfit_reserve_status.side_effect = lambda frame: expected if frame == "outfit" else None
+        names = {"army": "Balin", "selected": "Isildur", "outfit": "Isildur"}
+        self.reader.outfit_commander.side_effect = names.get
+        self.reader.find_text.side_effect = lambda im, text, box: (1330, 780) if text == "^Outfit$" else (220, 55)
+        self.bot.tap_army_row.side_effect = lambda *_: self.scene("selected") or True
+        self.bot.tap.side_effect = lambda *_, **__: self.scene("outfit")
+        self.assertEqual(self.driver.inspect_outfit("Isildur"), expected)
+        self.bot.tap_army_row.assert_called_once_with("army", "Isildur")
+        self.bot.tap.assert_called_once_with((1330, 715), verified_frame="selected")
+        self.bot.tap.reset_mock()
+        self.assertIsNone(self.driver.inspect_outfit("Balin"))
+        self.bot.tap.assert_not_called()
+
     def simulate_heal(self, next_frame, occupancy=0.21):
         self.scene("idle")
         self.driver.open = Mock(side_effect=lambda _: self.bot.last_im)
@@ -521,6 +538,16 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual((alternative, card["stock"], card["training"]), ("Dúnedain", 16024, None))
         bot.swipe.assert_not_called()
         bot.tap.assert_not_called()
+
+    def test_read_exact_outfit_identity_and_separate_refill_notice(self):
+        before = self.reader.maintenance_status(self.frame("dain"))
+        self.assertEqual((before["commander"], before["command"], before["complete_roster"]),
+                         ("Dáin Ironfoot", {"used": 55, "capacity": 66}, False))
+        self.assertEqual(before["visible_reserves"]["Guard of the Tower"], 8704)
+        after = self.reader.maintenance_status(self.frame("refill_after"))
+        self.assertEqual(after["troop_gained"], {"Guardian": 1136})
+        self.assertEqual(after["command"], {"used": 66, "capacity": 66})
+        self.assertFalse(after["reserve_delta_verified"])
 
     def test_healing_draft_receipt_and_owned_inventory(self):
         draft = self.frame("qualification_final_heal_draft")
