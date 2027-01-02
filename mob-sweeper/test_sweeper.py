@@ -3403,7 +3403,7 @@ class SweepTests(unittest.TestCase):
         self.bot.report = Mock()
         self.bot.last_frame_at = TIME
         driver = self.bot.maintenance_driver = Mock(opened="Outfit")
-        driver.inspect_outfit.return_value = {"panel": "outfit_reserves", "commander": "Balin"}
+        driver.inspect_in_town_army.return_value = {"panel": "outfit_reserves", "commander": "Balin"}
 
         self.now = TIME - 20
         self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
@@ -3412,7 +3412,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
         driver.return_to_sweep.assert_not_called()
         self.assertEqual(self.journal()["pending"], pending)
-        driver.inspect_outfit.return_value["commander"] = "Isildur"
+        driver.inspect_in_town_army.return_value["commander"] = "Isildur"
         driver.return_to_sweep.return_value = False
         self.assertEqual(self.bot.recover_expired_dispatch("Home", FIXTURE_HOME), 1)
         self.assertEqual(self.journal()["pending"], pending)

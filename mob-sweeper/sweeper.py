@@ -964,10 +964,10 @@ class Reader:
         return {"position": position, "quantity": quantity, "duration_seconds": seconds}
 
     def outfit_commander(self, im):
-        tokens = self.read(im, 1000, 23, 1270, 70)
+        tokens = self.read(im, 1000, 12, 1455, 70)
         merged = [match[1] for token, _, _ in tokens
                   if (match := re.fullmatch(r"[1-9]\d?\s+([^\W\d_][^\d]+)", token.strip()))]
-        split = [text.strip() for text, x, y in tokens if 1055 <= x < 1260
+        split = [text.strip() for text, x, y in tokens if 1055 <= x < 1415
                  and re.fullmatch(r"[^\W\d_][^\d]+", text.strip())
                  and sum(1010 <= lx <= 1055 and abs(ly - y) <= 7
                          and re.fullmatch(r"[1-9]\d?", level.strip()) is not None
@@ -1162,7 +1162,7 @@ class Reader:
     def commander_label(text):
         label = re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", text.strip())
         key = normalized(label)
-        if re.fullmatch(r"aragorn [il]{2}[,.]? king of men", key):
+        if re.fullmatch(r"aragorn [il]{1,2}[,.]? king of men", key):
             return "Aragorn II, King of Men"
         if key in {"dain lronfoot", "dain iranfoot", "dein iranfoot"}:
             return "Dáin Ironfoot"
@@ -5135,6 +5135,8 @@ class Sweeper:
 
     def recover_expired_dispatch(self, owner, home):
         """Release an expired intent only after fresh evidence of its army in town."""
+        from maintenance_live import GameMaintenance
+
         self.reload()
         self.action_allowed()
         pending = self.journal["pending"]
@@ -5152,17 +5154,23 @@ class Sweeper:
 
         driver = self.maintenance_driver
         with self.watch_screen("verify settlement for expired dispatch", 16):
+            if (getattr(driver, "opened", None) is None and isinstance(driver, GameMaintenance)
+                    and driver.title(driver.frame(), "Army")):
+                driver.opened = "Army"
+                if not driver.return_to_sweep(self.action_allowed):
+                    self.report("expired dispatch retained; could not safely exit Army to verify the settlement")
+                    return 1
             if not self.go_anchor("home", owner=owner, expected_home=home):
                 self.report("expired dispatch retained; original settlement could not be verified")
                 return 1
         self.local_owner = owner
         self.local_home = self.home_coordinates = home
-        with self.watch_screen("verify the pending commander's Outfit", 26):
-            observation = driver.inspect_outfit(pending["commander"])
-        if (not observation or observation.get("panel") != "outfit_reserves"
+        with self.watch_screen("verify the pending commander in town", 26):
+            observation = driver.inspect_in_town_army(pending["commander"])
+        if (not observation or observation.get("panel") not in ("army_in_town", "outfit_reserves")
                 or normalized(observation["commander"]) != normalized(pending["commander"])
-                or driver.opened != "Outfit"):
-            self.report("expired dispatch retained; matching in-town Outfit could not be verified")
+                or driver.opened not in ("Army", "Outfit")):
+            self.report("expired dispatch retained; matching in-town army could not be verified")
             return 1
         observed_at = self.last_frame_at
         with self.watch_screen("return to map after expired dispatch recovery", 16):

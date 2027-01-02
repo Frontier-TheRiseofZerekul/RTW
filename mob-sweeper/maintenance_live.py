@@ -90,8 +90,8 @@ class GameMaintenance:
         self.bot.tap(self.point(*enter), verified_frame=frame)
         return self.bot.wait_for(ready, limit=5)
 
-    def inspect_outfit(self, commander):
-        """Open the named Outfit view for evidence without touching its draft controls."""
+    def inspect_in_town_army(self, commander, *, outfit=False):
+        """Verify the named in-town Army and its Outfit control before opening any draft."""
         def selected(frame):
             header = self.reader.outfit_commander(frame)
             return header is not None and normalized(header) == normalized(commander)
@@ -99,7 +99,10 @@ class GameMaintenance:
         frame = self.frame()
         visible = self.reader.outfit_reserve_status(frame)
         if visible is not None:
-            return visible if selected(frame) else None
+            if selected(frame):
+                self.opened = "Outfit"
+                return visible
+            return None
         prompt = self.reader.army_auto_confirmation(frame)
         if isinstance(prompt, dict):
             return prompt
@@ -113,15 +116,21 @@ class GameMaintenance:
             frame = self.bot.wait_for(lambda im: self.title(im, "Army") and selected(im), limit=3)
             if frame is None:
                 return None
-        button = self.text(frame, "Outfit", (1240, 760, 1438, 819))
+        button = self.text(frame, "Outfit", (1300, 728, 1534, 840))
         if not button:
             return None
+        if not outfit:
+            return {"panel": "army_in_town", "commander": self.reader.outfit_commander(frame)}
         self.bot.tap(self.point(button[0], button[1] - 65), verified_frame=frame)
         confirmed = self.bot.wait_for(lambda im: selected(im) and self.reader.outfit_reserve_status(im), limit=4)
         if confirmed is None:
             return None
         self.opened = "Outfit"
         return self.reader.outfit_reserve_status(confirmed)
+
+    def inspect_outfit(self, commander):
+        """Open the named Outfit view for evidence without touching its draft controls."""
+        return self.inspect_in_town_army(commander, outfit=True)
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""
