@@ -957,13 +957,14 @@ class Reader:
     def active_treatment_tokens(self, tokens):
         units, timers = [], []
         number = r"[0-9]+(?:,[0-9]{3})*"
+        amount = rf"({number})\s*[/|]\s*({number})"
         for text, x, y in tokens:
             if 640 <= x <= 1000 and 626 <= y <= 655:
-                match = re.fullmatch(rf"In treatment\s*({number})\s*/\s*({number})", text.strip())
+                match = re.fullmatch(rf"In treatment\s*{amount}", text.strip())
                 if match is None and any(label.strip() == "In treatment" and 640 <= lx < x
                                          and abs(ly - y) <= 6 for label, lx, ly in tokens):
                     # The separate unit icon can be read as t before the number.
-                    match = re.fullmatch(rf"t?({number})/({number})", text.strip())
+                    match = re.fullmatch(rf"t?{amount}", text.strip())
                 if match:
                     done, count = (int(amount.replace(",", "")) for amount in match.groups())
                     if 0 <= done <= count and count > 0:

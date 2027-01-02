@@ -5412,6 +5412,20 @@ class OcrTests(unittest.TestCase):
         tokens[-1] = ("04:01:63", 1188, 642)
         self.assertIsNone(reader.active_treatment(None))
 
+    def test_active_treatment_accepts_the_observed_pipe_for_one_exact_footer_ratio(self):
+        reader = s.Reader.__new__(s.Reader)
+        label = ("In treatment", 725, 641)
+        timer = ("00:09:47", 1189, 642)
+        quantity = ("477|477", 850, 641)
+        expected = {"displayed_numerator": 477, "units": 477, "remaining_seconds": 587}
+        self.assertEqual(reader.active_treatment_tokens([label, quantity, timer]), expected)
+        self.assertEqual(reader.active_treatment_tokens([("In treatment 477|477", 820, 641), timer]), expected)
+        for invalid in ([quantity, timer], [label, ("4771|477", 850, 641), timer],
+                        [label, ("477||477", 850, 641), timer], [label, quantity, quantity, timer],
+                        [label, quantity, ("00:09:47", 1189, 655)]):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(reader.active_treatment_tokens(invalid))
+
     def test_treatment_speed_requires_exact_label_and_owned_count_in_the_same_lane(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = [("Treatment Speed+", 728, 120), ("01:22:13", 727, 210), ("Finish NOW", 1075, 224),
