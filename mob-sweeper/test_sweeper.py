@@ -1045,6 +1045,21 @@ class SweepTests(unittest.TestCase):
                 self.assertNotIn(s.SEND, self.device.taps)
                 self.assertNotIn("pending", self.journal())
 
+    def test_jpeg_decode_does_not_extend_the_frame_deadline(self):
+        first, jpeg, raw, _, routes = self.prepare_jpeg_order_capture()
+
+        def delayed_decode(payload):
+            self.now += 1.6
+            return jpeg
+
+        routes["jpeg"][1].side_effect = delayed_decode
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            selected = self.bot.select_order(first, ROW["name"], MOB)
+        self.assertIs(selected, raw)
+        self.assertFalse(self.bot.is_current_frame(jpeg))
+        self.assertNotIn(s.SEND, self.device.taps)
+        self.assertNotIn("pending", self.journal())
+
     @unittest.skipUnless(os.getenv("RTW_Q14_JPEG_FIXTURE"), "native Q14 Army Order JPEG was not supplied")
     def test_actual_native_jpeg_selected_from_normal_entry_uses_exact_guarded_order(self):
         payload = Path(os.environ["RTW_Q14_JPEG_FIXTURE"]).read_bytes()

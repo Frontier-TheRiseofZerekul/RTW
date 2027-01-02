@@ -2540,7 +2540,7 @@ class Sweeper:
         check_binding()
         if image is not None and image.shape == (binding[5], binding[4], 3):
             decoded = self.monotonic()
-            self.order_frame_binding = (binding, decoded)
+            self.order_frame_binding = (binding, received)
             frame = self.record_frame(image, start, (received - start) * 1000, (decoded - received) * 1000)
             state = observe(frame, authoritative=True)
             self.observe_event("order_capture", format="jpeg", state=state, input_generation=binding[-1])
@@ -2558,8 +2558,8 @@ class Sweeper:
         # Raw gets its own full validation. Fields from the first image are never carried forward.
         check_binding()
         frame = self.shot()
-        check_binding()
         self.order_frame_binding = (binding, self.monotonic())
+        check_binding()
         state = observe(frame, authoritative=True)
         self.observe_event("order_capture", format="raw", state=state, input_generation=binding[-1])
         if state != "ready" or not self.is_current_frame(frame):
