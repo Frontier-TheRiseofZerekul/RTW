@@ -1,0 +1,499 @@
+"""Read a sweeper's existing status, frames and optional action trace. Never drives Android."""
+
+import argparse
+from collections import OrderedDict, deque
+from datetime import datetime, timezone
+import hashlib
+import json
+from os import fstat
+from pathlib import Path
+import re
+import time
+
+import cv2
+import numpy as np
+
+
+class LineTail:
+    def __init__(self, path, initial_bytes=None):
+        self.path = path
+        self.initial_bytes = initial_bytes
+        self.identity = None
+        self.position = 0
+
+    def read(self):
+        try:
+            with self.path.open("rb") as stream:
+                stat = fstat(stream.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                if self.identity != identity or stat.st_size < self.position:
+                    initial = self.initial_bytes if self.identity is None else None
+                    self.position = max(0, stat.st_size - initial) if initial is not None else 0
+                    self.identity = identity
+                    stream.seek(self.position)
+                    if self.position:
+                        stream.readline()
+                        self.position = stream.tell()
+                stream.seek(self.position)
+                data = stream.read(64 * 1024)
+        except OSError:
+            return []
+        complete_end = data.rfind(b"\n") + 1
+        self.position += complete_end
+        return data[:complete_end].decode("utf-8", errors="replace").splitlines()
+
+
+MAINTENANCE_SCENES = {
+    "apothecary": "apothecary", "treatment speed+": "apothecary",
+    "barracks": "barracks", "conscript": "barracks",
+}
+
+
+class TraceReview:
+    """Flag hypotheses only when backed by an ordered, time-stamped action trace."""
+
+    def __init__(self):
+        self.transitions = deque(maxlen=5)
+        self.last_frame = None
+        self.pending_input = None
+        self.previous_unchanged = None
+        self.last_action = None
+        self.maintenance_visit = None
+        self.recent_visits = deque(maxlen=8)
+
+    def observe_visit(self, scene, at):
+        family = MAINTENANCE_SCENES.get(scene.lower())
+        visit = self.maintenance_visit
+        if visit and family == visit["building"]:
+            return []
+        issues = []
+        if visit:
+            if not visit["attempted"] and not visit["verified"]:
+                issue = {"kind": "no_submission_observed_on_maintenance_visit", "building": visit["building"],
+                         "seconds": round(at - visit["entered"], 2), "reason": visit["reason"]}
+                issues.append(issue)
+                self.recent_visits.append((at, visit["building"]))
+                earlier = [moment for moment, building in self.recent_visits
+                           if building == visit["building"] and at - moment <= 90]
+                if len(earlier) >= 2:
+                    issues.append({"kind": "repeated_maintenance_visits_without_observed_submission",
+                                   "building": visit["building"], "visits": len(earlier),
+                                   "elapsed_seconds": round(at - earlier[0], 2)})
+            self.maintenance_visit = None
+        if family:
+            self.maintenance_visit = {"building": family, "entered": at, "attempted": False,
+                                      "verified": False, "reason": None}
+        return issues
+
+    def observe(self, event):
+        kind = event.get("kind")
+        at = event.get("time")
+        if not isinstance(at, (float, int)):
+            return []
+        if kind in ("progress", "maintenance_observation"):
+            if self.maintenance_visit:
+                if event.get("verified") is True:
+                    self.maintenance_visit["verified"] = True
+                if event.get("reason"):
+                    self.maintenance_visit["reason"] = event["reason"]
+            if kind == "progress":
+                self.transitions.clear()
+                self.previous_unchanged = None
+            return []
+        if kind == "input":
+            if self.maintenance_visit and event.get("mutation") is True:
+                self.maintenance_visit["attempted"] = True
+            action = (event.get("operation"), tuple(event.get("position", ())), event.get("label"))
+            issues = []
+            ready = event.get("ready_time")
+            if isinstance(ready, (float, int)) and at - ready > 0.05:
+                issues.append({"kind": "decision_to_input_over_50_ms", "phase": event.get("phase"),
+                               "label": action[2], "elapsed_ms": round((at - ready) * 1000, 1)})
+            previous = self.last_action
+            phase = event.get("phase")
+            if (previous and phase and previous.get("phase") == phase and event.get("waiting") is False
+                    and previous.get("waiting") is False and at - previous["time"] >= 8):
+                issues.append({"kind": "long_gap_between_observed_inputs", "phase": phase,
+                               "elapsed_seconds": round(at - previous["time"], 2)})
+            self.pending_input = at, action, self.last_frame
+            self.last_action = event
+            return issues
+        if kind != "frame":
+            return []
+        scene, fingerprint = event.get("scene"), event.get("fingerprint")
+        if not isinstance(scene, str) or not isinstance(fingerprint, str):
+            return []
+
+        issues = self.observe_visit(scene, at)
+        if not self.transitions or self.transitions[-1][1] != scene:
+            self.transitions.append((at, scene))
+            if len(self.transitions) == 5:
+                started = self.transitions[0][0]
+                names = [name.lower() for _, name in self.transitions]
+                if at - started <= 45 and names[0] != names[1] and names == [names[0], names[1], names[0], names[1], names[0]]:
+                    issues.append({"kind": "repeated_screen_transition", "scenes": names,
+                                   "elapsed_seconds": round(at - started, 2)})
+        if self.pending_input is not None:
+            sent, action, previous_frame = self.pending_input
+            if sent <= at and previous_frame != (scene, fingerprint):
+                self.previous_unchanged = None
+                self.pending_input = None
+            elif sent <= at and at - sent >= 1.5:
+                unchanged = at, action, scene
+                previous = self.previous_unchanged
+                if previous and previous[1:] == unchanged[1:] and at - previous[0] <= 20:
+                    issues.append({"kind": "repeated_input_without_observed_change", "scene": scene,
+                                   "operation": action[0], "label": action[2], "seconds_since_tap": round(at - sent, 2)})
+                self.previous_unchanged = unchanged
+                self.pending_input = None
+        self.last_frame = (scene, fingerprint)
+        return issues
+
+
+def summarize_times(samples):
+    ordered = sorted(samples)
+    if not ordered:
+        return None
+    count = len(ordered)
+    return {"samples": count, "p50_ms": round(ordered[(count - 1) // 2], 2),
+            "p95_ms": round(ordered[(count * 95 + 99) // 100 - 1], 2),
+            "over_50_ms": sum(value > 50 for value in ordered), "over_1500_ms": sum(value > 1500 for value in ordered)}
+
+
+class EligibleIdle:
+    """Accumulate only intervals covered by fresh, verified eligibility evidence."""
+
+    def __init__(self):
+        self.observed = False
+        self.start = None
+        self.until = 0
+        self.idle_since = None
+        self.total = 0.0
+        self.last_at = 0
+        self.progress_ids = deque(maxlen=128)
+
+    def observation(self, event):
+        kind, at = event.get("kind"), event.get("time")
+        if not isinstance(at, (int, float)) or at < self.last_at:
+            return
+        if kind == "readiness":
+            count, until = event.get("eligible_count"), event.get("valid_until")
+            if event.get("verified") is not True or type(count) is not int or count < 0:
+                return
+            self.advance(at)
+            self.observed = True
+            self.last_at = at
+            if count > 0 and isinstance(until, (float, int)) and until > at:
+                self.start, self.until = at, until
+                if self.idle_since is None:
+                    self.idle_since = at
+            else:
+                self.start = self.idle_since = None
+        elif kind == "progress":
+            identity = event.get("id")
+            if event.get("verified") is True and isinstance(identity, str) and identity not in self.progress_ids:
+                self.advance(at)
+                self.last_at = at
+                self.progress_ids.append(identity)
+                if self.start is not None:
+                    self.idle_since = at
+
+    def advance(self, at):
+        if self.start is not None:
+            self.total += max(0, min(at, self.until) - self.start)
+            self.start = at if at < self.until else None
+            if self.start is None:
+                self.idle_since = None
+
+    def snapshot(self, now):
+        if not self.observed:
+            return None
+        ongoing = max(0, min(now, self.until) - self.start) if self.start is not None else 0
+        eligible_now = self.start is not None and now < self.until
+        return {"seconds": round(self.total + ongoing, 2), "eligible_now": eligible_now,
+                "continuous_without_progress_seconds": round(max(0, now - self.idle_since), 2)
+                if eligible_now else None}
+
+
+class InputTraceReview:
+    """Use the runner's pre-input capture fingerprints without inferring Android success."""
+
+    def __init__(self):
+        self.last = None
+        self.maintenance = []
+        self.gesture_count = 0
+        self.gesture_started = None
+        self.input_gaps = deque(maxlen=512)
+        self.dispatch = {}
+        self.run_started = None
+
+    def observe(self, event):
+        if not isinstance(event.get("at"), (int, float)) or not isinstance(event.get("action"), str):
+            return []
+        at, phase = event["at"], event.get("phase")
+        frame = event.get("frame")
+        last_frame = self.last.get("frame") if self.last else None
+        if self.last and type(frame) is int and type(last_frame) is int and frame < last_frame:
+            self.last = None
+            self.maintenance.clear()
+            self.input_gaps.clear()
+            self.dispatch.clear()
+        if self.last is None:
+            self.run_started = at
+        result = event.get("result")
+        dispatch = event.get("dispatch_ms")
+        if isinstance(dispatch, (float, int)) and dispatch >= 0:
+            self.dispatch.setdefault(event["action"], deque(maxlen=512)).append(dispatch)
+        issues = []
+        if result != "sent":
+            issues.append({"kind": "input_transport_failure", "phase": phase, "action": event["action"],
+                           "result": result, "frame": event.get("frame")})
+        if self.last:
+            elapsed = at - self.last["at"]
+            frame, previous_frame = event.get("frame"), self.last.get("frame")
+            same_run = type(frame) is int and type(previous_frame) is int and frame >= previous_frame and elapsed >= 0
+            if same_run:
+                self.input_gaps.append(elapsed * 1000)
+            same_phase = same_run and phase is not None and phase == self.last.get("phase")
+            same_action = event["action"] == self.last["action"] and event.get("args") == self.last.get("args")
+            if same_phase and same_action and 0 <= elapsed <= 6:
+                self.gesture_count += 1
+            else:
+                self.gesture_count, self.gesture_started = 1, at
+            if self.gesture_count in (3, 5) and event["action"] == "swipe":
+                issues.append({"kind": "repeated_same_direction_swipe", "phase": phase,
+                               "count": self.gesture_count, "since": self.gesture_started,
+                               "elapsed_seconds": round(at - self.gesture_started, 2)})
+            same_capture = event.get("fingerprint") and event.get("fingerprint") == self.last.get("fingerprint")
+            if (same_phase and same_capture and 0 <= elapsed <= 20 and event["action"] == self.last["action"]
+                    and event.get("args") == self.last.get("args")):
+                issues.append({"kind": "repeated_input_on_matching_pre_input_frame", "phase": phase,
+                               "action": event["action"], "args": event.get("args"), "elapsed_seconds": round(elapsed, 2)})
+            if same_phase and elapsed >= 6:
+                issues.append({"kind": "long_gap_between_observed_inputs", "phase": phase,
+                               "elapsed_seconds": round(elapsed, 2), "previous_frame": self.last.get("frame"),
+                               "next_frame": event.get("frame")})
+        else:
+            self.gesture_count, self.gesture_started = 1, at
+        if phase and phase.startswith("maintenance"):
+            self.maintenance.append(event)
+            self.maintenance = self.maintenance[-30:]
+        elif self.maintenance:
+            issues.append({"kind": "maintenance_input_span", "inputs": len(self.maintenance),
+                           "first_at": self.maintenance[0]["at"], "last_at": self.maintenance[-1]["at"],
+                           "subsequent_phase": phase, "verified_screen_or_submission": None})
+            self.maintenance.clear()
+        self.last = event
+        return issues
+
+
+def changed_file(path, known):
+    try:
+        stat = path.stat()
+        stamp = stat.st_mtime_ns, stat.st_size
+        if stamp != known:
+            return stamp, path.read_bytes()
+    except OSError:
+        return known, None
+    return known, None
+
+
+def atomic_json(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+class FrameRing:
+    def __init__(self, output):
+        self.output = output
+        self.frames = deque(maxlen=24)
+        self.total = 0
+
+    def add(self, raw, timestamp, *, exact_hash=None):
+        frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            return None
+        tiny = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
+        fingerprint = hashlib.blake2s((tiny // 16).tobytes(), digest_size=8).hexdigest()
+        previous = self.frames[-1] if self.frames else None
+        same_image = previous and (previous["sha256"] == exact_hash if exact_hash else previous["fingerprint"] == fingerprint)
+        if not same_image:
+            thumb = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+            encoded, jpg = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 72])
+            if not encoded:
+                return None
+            path = self.output / f"frame-{self.total % 24:02}.jpg"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(jpg.tobytes())
+            tmp.replace(path)
+            when = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat(timespec="milliseconds")
+            self.frames.append({"source_at": when, "file": path.name, "fingerprint": fingerprint, "sha256": exact_hash})
+            self.total += 1
+        return self.frames[-1]
+
+
+def traced_frame(directory, event):
+    """Join a retained frame only when the producer supplies the exact JPEG hash."""
+    filename, digest = event.get("image"), event.get("image_sha256")
+    if not isinstance(filename, str) or not re.fullmatch(r"frame-[0-9]{2}\.jpg", filename):
+        return None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    try:
+        raw = (directory / filename).read_bytes()
+    except OSError:
+        return None
+    return raw if hashlib.sha256(raw).hexdigest() == digest else None
+
+
+def monitor(root, output, duration, poll):
+    report_path, snapshot = root / "report.json", root / "latest.jpg"
+    feed_dir = root / ".tmp" / "observer-feed"
+    trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768)
+    direct = LineTail(root / ".tmp" / "live-inputs.jsonl", initial_bytes=32768)
+    logs = LineTail(root / "sweeper.log", initial_bytes=8192)
+    summary_stamp = image_stamp = maintenance_stamp = None
+    report, maintenance, stage_times = {}, {}, {}
+    frames = FrameRing(output)
+    findings, activity = deque(maxlen=30), deque(maxlen=80)
+    scanner, direct_scanner = TraceReview(), InputTraceReview()
+    eligible_idle = EligibleIdle()
+    detailed_timing = {}
+    capture_index = OrderedDict()
+    deadline = time.monotonic() + duration
+    while time.monotonic() < deadline:
+        changed = False
+        stamp, raw = changed_file(report_path, summary_stamp)
+        if raw is not None:
+            try:
+                data = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            else:
+                summary_stamp = stamp
+                scheduler, timing = data.get("scheduler") or {}, data.get("timings") or {}
+                report = {"updated": data.get("updated"), "state": data.get("state"),
+                          "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
+                          "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
+                          "verified_sweeps": data.get("sweeps_total"), "captures": timing.get("captures"),
+                          "ocr_calls": timing.get("ocr_calls")}
+                stage_times = {key: timing.get(key) for key in ("capture_transport", "capture_decode",
+                                                               "screen_observation", "decision_ready_to_input",
+                                                               "inter_input", "ocr_seconds")}
+                print("STATUS", json.dumps(report), flush=True)
+                changed = True
+
+        stamp, raw = changed_file(root / "maintenance_receipts.json", maintenance_stamp)
+        if raw is not None:
+            try:
+                data = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            else:
+                maintenance_stamp = stamp
+                schedule = data.get("schedule") or {}
+                maintenance = {"pending": bool(data.get("pending")),
+                               "verified_receipts": [{"kind": entry.get("kind"), "at": entry.get("verified_at")}
+                                                     for entry in data.get("receipts", [])[-12:]
+                                                     if entry.get("verified_ui") is True],
+                               "last_schedule": {kind: [{"at": task.get("at"), "reason": task.get("reason")}
+                                                        for task in tasks.values()]
+                                                 for kind, tasks in schedule.get("entries", {}).items()}}
+                print("MAINTENANCE", json.dumps(maintenance), flush=True)
+                changed = True
+
+        for line in logs.read():
+            activity.append(line)
+            changed = True
+
+        stamp, raw = changed_file(snapshot, image_stamp)
+        if raw is not None and raw.endswith(b"\xff\xd9") and frames.add(raw, stamp[0] / 1e9):
+            image_stamp = stamp
+            changed = True
+
+        for line in trace.read():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("kind") == "frame" and isinstance(event.get("time"), (int, float)):
+                image = traced_frame(feed_dir, event)
+                sequence = event.get("seq")
+                thumbnail = frames.add(image, event["time"], exact_hash=event.get("image_sha256")) if image else None
+                if type(sequence) is int:
+                    previous = capture_index.get(sequence)
+                    if previous and previous["at"] == event["time"] and not thumbnail:
+                        thumbnail = previous["thumbnail"]
+                    capture_index[sequence] = {"seq": sequence, "at": event["time"], "scene": event.get("scene"),
+                                               "fingerprint": event.get("fingerprint"), "thumbnail": thumbnail}
+                    capture_index.move_to_end(sequence)
+                    if len(capture_index) > 48:
+                        capture_index.popitem(last=False)
+            eligible_idle.observation(event)
+            stage, duration_ms = event.get("stage"), event.get("elapsed_ms")
+            if (event.get("kind") == "timing" and stage in (
+                    "capture", "ocr", "classification", "decision", "transition", "game_wait"
+            ) and isinstance(duration_ms, (int, float)) and duration_ms >= 0):
+                detailed_timing.setdefault(stage, deque(maxlen=512)).append(duration_ms)
+            for issue in scanner.observe(event):
+                issue["at"] = event.get("time")
+                findings.append(issue)
+                print("FINDING", json.dumps(issue), flush=True)
+            changed = True
+
+        for line in direct.read():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            for issue in direct_scanner.observe(event):
+                issue["at"] = event.get("at")
+                findings.append(issue)
+                print("FINDING", json.dumps(issue), flush=True)
+            changed = True
+
+        if changed:
+            last_input = direct_scanner.last or scanner.last_action
+            before_input = capture_index.get(last_input.get("frame")) if last_input else None
+            if before_input and not 0 <= last_input["at"] - before_input["at"] <= 30:
+                before_input = None
+            if before_input and before_input["thumbnail"] not in frames.frames:
+                before_input = {**before_input, "thumbnail": None}
+            atomic_json(output / "current.json", {"report": report, "maintenance": maintenance, "screenshots": list(frames.frames),
+                                                   "recent_log": list(activity), "findings": list(findings),
+                                                   "action_trace_available": trace.identity is not None or direct.identity is not None,
+                                                   "scene_trace_available": trace.identity is not None,
+                                                   "performance": {"runner": stage_times, "trace_run_started": direct_scanner.run_started,
+                                                                   "traced_inter_input": summarize_times(direct_scanner.input_gaps),
+                                                                   "traced_dispatch_ms": {action: summarize_times(times)
+                                                                                          for action, times in direct_scanner.dispatch.items()},
+                                                                   "verified_eligible_idle": eligible_idle.snapshot(time.time()),
+                                                                   "traced_stages": {stage: summarize_times(times)
+                                                                                     for stage, times in detailed_timing.items()}},
+                                                   "last_input": last_input, "input_capture": before_input})
+        time.sleep(poll)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runner", type=Path, help="The existing sweeper directory")
+    parser.add_argument("output", type=Path, help="A separate local directory for rolling evidence")
+    parser.add_argument("--seconds", type=float, default=300)
+    parser.add_argument("--poll", type=float, default=0.75)
+    args = parser.parse_args()
+    runner, output = args.runner.resolve(), args.output.resolve()
+    if not runner.is_dir() or runner == output or runner in output.parents or output in runner.parents:
+        parser.error("Use an existing runner directory and a separate evidence directory")
+    if args.seconds <= 0 or args.poll < 0.25:
+        parser.error("Duration must be positive and polling must be at least 250 ms")
+    output.mkdir(parents=True, exist_ok=True)
+    monitor(runner, output, args.seconds, args.poll)
+
+
+if __name__ == "__main__":
+    main()
