@@ -14,6 +14,8 @@ DIFFICULTY_MODES = {"Unrestricted": None, **{f"{label.capitalize()} or easier": 
 LEGACY_DIFFICULTY_MODE = "Existing label and power limits"
 OBSERVATION_VERSION = 2
 SCORE_REWARDS = ("mathom_coins", "gems", "commander_xp", "wood", "stone", "ore", "grain", "gold")
+SWEEP_DEFAULTS = {"min_level": 1, "max_level": 99, "min_stamina": 10, "min_power": 0,
+                  "max_march_minutes": 60, "avoid": []}
 
 
 def normalized(name):
@@ -311,6 +313,26 @@ def selection_lists(plan):
 
 def exclusions(plan):
     return selection_lists(plan)[1]
+
+
+def configured_sweep_rules(plan):
+    selection = plan.get("selection", {})
+    includes, excludes = selection_lists(plan)
+    named = {normalized(rule["commander"]): rule for rule in plan.get("sweep", [])}
+    levels = global_mob_levels(plan)
+    rules = [{**SWEEP_DEFAULTS, **levels, **named.get(name, {"commander": name})}
+             for name in sorted(includes - excludes)]
+    if selection.get("auto_fill", selection.get("mode") == "auto"):
+        rules.append({**SWEEP_DEFAULTS, **selection.get("auto", {}), **levels})
+    return rules
+
+
+def sweep_target_block(rule, level, mob):
+    if not rule["min_level"] <= level <= rule["max_level"]:
+        return "mob level"
+    if any(normalized(avoided) in normalized(mob) for avoided in rule["avoid"]):
+        return "mob type"
+    return ""
 
 
 def roster_status(plan, names, commander):

@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import re
 
 from control import fields, integer
-from policy import global_mob_levels, mob_type_matches, normalized, occupied, roster_status, target_commander_allowed
+from policy import (configured_sweep_rules, normalized, occupied, roster_status, sweep_target_block,
+                    target_commander_allowed)
 
 
 Coordinates = tuple[int, int]
@@ -97,16 +98,10 @@ def same_scope(observation, revision, binding, now, max_age):
             and 0 <= now - observation.observed_at <= max_age)
 
 
-def targets_for(plan, army, survey, reserved_tiles):
-    levels = global_mob_levels(plan)
-    auto = plan.get("selection", {}).get("auto", {})
-    rule = next((row for row in plan.get("sweep", []) if normalized(row["commander"]) == normalized(army.commander)), {})
-    minimum = rule.get("min_level", levels["min_level"])
-    maximum = rule.get("max_level", levels["max_level"])
-    avoided = rule.get("avoid", auto.get("avoid", []))
+def targets_for(plan, army, rule, survey, reserved_tiles):
     return {target.coordinates for target in survey.targets
-            if target.coordinates not in reserved_tiles and target.name and minimum <= target.level <= maximum
-            and not any(mob_type_matches(target.name, kind) for kind in avoided)
+            if target.coordinates not in reserved_tiles and target.name
+            and not sweep_target_block(rule, target.level, target.name)
             and target_commander_allowed(plan, target.name, army.commander)}
 
 
@@ -142,21 +137,24 @@ def choose_transfer(plan, source, forts, surveys, ready, *, revision, binding, n
             or not source.complete or not same_scope(source, revision, binding, now, max_age)):
         return None
     busy = {normalized(move.commander) for move in pending}
-    named = {normalized(rule["commander"]): rule for rule in plan.get("sweep", [])}
-    auto = plan.get("selection", {}).get("auto", {})
-    eligible = sorted((army for army in ready if army.base == source.base
-                       and type(army.stamina) is int and army.stamina >= 0
-                       and army.stamina >= named.get(normalized(army.commander), {}).get("min_stamina",
-                                                                                        auto.get("min_stamina", 1))
-                       and normalized(army.commander) not in busy
-                       and not occupied(active_orders, commander=army.commander)
-                       and not roster_status(plan, reserved_names, army.commander)),
-                      key=lambda army: (-army.stamina, normalized(army.commander)))
-    if not eligible or len({normalized(army.commander) for army in eligible}) != len(eligible):
+    rules = configured_sweep_rules(plan)
+    named = {normalized(rule["commander"]): rule for rule in rules if "commander" in rule}
+    automatic = next((rule for rule in rules if "commander" not in rule), None)
+    eligible = []
+    for army in ready:
+        name = normalized(army.commander)
+        rule = named.get(name, automatic)
+        if (army.base == source.base and rule is not None
+                and type(army.stamina) is int and army.stamina >= rule["min_stamina"]
+                and name not in busy and not occupied(active_orders, commander=army.commander)
+                and not roster_status(plan, reserved_names, army.commander)):
+            eligible.append((army, rule))
+    if not eligible or len({normalized(army.commander) for army, _ in eligible}) != len(eligible):
         return None
+    eligible.sort(key=lambda entry: (-entry[0].stamina, normalized(entry[0].commander)))
     reserved_tiles = set(reserved_tiles)
     reserved_tiles.update(tuple(order["coordinates"]) for order in active_orders)
-    home_targets = {army.commander: targets_for(plan, army, source, reserved_tiles) for army in eligible}
+    home_targets = {army.commander: targets_for(plan, army, rule, source, reserved_tiles) for army, rule in eligible}
     if home_has_enough_targets(home_targets, settings.get("mobs_per_ready_commander", 1)):
         return None
     preferred = {base: index for index, base in enumerate(configured_coordinates(settings.get("preferred", []),
@@ -176,10 +174,10 @@ def choose_transfer(plan, source, forts, surveys, ready, *, revision, binding, n
                 or len(observations) != 1):
             continue
         candidates.append((fort, observations[0]))
-    for army in eligible:
+    for army, rule in eligible:
         matches = []
         for fort, survey in candidates:
-            available = len(targets_for(plan, army, survey, reserved_tiles))
+            available = len(targets_for(plan, army, rule, survey, reserved_tiles))
             if available >= settings.get("minimum_fort_targets", 1):
                 distance = sum((point - current) ** 2 for point, current in zip(fort.base, source.base))
                 matches.append((preferred.get(fort.base, len(preferred)), -available, distance, fort.base))

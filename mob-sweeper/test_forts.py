@@ -79,6 +79,33 @@ class FortTests(unittest.TestCase):
         self.assertEqual(self.choose(surveys=only_mumakil).commander, "King Aragorn")
         self.assertIsNone(self.choose(surveys=only_mumakil, ready=self.armies[::2]))
 
+    def test_named_and_automatic_fort_armies_use_the_sweep_stamina_rules(self):
+        self.plan = validate_plan({
+            **self.plan, "session_id": "fort-rules",
+            "selection": {"include": ["Balin"], "auto_fill": True, "max_total_commanders": None,
+                          "auto": {"min_stamina": 30, "min_troops": 1}},
+            "safety": {"difficulty_mode": "Unrestricted"},
+        })
+        ready = [ReadyArmy("Balin", HOME, 20), ReadyArmy("Dáin", HOME, 25)]
+        choice = self.choose(ready=ready)
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.commander, "Balin")
+        self.assertIsNone(self.choose(ready=[replace(ready[0], stamina=9), ready[1]]))
+
+    def test_named_army_uses_its_own_target_rules_when_surveying_forts(self):
+        self.plan = validate_plan({
+            **self.plan, "session_id": "fort-rules",
+            "selection": {"include": ["Balin"], "auto_fill": True, "max_total_commanders": None,
+                          "auto": {"min_troops": 1, "avoid": ["Warg"]}},
+            "safety": {"difficulty_mode": "Unrestricted", "min_mob_level": 35, "max_mob_level": 45},
+            "sweep": [{"commander": "Balin", "min_level": 25, "max_level": 25}],
+        })
+        ready = [ReadyArmy("Balin", HOME, 20), ReadyArmy("Dáin", HOME, 40)]
+        choice = self.choose(ready=ready)
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.commander, "Balin")
+        self.assertIsNone(self.choose(ready=ready[1:]))
+
     def test_transfer_receipt_requires_exact_native_route_and_station_location(self):
         transfer = self.choose()
         observed = TransferObservation("Balin", HOME, EAST, "traveling", 60, TIME + 1, BINDING)

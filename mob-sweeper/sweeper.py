@@ -36,16 +36,14 @@ from navigation import (LOCAL_TITLES, NavigationView, conscript_discard, has_mod
                         recognized_recovery_transition)
 from overnight_telemetry import telemetry_lines
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
-                    comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
+                    comparable_reports, configured_sweep_rules, encounter_allowed, encounter_mode, exclusions, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
-                    reward_totals,
-                    roster_status, selection_lists, target_commander_allowed, target_score, troop_key)
+                    reward_totals, roster_status, selection_lists, sweep_target_block, target_commander_allowed,
+                    target_score, troop_key)
 from troop_catalog import COMMAND_UNITS_PER_POINT, TEST5_BUILD, load_test5_catalog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
-# One entry of plan["sweep"]
-RULE = {"min_level": 1, "max_level": 99, "min_stamina": 10, "min_power": 0, "max_march_minutes": 60, "avoid": []}
 
 
 def write_json(name, data):
@@ -3633,14 +3631,7 @@ class Sweeper:
         return 1 if self.once else self.plan.get("selection", {}).get("max_concurrent", 1)
 
     def rules(self):
-        selection = self.plan.get("selection", {})
-        includes, excludes = selection_lists(self.plan)
-        raw = {normalized(rule["commander"]): rule for rule in self.plan.get("sweep", [])}
-        levels = global_mob_levels(self.plan)
-        rules = [{**RULE, **levels, **raw.get(name, {"commander": name})} for name in sorted(includes - excludes)]
-        if selection.get("auto_fill", selection.get("mode") == "auto"):
-            rules.append({**RULE, **selection.get("auto", {}), **levels})
-        return rules
+        return configured_sweep_rules(self.plan)
 
     def session(self):
         session = self.journal["sessions"].get(self.plan.get("session_id"), {})
@@ -3809,10 +3800,7 @@ class Sweeper:
         elif row["stamina"] < rule["min_stamina"]:
             why = "low stamina"
         if not why and mob:
-            if not rule["min_level"] <= mob[0] <= rule["max_level"]:
-                why = "mob level"
-            elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
-                why = "mob type"
+            why = sweep_target_block(rule, mob[0], mob[2])
         if not why and ("min_troops" in rule or old is not None or self.plan.get("refill", {}).get("enabled")
                         or encounter_mode(self.plan, row["name"]) != LEGACY_DIFFICULTY_MODE):
             if row.get("troop_count") is None:
