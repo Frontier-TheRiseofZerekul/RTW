@@ -102,6 +102,36 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(clip["finding"]["last_input_id"], "last")
             self.assertTrue((output / clip["screenshots"][0]["file"]).is_file())
 
+    def test_new_run_monitor_ignores_prior_report_but_flags_a_new_wrong_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "watcher"
+            output.mkdir()
+            feed = ObserverFeed(root / ".tmp" / "observer-feed")
+            feed.capture(17, np.zeros((180, 320, 3), dtype=np.uint8), at=100, scene="map")
+            feed.event("input", at=101, input_id="last", operation="tap", frame=17, phase="search result focus")
+            self.assertTrue(feed.close())
+            report_path = root / "report.json"
+            atomic_json(report_path, {"state": "looking for a mob", "trace_epoch": 100_000_000,
+                                      "observer": {"run_id": feed.run_id},
+                                      "runner_source": {"git_revision": "prior"}})
+
+            def replace_prior_report(_):
+                atomic_json(report_path, {"state": "looking for a mob", "trace_epoch": 202_000_000,
+                                          "runner_source": {"git_revision": "unexpected"}})
+
+            with (
+                patch("observe_runner.time.monotonic", side_effect=[10, 10, 10.1, 12]),
+                patch("observe_runner.time.time", side_effect=[201, 203]),
+                patch("observe_runner.time.sleep", side_effect=replace_prior_report),
+            ):
+                monitor(root, output, duration=1, poll=0.1, expected_build="current", not_before=200)
+            current = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(current["report"]["build"], "unexpected")
+            self.assertEqual(current["observer_coverage"]["run_id"], None)
+            self.assertEqual([issue["kind"] for issue in current["findings"]], ["unexpected_runner_identity"])
+            self.assertEqual(current["findings"][0]["identity"]["build"]["observed"], "unexpected")
+
     def test_two_no_action_barracks_visits_are_distinct_from_submitted_visit(self):
         review = TraceReview()
 

@@ -514,7 +514,8 @@ def retain_finding(output, frames, issue, slot):
     return manifest
 
 
-def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=None, input_trace=None):
+def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=None, input_trace=None,
+            not_before=None):
     report_path, snapshot = root / "report.json", root / "latest.jpg"
     feed_dir = root / ".tmp" / "observer-feed"
     trace = LineTail(feed_dir / "events.jsonl", initial_bytes=32768, previous=feed_dir / "events.previous.jsonl")
@@ -545,6 +546,9 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
         findings.append(issue)
         print("FINDING", json.dumps(issue), flush=True)
 
+    def observed_during_watch(at):
+        return not_before is None or isinstance(at, (int, float)) and at >= not_before
+
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
         changed = False
@@ -556,31 +560,33 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
                 pass
             else:
                 summary_stamp = stamp
-                scheduler, timing = data.get("scheduler") or {}, data.get("timings") or {}
-                reported_observer = data.get("observer") or {}
-                build = (data.get("runner_source") or {}).get("git_revision")
-                effective_plan = data.get("effective_plan_revision")
                 epoch = data.get("trace_epoch")
-                if type(epoch) is int and epoch != trace_epoch:
-                    trace_epoch = epoch
-                    direct_scanner = InputTraceReview()
-                report = {"updated": data.get("updated"), "state": data.get("state"),
-                          "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
-                          "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
-                          "verified_sweeps": data.get("sweeps_total"), "captures": timing.get("captures"),
-                          "ocr_calls": timing.get("ocr_calls"), "build": build, "effective_plan": effective_plan}
-                mismatches = {field: {"expected": expected, "observed": seen} for field, expected, seen in
-                              (("build", expected_build, build), ("plan", expected_plan, effective_plan))
-                              if expected and seen != expected}
-                if mismatches and mismatches != identity_mismatch:
-                    publish({"kind": "unexpected_runner_identity", "identity": mismatches}, data.get("updated"))
-                identity_mismatch = mismatches
-                stage_times = {key: timing.get(key) for key in ("capture_transport", "capture_decode",
-                                                               "screen_observation", "decision_ready_to_input",
-                                                               "screen_observation_timeout", "screen_phases",
-                                                               "inter_input", "ocr_seconds")}
-                print("STATUS", json.dumps(report), flush=True)
-                changed = True
+                started = epoch / 1_000_000 if type(epoch) is int else None
+                if observed_during_watch(started):
+                    scheduler, timing = data.get("scheduler") or {}, data.get("timings") or {}
+                    reported_observer = data.get("observer") or {}
+                    build = (data.get("runner_source") or {}).get("git_revision")
+                    effective_plan = data.get("effective_plan_revision")
+                    if type(epoch) is int and epoch != trace_epoch:
+                        trace_epoch = epoch
+                        direct_scanner = InputTraceReview()
+                    report = {"updated": data.get("updated"), "state": data.get("state"),
+                              "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
+                              "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
+                              "verified_sweeps": data.get("sweeps_total"), "captures": timing.get("captures"),
+                              "ocr_calls": timing.get("ocr_calls"), "build": build, "effective_plan": effective_plan}
+                    mismatches = {field: {"expected": expected, "observed": seen} for field, expected, seen in
+                                  (("build", expected_build, build), ("plan", expected_plan, effective_plan))
+                                  if expected and seen != expected}
+                    if mismatches and mismatches != identity_mismatch:
+                        publish({"kind": "unexpected_runner_identity", "identity": mismatches}, data.get("updated"))
+                    identity_mismatch = mismatches
+                    stage_times = {key: timing.get(key) for key in ("capture_transport", "capture_decode",
+                                                                   "screen_observation", "decision_ready_to_input",
+                                                                   "screen_observation_timeout", "screen_phases",
+                                                                   "inter_input", "ocr_seconds")}
+                    print("STATUS", json.dumps(report), flush=True)
+                    changed = True
 
         stamp, raw = changed_file(root / "maintenance_receipts.json", maintenance_stamp)
         if raw is not None:
@@ -606,16 +612,17 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
             changed = True
 
         stamp, raw = changed_file(snapshot, image_stamp)
-        if raw is not None and raw.endswith(b"\xff\xd9") and frames.add(raw, stamp[0] / 1e9):
+        if raw is not None and raw.endswith(b"\xff\xd9"):
             image_stamp = stamp
-            changed = True
+            if observed_during_watch(stamp[0] / 1e9) and frames.add(raw, stamp[0] / 1e9):
+                changed = True
 
         for line in trace.read():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(event, dict):
+            if not isinstance(event, dict) or not observed_during_watch(event.get("time")):
                 continue
             previous_run = coverage.run_id
             coverage.observe(event)
@@ -652,7 +659,7 @@ def monitor(root, output, duration, poll, *, expected_build=None, expected_plan=
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(event, dict):
+            if not isinstance(event, dict) or not observed_during_watch(event.get("at")):
                 continue
             if trace_epoch is not None:
                 input_id = event.get("input_id")
@@ -723,6 +730,7 @@ def main():
     parser.add_argument("--expected-build", help="Git revision approved for this observation")
     parser.add_argument("--expected-plan", help="Effective plan revision approved for this observation")
     parser.add_argument("--input-trace", type=Path, help="The runner's input timing file, relative to the runner directory or absolute")
+    parser.add_argument("--not-before", type=float, help="Unix timestamp recorded before launching a new runner")
     args = parser.parse_args()
     runner, output = args.runner.resolve(), args.output.resolve()
     if not runner.is_dir() or runner == output or runner in output.parents or output in runner.parents:
@@ -732,7 +740,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     input_trace = (runner / args.input_trace).resolve() if args.input_trace is not None else None
     monitor(runner, output, args.seconds, args.poll, expected_build=args.expected_build,
-            expected_plan=args.expected_plan, input_trace=input_trace)
+            expected_plan=args.expected_plan, input_trace=input_trace, not_before=args.not_before)
 
 
 if __name__ == "__main__":
