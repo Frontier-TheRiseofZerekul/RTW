@@ -1,0 +1,182 @@
+[
+  {
+    "id": "sweep-caps",
+    "scope": "^sweeper\\.py:Sweeper\\.(cap_reason|start_session|session)$",
+    "basis": "Explicit user policy only",
+    "effect": "Configured stamina, duration or outcomes may end new sweep dispatch.",
+    "action": "Absent and null remain unlimited. Scope configured caps to the affected mutation and keep exact in-flight reports.",
+    "evidence": "41587d8 replay: reserved 80 plus 10 passes with absent/null, fails with explicit limit 20.",
+    "starvation": "Global for new sweeps only when configured."
+  },
+  {
+    "id": "encounter-roster",
+    "scope": "^(policy\\.py:(check_policy|encounter_.*|difficulty_filter_enabled|validate_difficulties|global_mob_levels|roster_status|selection_lists|exclusions)|control\\.py:check_row|sweeper\\.py:Sweeper\\.(rules|check_row|matchup|concurrency|commander_reservations))",
+    "basis": "User-selected roster, difficulty, level, reserves and power options. Exact commander/troops/stamina are needed. Legacy default and required opt-in fields are implementation policy.",
+    "effect": "Can reject an entire auto plan or skip an individual commander and target before a valid native quote.",
+    "action": "Require only authoritative readiness and explicit rules. Exclusions win. Keep legacy opt-in behavior visible. Make omitted limits unlimited where user has asked. Remove redundant required knobs for safe native configurations.",
+    "evidence": "069806a focused policy cases exist. Real run used null counts, Unrestricted and explicit minimum troops. Omitted minimum and legacy default still need replay.",
+    "starvation": "Plan validation globally pauses; a valid rule rejection must stay per commander or target."
+  },
+  {
+    "id": "historical-risk-and-score",
+    "scope": "^policy\\.py:(supported_win_floor|comparable_reports|historical_gate|target_score|profitable_targets)|^sweeper\\.py:Sweeper\\.candidates$",
+    "basis": "Optional user policy. Historical coverage is not a game prerequisite.",
+    "effect": "Optional loss, evidence and score gates can exhaust candidates or prevent first sweep; scoring mode exits on empty scans.",
+    "action": "Apply only selected rules. Display no comparable evidence, and respect user policy. With scoring active, wait for a legitimate retry or new evidence rather than terminate continuous mode.",
+    "evidence": "Existing policy tests cover insufficient and verified samples. Exact scoring terminal path inspected.",
+    "starvation": "May consume all candidates or terminate continuous mode."
+  },
+  {
+    "id": "search-result-and-scope",
+    "scope": "^sweeper\\.py:Sweeper\\.(find|open_.*search|search_.*|restore_search.*|step_down|visible_march_at_target|local_scope_allows|unresolved_dispatch_target|.*search_candidate.*|go_anchor|wait_after_search|hold)$",
+    "basis": "Exact native focus and occupied target are game evidence. Radius, hardcoded retry timings, first-result and text cache rules are implementation policy unless configured.",
+    "effect": "Rejects results, changes scope, blocks a coordinate or delays retry. Repeated recentering can hide unexamined targets.",
+    "action": "Advance the native cursor; bind skips to exact target or a verified list generation. Resume cursor after interruptions. Do not require precise home equality for an authorized local scope unless the user set it.",
+    "evidence": "f20138b recorded 11 focus waits. 41587d8 replay reproduced stale same-index skip; 069806a advances repeated occupied coordinates.",
+    "starvation": "Can exhaust all nearby results or stall repeated search."
+  },
+  {
+    "id": "army-preview-and-dispatch",
+    "scope": "^sweeper\\.py:Sweeper\\.(try_send|select_order|commit_dispatch|.*verify.*order.*|.*army.*row.*|highlighted.*|.*jpeg.*order.*|.*confirm.*order.*|check_dispatch.*)$",
+    "basis": "Game authority for selected row, exact target, order quote, available stamina and known frame. Navigation budgets and recognition heuristics are implementation.",
+    "effect": "Skips a row, releases an unsent reservation, journals one Send or marks an ambiguous effect.",
+    "action": "Keep one same-generation authoritative quote and intent. Never replay uncertain Send. Retry only when the observation changes; inspect later eligible rows first.",
+    "evidence": "f20138b wrong highlight refused, three swipes. Existing exact render/quote and response-loss tests. CLI correction does not change these gates.",
+    "starvation": "Per pair or commander unless all inputs are unsafe, no duplicate."
+  },
+  {
+    "id": "completion-and-engagement",
+    "scope": "^sweeper\\.py:Sweeper\\.(observe_fighting_armies|.*report.*|.*return.*|requalifiable_order|can_inspect_sweeps|confirm_active_march|reconcile_dispatch|recover_.*dispatch|matching_active_march|sweep_completion_eta)$|^policy\\.py:(available_commands|outbound_marches|occupied)$",
+    "basis": "Verified current receipt and genuine busy commander/target are game authority. Treating return as sole completion is implementation policy.",
+    "effect": "Expired orders or missing receipts can occupy all slots and hide new battle rounds. Timeouts must not release reservations by themselves.",
+    "action": "Separate engaged/returning/outbound. Schedule battle reads independent of available slots. Bind each exact round, preserve affected reservations and make independent work available.",
+    "evidence": "41587d8 replay: no busy inspection when all slots occupied; report window blocks stationary Draw. Combat timer reader verified on recorded frames.",
+    "starvation": "Current global reconciliation can block every new sweep."
+  },
+  {
+    "id": "cycle-and-maintenance-admission",
+    "scope": "^sweeper\\.py:Sweeper\\.(cycle|idle_maintenance|scheduled_work_due|nap_until_work|deferred_maintenance_at|protect_returns_during_maintenance|handle_maintenance|leave_maintenance|maintenance_kinds|maintenance_roster|can_prepare_low_troop_refill|qualify_refill)$",
+    "basis": "Sweep and fresh current receipts are user priority. Maintenance is optional. Known movement/spend conflict is real.",
+    "effect": "May halt for missing adapter or pending maintenance, and timing can preempt or starve current completion.",
+    "action": "One bounded idle visit; protect the same next confirmed battle event including engagement. Scope pending resources, queue and commander. Permit already compliant troops when exact evidence exists.",
+    "evidence": "36ebc00 missing adapter terminal replay; 41587d8 maintenance admitted two seconds before verified next combat round.",
+    "starvation": "Explicit global stops for optional lanes remain in current code."
+  },
+  {
+    "id": "pause-lock-source",
+    "scope": "^control\\.py:(runner_source.*|git_read|update_checkout|runner_lock|atomic_json)$|^sweeper\\.py:(verify_startup_source|Sweeper\\.(reload|action_allowed|updated|stop_requested|stop_now|input|.*binding.*))$",
+    "basis": "Explicit pause/stop, one writer, exact source and device are genuine; network availability and folder-local lock scope are engineering choices.",
+    "effect": "Can stop all mutation on wrong source/instance or lock conflict; live update invalidates runner.",
+    "action": "Keep one device authority, pause, identity and exact source. Make connectivity error distinct from source drift, and avoid letting a lock in one checkout imply an independent session can share the device.",
+    "evidence": "Existing source revision/observer/lock fixture tests. Do not change the user's latest revision requirement without a decision.",
+    "starvation": "Whole run justified for source/device/ownership, otherwise defer as scoped."
+  },
+  {
+    "id": "cli-and-startup",
+    "scope": "^sweeper\\.py:(main|load_plan|load_config|Sweeper\\.(run|run_local|run_continuous|maintenance_once|survey_.*|recover_casualties|run_once))$|^(?:RTA.*|start|install|update|settings|check)\\.bat:",
+    "basis": "User-selected mode and intended workflow. Qualification-only arguments are implementation dependencies.",
+    "effect": "Can reject startup, load a different plan, stop after one action, or require optional mode flags.",
+    "action": "Normal and dry-run accept explicit plan. Qualified maintenance configuration should work through normal launcher or show an exact absent adapter. Keep qualification-only routes narrow.",
+    "evidence": "CLI fix commit and four focused offline tests. Existing published-source negative still passes. Live standard GUI execution not checked.",
+    "starvation": "Can prevent all work or silently omit optional lanes."
+  },
+  {
+    "id": "launcher-and-examples",
+    "scope": "^(launcher(?:_fields|_model|_troops_model)?\\.py|.*\\.example\\.json):",
+    "basis": "UI must mirror plan policy. Examples and local paused plans are not engine defaults.",
+    "effect": "Form serializes typed values, enables/deactivates modes or makes restrictive example plan look like a default.",
+    "action": "Display effective path, pause state, optional capabilities and documented limits; retain any user-selected plan.",
+    "evidence": "Readback of GUI argument builder, example caps and actual paused excludes-only default. Existing launcher model tests.",
+    "starvation": "Can select a plan with no sweep or omit adapters."
+  },
+  {
+    "id": "validation",
+    "scope": "^(control\\.py:(validate_plan|validate_config|integer|text|fields|read_object)|maintenance\\.py:(validate_.*|troop_policy))",
+    "basis": "Schema, invalid contradictory choices and explicit costs are real requirements. Arbitrary ranges/mandatory fields need evidence.",
+    "effect": "Rejects a bad edit or incompatible plan before game input.",
+    "action": "Reject malformed data. Do not require defaults with no semantic purpose. Report exact field and affected lane. Keep intentional pause and exclusion strict.",
+    "evidence": "Existing validator tests plus forced CLI missing-plan read. Remaining arbitrary ranges are inventoried.",
+    "starvation": "Malformed shared control can pause whole run; optional-lane omissions should not invalidate safe sweeping."
+  },
+  {
+    "id": "game-transport",
+    "scope": "^(emulator\\.py|capture_transport\\.py|window_capture\\.py|native/.*):",
+    "basis": "Correct emulator/game/display and transport availability are genuine. Fixed host restrictions and qualification-only timeouts are engineering.",
+    "effect": "May refuse capture or input, switch fallback, or cause an uncertain mutation.",
+    "action": "Use supported transport, preserve exact frame identity, bound retries by readiness, never replay uncertain input. Keep local connection scope.",
+    "evidence": "Recorded f20138b raw p50 990 ms; native alternatives qualified separately. No new live transport test in this review.",
+    "starvation": "Global if no authoritative observation or authenticated input; fallback can be lane-local."
+  },
+  {
+    "id": "screen-recognition",
+    "scope": "^sweeper\\.py:Reader\\.|^maintenance_ui\\.py:",
+    "basis": "Game UI is authoritative; regex/template/geometry thresholds are implementation heuristics.",
+    "effect": "Unknown or wrong screen/quote blocks unsafe actions; narrow readers may cause avoidable false negatives.",
+    "action": "Replay exact frame plus near misses. Use scene-specific cheap evidence and bounded fresh fallback. Only use named aliases from verified UI as part of shared recognition.",
+    "evidence": "f20138b frames plus 41587d8 timer reader replay. Individual row tests are uneven; no claim every OCR branch is qualified.",
+    "starvation": "Default scoped to subject/screen; global only when no safe surface can be established."
+  },
+  {
+    "id": "maintenance-selection",
+    "scope": "^maintenance\\.py:",
+    "basis": "User-configured selection, reserves, free capacity, queue state and exact costs are real constraints.",
+    "effect": "May defer refill, training, treatment, levy or speedup. Minimum batches and spend guards are per task.",
+    "action": "Use native authoritative choices and exact resource bounds. Partial treatment should use largest affordable supported quote. Defer unaffected work independently.",
+    "evidence": "Existing calculation/receipt tests and earlier verified heal, not proof of maximum partial across all roster mixes.",
+    "starvation": "Whole sweep must continue unless it actually needs the failed refill."
+  },
+  {
+    "id": "maintenance-intent",
+    "scope": "^maintenance_flow\\.py:",
+    "basis": "Durable intent, positive confirmation and balance before reuse are real mutation controls.",
+    "effect": "Pending work currently occupies a shared lane; force-qualified queue/subject ownership before spending.",
+    "action": "Keep precise reservations and one receipt. Treat unsupported kind differently from unknown effect. Retry observation on due events without duplicate submit.",
+    "evidence": "Existing lost result and wrong quote fixtures. Same-binding missing-adapter sweep/return regression reproduced.",
+    "starvation": "Should only affect subject/resource dependencies."
+  },
+  {
+    "id": "maintenance-ui",
+    "scope": "^maintenance_live\\.py:",
+    "basis": "Native queue, selection, exact quotes and legal navigation are genuine. OCR thresholds, bounded scans and optional adapter scope are implementation.",
+    "effect": "May fail to start, fail to leave a draft, skip an available unit, or fail confirmation.",
+    "action": "Use exact quote and known rollback exit. Cool down failed task; avoid stale preflight global stop. Share scene recognizers, no individual workaround.",
+    "evidence": "f20138b map recovery; native draft and receipt fixture coverage. No unsupported live write claim.",
+    "starvation": "Global only when no verified safe route after bounded recovery."
+  },
+  {
+    "id": "troop-catalog-and-planning",
+    "scope": "^troop_(?:catalog|ratios|roster)\\.py:",
+    "basis": "Native command footprint, named units, availability and user allocation/reserve rules.",
+    "effect": "Unknown troop cost or infeasible policy blocks verified refill for that commander.",
+    "action": "Resolve inventory and exact capacity per subject. Leave independent verified armies eligible.",
+    "evidence": "Existing ratio and reserve fixtures. Actual automatic refill write still unqualified in baseline.",
+    "starvation": "Per commander only."
+  },
+  {
+    "id": "observer-and-evidence",
+    "scope": "^(observe_runner|observer_feed|decision_evidence)\\.py:",
+    "basis": "Explicit observer-controlled qualification and truthful retained evidence. Queue bounds, poll and retention are implementation.",
+    "effect": "Can stop observed runs, refuse trace publication or discard old retained frames.",
+    "action": "Fail closed for required evidence gaps; avoid treating optional profiling as gameplay prerequisite. Keep bounded evidence and explicit capture gaps.",
+    "evidence": "Observer overflow, pre/post mutation exception and retained evidence tests already exist. Latest live trace recorded.",
+    "starvation": "May halt an observed qualification, but ordinary runner need not require optional diagnostics."
+  },
+  {
+    "id": "sweep-shared-readiness",
+    "scope": "^sweeper\\.py:",
+    "basis": "Shared runtime safety, counters, retry/watchdog and helper logic. Specific remaining conditions require individual evidence.",
+    "effect": "May skip/defer a candidate, exit a decision, or update status. Entry in register alone does not prove it is restrictive.",
+    "action": "Use verified safe state, shared recovery, and task-local backoff. Explicit permission and positive evidence remain required.",
+    "evidence": "Static inventory and named reproductions in the main audit. Branches without direct evidence remain unverified.",
+    "starvation": "Inspect caller and exact trigger before escalating."
+  },
+  {
+    "id": "other-runtime",
+    "scope": ".",
+    "basis": "Packaged startup/dependency/config support.",
+    "effect": "Applies at packaging/load or within a supporting path.",
+    "action": "Keep documented dependencies and disclose relevant defaults.",
+    "evidence": "Mechanically indexed only unless called out separately.",
+    "starvation": "Depends on caller."
+  }
+]
