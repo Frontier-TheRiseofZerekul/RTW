@@ -8049,6 +8049,8 @@ class Sweeper:
         self.local_home = home
         upper = max(rule["max_level"] for rule in self.rules())
         try:
+            if self.fort_transfer_driver is not None and self.fort_receipt_due():
+                self.observe_fort_transfer_receipts(self.shot())
             if self.ready_fort_sweep_bases():
                 self.choose_sweep_base(upper)
                 if self.sweep_fort_base is not None:

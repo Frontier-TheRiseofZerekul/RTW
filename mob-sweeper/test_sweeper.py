@@ -1060,6 +1060,25 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.fort_transfers.active()[0]["id"], arrival)
         self.assertTrue(self.bot.scheduled_work_due())
 
+    def test_local_startup_reconciles_the_due_fort_before_opening_home_search(self):
+        from forts import TransferObservation
+
+        self.setup_fort_sweep()
+        base = (501, 1013)
+        station = self.station_for_sweep(arrival=False)
+        self.now += 90
+        self.device.frame = "map"
+        driver = SimpleNamespace(observations=Mock(return_value=(
+            TransferObservation("Isildur", FIXTURE_HOME, base, "stationed", None, self.now,
+                                tuple(self.bot.binding), "native stationed fort roster"),)))
+        self.bot.fort_transfer_driver = driver
+        self.bot.choose_sweep_base = lambda upper: self.bot.set_sweep_fort_base(base)
+        self.bot.run_continuous = Mock(return_value=0)
+        self.bot.open_local_search = Mock(return_value=None)
+        self.assertEqual(self.bot.run_local("Owner", FIXTURE_HOME), 0)
+        self.assertEqual(self.bot.fort_transfers.station("Isildur")["id"], station)
+        self.bot.open_local_search.assert_not_called()
+
     def test_unobserved_fort_arrivals_keep_independent_checks_across_restart(self):
         self.setup_fort_sweep()
         first = self.station_for_sweep(arrival=False)
@@ -1073,13 +1092,11 @@ class SweepTests(unittest.TestCase):
 
         self.assertTrue(self.bot.fort_receipt_due())
         self.bot.observe_fort_transfer_receipts(self.bot.shot())
-        self.assertEqual([order["id"] for _, order in
-                          (item.args for item in driver.focus_arrival.call_args_list)], [first])
+        self.assertEqual([visit.args[1]["id"] for visit in driver.focus_arrival.call_args_list], [first])
         self.assertTrue(self.bot.fort_receipt_due())
 
         self.bot.observe_fort_transfer_receipts(self.bot.shot())
-        self.assertEqual([order["id"] for _, order in
-                          (item.args for item in driver.focus_arrival.call_args_list)], [first, second])
+        self.assertEqual([visit.args[1]["id"] for visit in driver.focus_arrival.call_args_list], [first, second])
         self.assertFalse(self.bot.fort_receipt_due())
         self.assertEqual(self.device.taps, [])
 
