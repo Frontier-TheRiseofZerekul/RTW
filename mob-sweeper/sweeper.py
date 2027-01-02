@@ -6191,7 +6191,7 @@ class Sweeper:
         for survey in catalog.get("surveys", ()):
             scope = survey.get("cursor")
             base = survey["base"]
-            if (scope is None or scope[1] != base or scope[3] < minimum
+            if (scope is None or scope[1] != base or scope[3] < minimum or survey.get("scope_recheck")
                     or survey.get("capacity", 0) <= survey.get("occupied_slots", 0)):
                 continue
             if "eligible_targets" not in survey:
@@ -6200,13 +6200,13 @@ class Sweeper:
                     self.report(survey["state"])
                     return True
                 continue
-            if (len(survey["eligible_targets"]) < minimum or "move_observation" in survey
+            if (len(survey["eligible_targets"]) < minimum or "move_seconds" in survey
                     or now < survey.get("move_retry_at", 0)):
                 continue
             catalog["survey"] = survey
             survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
             if self.survey_owned_fort_move(survey):
-                survey["state"] = ("native fort Move commander preview observed" if survey.get("move_commander")
+                survey["state"] = ("native fort Move quote verified" if "move_seconds" in survey
                                    else "native army chooser observed after fort Move")
             self.report(survey["state"])
             return True
@@ -6231,31 +6231,46 @@ class Sweeper:
                     survey.update(scope_recheck=True, retry_at=self.now() + SEARCH_RETRY_SECONDS)
                 return False
             survey.pop("scope_recheck", None)
-            survey["eligible_targets"] = self.read_fort_targets(scope, minimum)
+            matches, remaining, issue = self.read_fort_targets(scope, minimum)
+            survey["eligible_targets"] = matches
             if len(survey["eligible_targets"]) >= minimum:
                 self.mark_workflow_progress(("owned fort has eligible targets", base))
                 survey["state"] = "native fort targets verified"
+            elif remaining or issue:
+                reason = issue or "scheduled work interrupted the native search"
+                survey.update(state="native fort target scan incomplete", scope_recheck=True,
+                              retry_at=self.now() + SEARCH_RETRY_SECONDS, targets_unexamined=remaining,
+                              target_scan_issue=reason)
+                self.log(f"Fort {base}: {reason}; {remaining} results unexamined")
+                self.retain_decision_evidence("fort-targets", reason, base=base, targets_unexamined=remaining)
+            else:
+                survey["state"] = "native fort search completed without enough eligible targets"
         return True
 
     def read_fort_targets(self, scope, minimum):
         """Use the same native cursor and exclusions as sweeping, without issuing an order."""
         rules = self.rules()
         if not rules:
-            return []
+            return [], scope[3], "no sweeping policies available for this survey"
         old_anchor, old_remaining = self.anchor, self.search_remaining
+        self.search_remaining = scope[3]
         matches = []
+        candidates = self.search_candidates("fort", scope, set(), exact_origin=scope[1])
         try:
-            for target in self.search_candidates("fort", scope, set(), exact_origin=scope[1]):
+            while len(matches) < minimum:
+                try:
+                    target = next(candidates)
+                except StopIteration as stopped:
+                    return matches, self.search_remaining, stopped.value
                 level, _, name = target
                 if any(not sweep_target_block(rule, level, name)
                        and (not rule.get("commander") or target_commander_allowed(self.plan, name, rule["commander"]))
                        for rule in rules):
                     matches.append(target)
-                    if len(matches) == minimum:
-                        break
+            return matches, self.search_remaining, None
         finally:
+            candidates.close()
             self.anchor, self.search_remaining = old_anchor, old_remaining
-        return matches
 
     def survey_owned_fort_move(self, survey):
         """Capture the native commander chooser through Move, without ordering a transfer."""

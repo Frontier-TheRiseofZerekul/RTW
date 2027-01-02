@@ -646,7 +646,7 @@ class SweepTests(unittest.TestCase):
         def read(current_scope, minimum):
             phases.append(self.bot.watch_phase["phase"])
             self.assertEqual((current_scope, minimum), (scope, 1))
-            return [(45, (320, 481), "Marshal")]
+            return [(45, (320, 481), "Marshal")], 5, None
 
         self.bot.read_fort_targets = read
         self.bot.survey_owned_fort_move = Mock(return_value=True)
@@ -662,6 +662,32 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(survey["state"], "native army chooser observed after fort Move")
         self.bot.candidates.assert_not_called()
         self.assertEqual(self.device.taps, [])
+
+    def test_fort_move_chooser_can_retry_after_unclassified_post_tap_screen(self):
+        base = (319, 480)
+        survey = {"base": base, "origin": base, "cursor": (45, base, 1, 4),
+                  "result_count": 4, "capacity": 2, "occupied_slots": 0,
+                  "state": "native fort targets verified", "eligible_targets": [(45, (320, 481), "Marshal")]}
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.report = Mock()
+        catalog = {"surveys": [survey]}
+
+        def chooser(current):
+            current["move_observation"] = "unclassified"
+            return False
+
+        self.bot.survey_owned_fort_move = Mock(side_effect=chooser)
+        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertFalse(self.bot.resume_owned_fort_preparation(catalog))
+        self.now = survey["move_retry_at"] + 1
+        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertEqual(self.bot.survey_owned_fort_move.call_count, 2)
+        survey["move_observation"] = "commander preview"
+        self.now = survey["move_retry_at"] + 1
+        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
+        survey.update(move_observation="commander preview", move_seconds=279, move_stamina_cost=20)
+        self.now = survey["move_retry_at"] + 1
+        self.assertFalse(self.bot.resume_owned_fort_preparation(catalog))
 
     def test_fort_target_resume_requires_the_same_current_native_result_scope(self):
         base = (319, 480)
@@ -684,6 +710,38 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.unsurveyed_owned_forts(self.bot.fort_catalog), [])
         self.now += s.SEARCH_RETRY_SECONDS
         self.assertEqual(self.bot.unsurveyed_owned_forts(self.bot.fort_catalog), [{"base": base, "access": "owned"}])
+
+    def test_fort_target_search_interruption_leaves_native_positive_count_open(self):
+        base = (319, 480)
+        scope = (45, base, 1, 6)
+        survey = {"base": base, "origin": base, "cursor": scope,
+                  "result_count": 6, "capacity": 2, "occupied_slots": 0, "state": "count verified"}
+        row = {"name": "Fort", "base": base, "access": "owned"}
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.report = Mock()
+        catalog = {"surveys": [survey], "visible_forts": [row]}
+        self.bot.fort_catalog = catalog
+        self.reader.panel = lambda frame: scope if frame == "search" else (None,) * 4
+        self.bot.rules = Mock(return_value=[{**PLAN["sweep"][0], "avoid": [], "min_level": 40, "max_level": 45}])
+        self.device.frame = "search"
+        self.bot.shot()
+
+        def interrupted(*args, **kwargs):
+            self.bot.search_remaining = 5
+            yield 45, (320, 481), "Marshal"
+            return "native search changed origin"
+
+        self.bot.search_candidates = interrupted
+        self.bot.plan["forts"]["minimum_fort_targets"] = 2
+        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertEqual(survey["state"], "native fort target scan incomplete")
+        self.assertEqual(survey["targets_unexamined"], 5)
+        self.assertEqual(survey["eligible_targets"], [(45, (320, 481), "Marshal")])
+        self.assertEqual(survey["result_count"], 6)
+        self.assertFalse(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertEqual(self.bot.unsurveyed_owned_forts(catalog), [])
+        self.now = survey["retry_at"] + 1
+        self.assertEqual(self.bot.unsurveyed_owned_forts(catalog), [row])
 
     def test_wrong_fort_search_origin_recovers_without_recording_progress(self):
         self.bot.observer = Mock()
