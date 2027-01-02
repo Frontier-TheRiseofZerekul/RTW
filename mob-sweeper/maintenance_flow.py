@@ -710,6 +710,8 @@ def valid_schedule(value):
         and all(kind in KINDS and isinstance(subjects, dict)
                 and all(isinstance(subject, str) and isinstance(entry, dict) and name(entry.get("reason"))
                         and ("native_deadline" not in entry or type(entry["native_deadline"]) is bool)
+                        and ("full_troops" not in entry or (kind == "refill" and bool(subject)
+                             and type(entry["full_troops"]) is int and entry["full_troops"] > 0))
                         and type(entry.get("at")) in (int, float) and isfinite(entry["at"]) and entry["at"] >= 0
                         for subject, entry in subjects.items()) for kind, subjects in value["entries"].items())
     )
@@ -851,21 +853,31 @@ class MaintenanceFlow:
     def next_check(self, session, revision, kind, subject):
         return self.schedule(session, revision)["entries"].get(kind, {}).get(subject or "", {})
 
-    def updated_schedule(self, session, revision, kind, subject, at, reason, *, native_deadline=False):
+    def updated_schedule(self, session, revision, kind, subject, at, reason, *, native_deadline=False,
+                         full_troops=None):
         schedule = deepcopy(self.schedule(session, revision))
         entry = {"at": at, "reason": reason}
         if native_deadline:
             entry["native_deadline"] = True
+        if full_troops is not None:
+            entry["full_troops"] = full_troops
         schedule["entries"].setdefault(kind, {})[subject or ""] = entry
         if kind == "owned_speedup" and reason == "maintenance verified":
             schedule["entries"].pop("heal", None)
         return schedule
 
-    def invalidate_refill(self, session, revision, commander):
+    def invalidate_refill(self, session, revision, commander, *, reason="refill check required after sweep"):
         entry = self.next_check(session, revision, "refill", commander)
         if entry:
-            schedule = self.updated_schedule(session, revision, "refill", commander, self.now(), "refill check required after sweep")
+            schedule = self.updated_schedule(session, revision, "refill", commander, self.now(), reason)
             self.save({**self.data, "schedule": schedule})
+
+    def note_army_count(self, session, revision, commander, count):
+        if type(count) is not int:
+            return
+        entry = self.next_check(session, revision, "refill", commander)
+        if "full_troops" in entry and entry["full_troops"] != count:
+            self.invalidate_refill(session, revision, commander, reason="current army troop count changed")
 
     def note_wounds(self, session, revision, wounded):
         if type(wounded) is not int or wounded <= 0:
@@ -923,8 +935,10 @@ class MaintenanceFlow:
             if kind != "refill" or subject is not None:
                 fallback = getattr(driver, "unreadable_retry_seconds", 15)
                 at, reason = self.deferred_check(kind, subject, observed, fallback=fallback)
+                full_troops = self.observed_full_refill(plan, subject, observed) if kind == "refill" else None
                 schedule = self.updated_schedule(session, revision, kind, subject, at, reason,
-                                                 native_deadline=self.native_deadline(kind, observed, at))
+                                                 native_deadline=self.native_deadline(kind, observed, at),
+                                                 full_troops=full_troops)
                 if kind == "training" and isinstance(observed, dict):
                     self.schedule_training_snapshot(schedule, plan, subject, observed.get("queue_snapshot"))
                 self.save({**self.data, "schedule": schedule})
@@ -953,6 +967,16 @@ class MaintenanceFlow:
             self.save({**self.data, "pending": None})
             raise
         return self.reconcile(driver)
+
+    def observed_full_refill(self, plan, subject, observed):
+        if (subject and native_refill_enabled(plan, subject) and fresh(observed, self.now())
+                and observed.get("native") is True and observed.get("in_town") is True
+                and name(commander := observed.get("commander")) and normalized(commander) == normalized(subject)
+                and type(capacity := observed.get("capacity")) is int and capacity > 0
+                and type(used := observed.get("command_used")) is int and used == capacity
+                and type(count := observed.get("troop_count")) is int and count > 0):
+            return count
+        return None
 
     def schedule_training_snapshot(self, schedule, plan, subject, snapshot):
         now = self.now()
@@ -1059,7 +1083,8 @@ class MaintenanceFlow:
             totals["speedups"] += 1
         receipt = {**intent, "proof": proof, "verified_at": verified_at}
         schedule = self.data["schedule"] if isolated else self.updated_schedule(
-            session, intent["revision"], kind, subject, next_check, "maintenance verified", native_deadline=native_deadline)
+            session, intent["revision"], kind, subject, next_check, "maintenance verified", native_deadline=native_deadline,
+            full_troops=proof["troop_count"] if kind == "refill" and intent.get("native") and proof.get("full") else None)
         if post_speedup is not None:
             schedule["entries"]["heal"] = {"": post_speedup}
         remaining = [row for row in self.data["unresolved"] if not isolated or row != intent]

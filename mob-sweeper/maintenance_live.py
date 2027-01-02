@@ -198,7 +198,8 @@ class GameMaintenance:
         if before is None:
             return self.observation(reason="in-town army, existing troops or native refill control unavailable", retry_seconds=120)
         if before["command_used"] == before["capacity"]:
-            return self.observation(reason="army already at full command", retry_seconds=300)
+            return self.observation(reason="army already at full command", retry_seconds=300,
+                                    observed_at=self.bot.last_frame_at, native=True, **before)
         if not before["command_used"] or not before["troop_count"]:
             return self.observation(reason="army needs a verified formation before Auto refill", retry_seconds=120)
         evidence = {}

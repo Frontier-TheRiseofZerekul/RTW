@@ -4092,6 +4092,8 @@ class Sweeper:
         if (occupied(self.journal["marches"], coordinates=mob[1] if mob else None)
                 or (old is None and occupied(self.journal["marches"], commander=row["name"]))):
             return None, "commander or target already marching"
+        if not self.once and (session := self.plan.get("session_id")):
+            self.maintenance.note_army_count(session, self.revision, normalized(row["name"]), row.get("troop_count"))
         rules = self.rules()
         rule = next((r for r in rules if "commander" in r and plain(r["commander"]) == plain(row["name"])), None)
         if rule is None:
@@ -4730,7 +4732,7 @@ class Sweeper:
             return "skip"
         key = normalized(commander)
         entry = self.maintenance.next_check(session_id, self.revision, "refill", key)
-        if entry.get("reason") in ("army composition verified", "maintenance verified"):
+        if "full_troops" in entry or entry.get("reason") in ("army composition verified", "maintenance verified"):
             return None
         self.action_allowed()
         self.start_session()
@@ -5383,7 +5385,9 @@ class Sweeper:
         outcomes = {subject: checks.get(subject, {}) for subject in subjects}
         details = {**blocked, **{subject or "Last check": entry.get("reason", "No observation yet")
                                 for subject, entry in outcomes.items() if subject or entry}}
-        if all(entry.get("at", 0) > now for entry in outcomes.values()):
+        if kind == "refill" and all("full_troops" in entry for entry in outcomes.values()):
+            return "Waiting", "Armies were verified full. A changed troop count or battle will recheck them.", details
+        if all(entry.get("at", 0) > now or "full_troops" in entry for entry in outcomes.values()):
             return "Waiting", "Scheduled after the last observed check", details
         return "Inspection due", "Needs a current screen observation and policy check", details
 
@@ -5445,7 +5449,8 @@ class Sweeper:
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
         self.status_tasks = tasks
         tasks = [(kind, subject) for kind, subject in tasks if self.maintenance.unresolved_for(
-            kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None]
+            kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None
+                 and "full_troops" not in self.maintenance.next_check(session_id, self.revision, kind, subject)]
 
         def due(task):
             return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)

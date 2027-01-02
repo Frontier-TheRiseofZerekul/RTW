@@ -141,6 +141,12 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.flow.step("refill", self.plan, "revision", self.driver, lambda: None,
                                         subject="dain ironfoot"), "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["refill_units"], 1136)
+        entry = self.flow.next_check("fixture", "revision", "refill", "dain ironfoot")
+        self.assertEqual(entry["full_troops"], 6600)
+        self.flow.invalidate_refill("fixture", "revision", "dain ironfoot")
+        entry = self.flow.next_check("fixture", "revision", "refill", "dain ironfoot")
+        self.assertNotIn("full_troops", entry)
+        self.assertEqual(entry["at"], self.clock)
         self.assertEqual(self.bot.tap.call_count, 2)
         self.driver.open_selected_outfit.assert_not_called()
         self.assertIsNone(self.flow.pending)

@@ -3705,6 +3705,41 @@ class SweepTests(unittest.TestCase):
         restarted.reload()
         self.assertEqual(restarted.maintenance_roster()["verified_auto"], set())
 
+    def test_full_native_army_does_not_reopen_until_a_new_army_count(self):
+        session = "full-native-army"
+        s.write_json("plan.json", {**PLAN, "session_id": session, "selection": {"include": ["Isildur"]}})
+        self.bot.reload()
+        key = ("refill", "isildur")
+        full = {"native": True, "in_town": True, "commander": "Isildur", "command_used": 12, "capacity": 12,
+                "troop_count": 1200, "reason": "army already at full command", "retry_seconds": 300}
+        driver = RoutingMaintenanceDriver(self, {key: full}, {})
+        driver.native_refill = True
+        self.bot.maintenance_driver = driver
+
+        self.bot.handle_maintenance()
+        self.assertEqual(driver.observations, [key])
+        self.now += 301
+        restarted = self.make_bot()
+        restarted.maintenance_driver = driver
+        restarted.handle_maintenance()
+        self.assertEqual(driver.observations, [key])
+        self.assertIsNone(restarted.next_maintenance_check)
+        self.assertEqual(restarted.qualify_refill("Isildur"), None)
+
+        restarted.check_row({**ROW, "troop_count": 1200})
+        restarted.check_row({**ROW, "troop_count": None})
+        restarted.handle_maintenance()
+        self.assertEqual(driver.observations, [key])
+        restarted.check_row({**ROW, "troop_count": 1190})
+        self.assertEqual(restarted.qualify_refill("Isildur"), "maintenance")
+        driver.previews[key] = {**full, "command_used": 11, "troop_count": 1190,
+                                "reason": "reserve unavailable"}
+        restarted.handle_maintenance()
+        self.assertEqual(driver.observations, [key, key])
+        entry = restarted.maintenance.next_check(session, restarted.revision, *key)
+        self.assertNotIn("full_troops", entry)
+        self.assertEqual(driver.inputs, [])
+
     def test_empty_army_can_schedule_refill_before_any_combat_quote(self):
         from test_maintenance_flow import REFILL
 
