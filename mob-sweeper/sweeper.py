@@ -3230,7 +3230,7 @@ def main(argv=None):
         with runner_lock(P("runner.lock")):
             print("Connecting to the emulator and loading local text recognition...", flush=True)
             dev = Device(cfg)
-            reader = Reader(shared_order_ocr=cfg["shared_order_ocr"])
+            reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"])
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             if args.live_maintenance:
                 from maintenance_live import GameMaintenance

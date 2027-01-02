@@ -128,6 +128,7 @@ PAGES = {
             "package": ("Game package", "text"),
             "capture_mode": ("ADB capture format", "choice", ("png", "raw")),
             "ocr_width": ("OCR width limit (pixels)", "int"),
+            "ocr_threads": ("OCR worker threads", "int"),
             "shared_order_ocr": ("Faster sweep preview recognition", "bool"),
             "lag_seconds": ("Extra wait after inputs (seconds)", "float"),
             "search_from_stationed_armies": ("Search from stationed armies", "bool"),
@@ -154,6 +155,7 @@ TOOLTIPS = {
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
     "ocr_width": "Downscale the image for text recognition; Android input coordinates keep their original scale.",
+    "ocr_threads": "Four threads by default. Choose up to 16 or enter 0 for automatic thread selection.",
     "shared_order_ocr": "Read the sweep preview with fewer OCR passes. Turn off to compare with separate reads.",
     "capture_mode": "Raw captures can be faster. Unsupported Android formats fall back to PNG.",
 }

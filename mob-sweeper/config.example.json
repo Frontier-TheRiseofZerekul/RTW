@@ -10,6 +10,7 @@
   "adb_server_port": null,
   "capture_mode": "png",
   "ocr_width": null,
+  "ocr_threads": 4,
   "shared_order_ocr": true,
   "display_id": null,
   "package": ""

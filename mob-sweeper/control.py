@@ -13,6 +13,7 @@ DEFAULT_CONFIG = {
     "report_check_minutes": 10,
     "lag_seconds": 0,
     "shared_order_ocr": True,
+    "ocr_threads": 4,
     "adb_path": "", "adb_serial": "", "adb_server_port": None, "display_id": None, "package": "",
 }
 
@@ -148,7 +149,7 @@ def read_object(path, default):
 def validate_config(config):
     bounds = {"search_rings": (0, 3), "spots_to_compare": (1, 100),
               "empty_spot_retry_minutes": (1, 1440), "report_check_minutes": (1, 1440),
-              "adb_server_port": (1, 65535), "display_id": (0, 1_000_000)}
+              "adb_server_port": (1, 65535), "display_id": (0, 1_000_000), "ocr_threads": (0, 16)}
     optional = {"adb_server_port", "display_id"}
     fields(config, {*bounds, "search_from_stationed_armies", "lag_seconds", "adb_path", "adb_serial",
                     "package", "capture_mode", "ocr_width", "shared_order_ocr"}, "connection settings")
