@@ -752,6 +752,45 @@ class SweepTests(unittest.TestCase):
         self.reader.current_sweep_finished.assert_called()
         self.bot.open_search.assert_not_called()
 
+    def test_due_return_reveals_search_overlaid_rail_only_once_on_new_badge(self):
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 100,
+                 "report_badge_before": 27, "shortcut_portrait": [50] * 75}
+        self.bot.save_journal(None, [], marches=[order])
+        self.reader.report_badge = lambda frame: 27 if frame == "search outbound" else 30
+        self.reader.screen = lambda frame: "search" if frame.startswith("search ") else "map"
+        self.reader.matching_return_shortcut = Mock(side_effect=lambda frame, _: 445 if frame == "map" else None)
+        self.reader.current_sweep_finished = lambda frame, pending: frame == "exact return" and pending == order
+        self.reader.march_rail_activity = lambda _: ((445, 24, "returning_victory"),)
+        self.bot.check_reports = Mock(return_value=True)
+        original_tap = self.device.tap
+
+        def tap(x, y):
+            original_tap(x, y)
+            if (x, y) == s.pt(900, 560):
+                self.device.frame = "map"
+            elif (x, y) == s.pt(58, 445):
+                self.device.frame = "exact return"
+
+        self.device.tap = tap
+        self.now, self.device.frame = TIME + 99, "search outbound"
+        self.bot.shot()
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [s.SEND])
+
+        self.now, self.device.frame = TIME + 102, "search return"
+        self.bot.shot()
+        self.assertTrue(self.bot.check_due_report(order, quick=True))
+        exact = self.bot.check_reports.call_args.args[0]
+        self.assertEqual((exact["commander"], exact["coordinates"]), (order["commander"], order["coordinates"]))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(900, 560), s.pt(58, 445)])
+
+        self.now, self.device.frame = TIME + 108, "search return"
+        self.bot.shot()
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.bot.check_reports.assert_called_once()
+        self.assertEqual(len(self.device.taps), 3)
+
     def test_search_retry_stays_asleep_between_unmatched_completion_polls(self):
         order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60, "binding": self.bot.binding}
         self.bot.journal["marches"] = [order]

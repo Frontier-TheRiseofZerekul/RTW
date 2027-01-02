@@ -1772,6 +1772,7 @@ class Sweeper:
         self.maintenance_return_windows = {}
         self.early_return_focus = set()
         self.focused_return_orders = set()
+        self.return_rail_reveals = set()
         self.recall_offer_checks = set()
         self.selected_army_frame = None
         self.selected_army_rows = ()
@@ -5063,6 +5064,23 @@ class Sweeper:
                     frame = self.shot()
                     if self.observed_return(frame, order):
                         return self.open_current_report(order, frame, quick=quick)
+                eta, baseline = self.sweep_completion_eta(order), order.get("report_badge_before")
+                if (eta is not None and eta <= now <= self.report_watch_until(order)
+                        and order.get("shortcut_portrait") is not None and type(baseline) is int
+                        and key not in self.return_rail_reveals and self.search_scene(frame) == "search"):
+                    badge = self.r.report_badge(frame)
+                    if badge is not None and badge > baseline:
+                        # Mobs covers the rail. Reveal it once for this due order, then verify the same return.
+                        self.return_rail_reveals.add(key)
+                        try:
+                            with self.watch_screen("reveal rail for due sweep return", 5):
+                                frame = self.leave_known_screen(frame)
+                        except ScreenStalled:
+                            frame = None
+                        if frame is None:
+                            return False
+                        if self.observed_return(frame, order):
+                            return self.open_current_report(order, frame, quick=quick)
             frame = self.focus_due_return(frame, order)
             if frame is None:
                 return False
