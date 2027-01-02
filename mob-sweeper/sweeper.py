@@ -199,6 +199,13 @@ class Reader:
             return "search"
         return "other search" if re.search(r"Starting point|resource|Search for", panel) else "map"
 
+    def mob_search_panel_ready(self, im):
+        caption = " ".join(t.strip() for t, _, _ in self.read(im, 310, 210, 625, 345))
+        if not re.search(r"\bSearch for wandering troops\b", caption, re.I):
+            return False
+        level, origin, _, _ = self.panel(im)
+        return level is not None and origin is not None
+
     def panel(self, im):
         """Search panel: (level, start point, result i, result n). None for what is not shown."""
         lv = start = i = n = None
@@ -334,15 +341,40 @@ class Reader:
                     dy, v = uy - y, self.num(u)
                     if v is None:
                         continue
-                    if 350 < ux < 430 and 20 < dy < 52 and v <= 999:
-                        # the lightning bolt is sometimes read as a leading digit
-                        row["stamina"] = v if v <= 200 else v % 100
+                    if 350 < ux < 430 and 20 < dy < 52:
+                        if v <= 999:
+                            # The lightning bolt can be recognized as a leading digit.
+                            row["stamina"] = v if v <= 200 else v % 100
+                        elif re.fullmatch(r"4(?:1[0-9]{2}|200)", u.strip()):
+                            expected = v - 4000
+                            if self.read_stamina_digits(im, y) == expected:
+                                row["stamina"] = expected
                     elif 190 < ux < 320 and 20 < dy < 52:
                         row["power"] = v
                     elif ux < 100 and -8 < dy < 25 and v <= 99:
                         row["level"] = v
                 rows.append(row)
         return rows
+
+    def read_stamina_digits(self, im, y):
+        """Read the digits alone, after the lightning icon, in the same captured card."""
+        key = "stamina_digits", y
+        if key not in self.crops:
+            h, w = im.shape[:2]
+            region = im[round(fy(y + 22) * h):round(fy(y + 48) * h),
+                        round(fx(376) * w):round(fx(427) * w)]
+            result = None
+            if region.size:
+                enlarged = cv2.resize(region, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+                start = time.perf_counter()
+                reading = self.ocr(enlarged, use_det=False, use_cls=False, use_rec=True)
+                self.ocr_seconds += time.perf_counter() - start
+                self.ocr_calls += 1
+                if (reading.txts and reading.scores and len(reading.txts) == 1 and reading.scores[0] >= .95
+                        and re.fullmatch(r"[0-9]{3}", reading.txts[0])):
+                    result = int(reading.txts[0])
+            self.crops[key] = result
+        return self.crops[key]
 
     def order(self, im):
         """After picking an army: (can send, march seconds, stamina cost)."""
@@ -922,7 +954,7 @@ class Reader:
 FRAME = (1280, 720)              # coordinate frame for commands.json
 SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders: y, left end, right end
 OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
-ARMY_NAME_TOP, ARMY_NAME_BOTTOM = 124, 640
+ARMY_LIST_TOP, ARMY_LIST_BOTTOM = 107, 815
 
 
 class ScreenStalled(RuntimeError):
@@ -1497,7 +1529,7 @@ class Sweeper:
             return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
 
         def finder(im):
-            return self.r.find_text(im, r"^(?:Mobs|Wood|Stone|Ore|Grain)$", (70, 23, 315, 590))
+            return mob_tab(im) or self.r.find_text(im, r"^(?:Wood|Stone|Ore|Grain)$", (70, 23, 315, 590))
 
         self.tap(SEARCH)
         im = self.wait_for(finder, limit=3)
@@ -1517,14 +1549,17 @@ class Sweeper:
         elif level is not None and level < requested:
             # The client remembers the last level. Restore it only if necessary.
             self.tap(PLUS)
-            adjusted = self.wait_for(lambda frame: self.r.panel(frame)[0] not in (None, level), limit=2.5)
+            adjusted = self.wait_for(lambda frame: self.is_search_screen(frame)
+                                     and self.r.panel(frame)[0] not in (None, level), limit=2.5)
             if adjusted is None:
                 return None
-            if self.r.panel(adjusted)[0] < requested:
-                self.swipe(SL_LEFT, SL_RIGHT)
+            adjusted_level = self.r.panel(adjusted)[0]
+            if adjusted_level >= requested:
+                return adjusted_level
+            self.swipe(SL_LEFT, SL_RIGHT)
         elif level is not None:
             return level
-        adjusted = self.wait_for(lambda frame: self.r.screen(frame) == "search" and self.r.panel(frame)[0] is not None)
+        adjusted = self.wait_for(lambda frame: self.is_search_screen(frame) and self.r.panel(frame)[0] is not None)
         return self.r.panel(adjusted)[0] if adjusted is not None else None
 
     def open_home_search(self, upper_bound):
@@ -1549,7 +1584,7 @@ class Sweeper:
         self.search_probe_reason = "search scope or result unreadable"
         if a == "current":
             frame = self.last_im if self.frame_current else self.shot()
-            scene = self.r.screen(frame)
+            scene = self.search_scene(frame)
             if scene == "search":
                 lv, origin, index, count = self.r.panel(frame)
                 if origin is not None and index and count and lv is not None and self.low <= lv <= top:
@@ -1629,7 +1664,7 @@ class Sweeper:
     def restore_search_index(self, scope):
         level, origin, index, budget = scope
         view = self.last_im if self.frame_current else self.shot()
-        screen = self.r.screen(view)
+        screen = self.search_scene(view)
         if screen != "search":
             if screen != "map" or self.open_search(level) != level:
                 return None
@@ -1719,7 +1754,7 @@ class Sweeper:
                     # Opening a card can shift the client's starting point. Read the new scope in
                     # place. Its first result may be the card already read; visited deduplicates it.
                     frame = self.last_im if self.frame_current else self.shot()
-                    if self.r.screen(frame) != "search":
+                    if self.search_scene(frame) != "search":
                         return
                     panel = self.r.panel(frame)
                     if panel[:2] == (level, origin) or panel[0] != level or panel[1] is None:
@@ -1974,8 +2009,7 @@ class Sweeper:
         scrolls_left = 2
         x, y = mob[1]
         for page in range(3):
-            visible = self.r.armies(im)
-            rows = [r for r in visible if ARMY_NAME_TOP <= r["y"] < ARMY_NAME_BOTTOM]
+            rows = self.visible_army_rows(im)
             signature = tuple(normalized(row["name"]) for row in rows)
             if signature in seen_pages:
                 self.log("Army list returned to an already inspected page")
@@ -1991,9 +2025,8 @@ class Sweeper:
                     continue
                 checked.add(name)
                 # A previous selection can move the list even when its quote never settles.
-                row = next((visible_row for visible_row in self.r.armies(im)
-                            if normalized(visible_row["name"]) == name
-                            and ARMY_NAME_TOP <= visible_row["y"] < ARMY_NAME_BOTTOM), None)
+                row = next((visible_row for visible_row in self.visible_army_rows(im)
+                            if normalized(visible_row["name"]) == name), None)
                 if row is None:
                     continue
                 rule, why = self.check_row(row, mob)
@@ -2006,7 +2039,7 @@ class Sweeper:
                 if why:
                     unsuited += why in ("mob level", "mob type")
                     continue
-                selected = self.select_order(im, row["name"], row["y"])
+                selected = self.select_order(im, row["name"])
                 if selected is None:
                     self.cmd[rule["commander"]]["waiting_for"] = "selected army or march preview unreadable"
                     blocked += 1
@@ -2047,8 +2080,8 @@ class Sweeper:
             if best or (included and included <= checked and not auto) or not scrolls_left:
                 break
             visible = self.r.armies(im)
-            names = {r["name"] for r in visible if ARMY_NAME_TOP <= r["y"] < ARMY_NAME_BOTTOM}
-            clipped_top = any(row["y"] < ARMY_NAME_TOP for row in visible)
+            names = {r["name"] for r in visible if self.army_row_band(r["y"]) is not None}
+            clipped_top = any(row["y"] - 8 < ARMY_LIST_TOP for row in visible)
             if page == 0:
                 scroll_up = clipped_top
             if len(names) < 2 and not clipped_top:
@@ -2068,28 +2101,65 @@ class Sweeper:
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
-        im = self.shot()
-        row = next((r for r in self.r.armies(im) if r["name"] == name), None)
-        if row is None:
-            self.log("The army list changed while choosing; not sending")
-            self.tap(BACK, 2)
-            return "error"
-        im = self.select_order(im, name, row["y"])
+        im = self.select_order(im, name)
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
 
     def scroll_armies(self, previous_names, *, up=False):
         high, low = pt(243, 270), pt(243, 565)
+        previous = self.army_list_sample(self.last_im)
         self.swipe(high, low, 380) if up else self.swipe(low, high, 380)
-        return self.wait_for(lambda frame: self.is_army_screen(frame) and
-                             bool({row["name"] for row in self.r.armies(frame)
-                                   if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM}
-                                  - previous_names), limit=3)
+
+        def settled(frame):
+            nonlocal previous
+            sample = self.army_list_sample(frame)
+            stationary = float(cv2.absdiff(previous, sample).mean()) <= 3
+            previous = sample
+            return stationary and self.is_army_screen(frame) and bool(
+                {row["name"] for row in self.visible_army_rows(frame)} - previous_names
+            )
+
+        frame = self.wait_for(settled, limit=3.5)
+        if frame is None:
+            self.log("Army scroll stopped without a settled new row")
+        return frame
+
+    @staticmethod
+    def army_list_sample(frame):
+        """Sample the roster alone so map animation cannot look like a moving list."""
+        h, w = frame.shape[:2]
+        roster = frame[round(fy(ARMY_LIST_TOP) * h):round(fy(790) * h),
+                       round(fx(36) * w):round(fx(429) * w)]
+        return cv2.resize(roster, (96, 144), interpolation=cv2.INTER_AREA)
+
+    @staticmethod
+    def army_row_band(y):
+        """The name, resource stats, and upper card border must fit inside the roster."""
+        top, bottom = y - 8, y + 65
+        return (top, bottom) if ARMY_LIST_TOP <= top and bottom <= ARMY_LIST_BOTTOM else None
+
+    def visible_army_rows(self, frame):
+        return [row for row in self.r.armies(frame) if self.army_row_band(row["y"]) is not None]
+
+    @classmethod
+    def army_row_point(cls, row):
+        """Tap near the name, inside the upper half of the same card."""
+        top, _ = cls.army_row_band(row["y"])
+        return pt(243, top + 50)
+
+    def tap_army_row(self, frame, commander):
+        if not self.is_current_frame(frame):
+            return False
+        matches = [row for row in self.visible_army_rows(frame) if plain(row["name"]) == plain(commander)]
+        if len(matches) != 1:
+            return False
+        self.tap(self.army_row_point(matches[0]), verified_frame=frame)
+        return True
 
     def is_army_screen(self, frame):
         army_screen = getattr(self.r, "army_screen", None)
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
-    def select_order(self, frame, commander, y):
+    def select_order(self, frame, commander):
         if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
             return None
@@ -2100,9 +2170,8 @@ class Sweeper:
             nonlocal reason, names
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
-                return "unreadable"
-            names = [plain(row["name"]) for row in self.r.armies(im)
-                     if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM and self.highlighted(im, row["y"])]
+                return "other"
+            names = [plain(row["name"]) for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
@@ -2119,8 +2188,9 @@ class Sweeper:
         if state == "ready":
             return frame
         previous_highlight = names
-        if state != "pending":
-            self.tap(pt(243, y + 75), verified_frame=frame)
+        if state == "other" or (state != "pending" and not self.tap_army_row(frame, commander)):
+            self.log(f"Army selection stopped for {commander}: exact visible row could not be matched")
+            return None
         resolved = "unreadable"
         samples = 0
 
@@ -2146,8 +2216,7 @@ class Sweeper:
         if not name.strip() or not self.is_army_screen(im) or self.r.sweep_target(im) != (level, list(coordinates)):
             self.log("Dispatch skipped: exact army screen and target could not be matched")
             return "error"
-        selected = [row for row in self.r.armies(im)
-                    if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM and self.highlighted(im, row["y"])]
+        selected = [row for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
         if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
             self.log("Dispatch skipped: highlighted commander could not be matched")
             return "error"
@@ -2234,11 +2303,20 @@ class Sweeper:
         self.journal = journal
 
     def wait_for_screen(self, expected, limit=5):
-        predicate = self.is_army_screen if expected == "armies" else lambda im: self.r.screen(im) == expected
+        predicate = {"armies": self.is_army_screen, "search": self.is_search_screen}.get(expected)
+        if predicate is None:
+            predicate = lambda im: self.r.screen(im) == expected
         frame = self.wait_for(predicate, limit)
         if frame is not None:
             self.observe_scene(frame, expected)
         return frame
+
+    def is_search_screen(self, frame):
+        return self.search_scene(frame) == "search"
+
+    def search_scene(self, frame):
+        panel_ready = getattr(self.r, "mob_search_panel_ready", None)
+        return "search" if panel_ready and panel_ready(frame) else self.r.screen(frame)
 
     def wait_for(self, predicate, limit=5):
         started = time.perf_counter_ns()
@@ -2257,11 +2335,14 @@ class Sweeper:
             if interval > 0:
                 self._sleep(interval)
 
-    @staticmethod
-    def highlighted(im, y):
+    @classmethod
+    def highlighted(cls, im, y):
         """The chosen row has a bright cream border along its left edge."""
+        band = cls.army_row_band(y)
+        if band is None:
+            return False
         h, w = im.shape[:2]
-        c = im[int(fy(y + 20) * h):int(fy(y + 130) * h), max(0, int(fx(44) * w)):int(fx(53) * w)]
+        c = im[int(fy(y + 20) * h):int(fy(band[1]) * h), max(0, int(fx(44) * w)):int(fx(53) * w)]
         return c.size > 0 and float(c.mean(axis=2).max(axis=1).mean()) > 150
 
     # -- battle reports
@@ -2499,7 +2580,7 @@ class Sweeper:
         """Yield every army row on an army list, scrolling down. The row is on screen when yielded."""
         seen = set()
         for _ in range(12):
-            new = [r for r in self.r.armies(self.shot()) if r["y"] < 650 and plain(r["name"]) not in seen]
+            new = [r for r in self.visible_army_rows(self.shot()) if plain(r["name"]) not in seen]
             if not new:
                 return
             for r in new:
@@ -2523,7 +2604,9 @@ class Sweeper:
         reserves = {}
         if self.open_army_screen():
             for r in self.each_army():
-                self.tap(pt(243, r["y"] + 75), 2)
+                if not self.tap_army_row(self.last_im, r["name"]):
+                    continue
+                self.wait(2)
                 im = self.shot()
                 a = armies.setdefault(r["name"], {"level": r["level"], "stamina": None, "power": r["power"]})
                 a["in_city"] = True
@@ -2550,9 +2633,9 @@ class Sweeper:
         if not self.open_army_screen():
             return "could not open the army screen"
         row = next((r for r in self.each_army() if plain(r["name"]) == plain(who)), None)
-        if row is None:
+        if row is None or not self.tap_army_row(self.last_im, who):
             return "not in the city"
-        self.tap(pt(243, row["y"] + 75), 2)
+        self.wait(2)
         self.tap(OUTFIT, 4)
         im = self.shot()
         slots, _, cap = self.r.outfit(im)

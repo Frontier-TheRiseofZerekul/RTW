@@ -468,6 +468,57 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.go_anchor("home"))
         self.assertEqual(self.device.taps, [s.HOME_CENTER, s.HOME_CENTER])
 
+    def test_open_search_reuses_the_verified_frame_that_reaches_requested_level(self):
+        self.reader.find_text = lambda frame, pattern, box: (210, 80)
+        self.reader.panel = lambda frame: (
+            39 if frame == "initial search" else 40, FIXTURE_HOME, None, None
+        )
+        self.reader.mob_search_panel_ready = lambda frame: frame == "adjusted search"
+        self.bot.wait_for_screen = Mock(return_value="initial search")
+        observations = iter(("mob menu", "adjusted search"))
+
+        def observe(predicate, limit=5):
+            frame = next(observations)
+            return frame if predicate(frame) else None
+
+        self.bot.wait_for = Mock(side_effect=observe)
+        self.assertEqual(self.bot.open_search(40), 40)
+        self.assertEqual(self.bot.wait_for.call_count, 2)
+        self.assertEqual(self.device.taps, [s.SEARCH, s.MOBS, s.PLUS])
+
+    def test_fast_search_screen_requires_both_exact_caption_and_scope(self):
+        reader = object.__new__(s.Reader)
+        reader.read = Mock(return_value=[("Search for", 390, 240), ("wandering troops", 412, 275)])
+        reader.panel = Mock(return_value=(40, FIXTURE_HOME, 2, 5))
+        self.assertTrue(reader.mob_search_panel_ready(None))
+        reader.panel.return_value = (40, None, 2, 5)
+        self.assertFalse(reader.mob_search_panel_ready(None))
+        reader.read.return_value = [("Search for resources", 390, 240)]
+        reader.panel.return_value = (40, FIXTURE_HOME, 2, 5)
+        self.assertFalse(reader.mob_search_panel_ready(None))
+        self.assertEqual(reader.panel.call_count, 2)
+
+    def test_verified_search_panel_advances_without_reopening_or_recapturing_it(self):
+        current = (40, FIXTURE_HOME, 2, 5)
+        following = (40, FIXTURE_HOME, 3, 5)
+        self.device.frame = current
+        self.bot.shot()
+        self.reader.panel = lambda frame: frame
+        self.reader.mob_search_panel_ready = lambda frame: frame == current
+        self.reader.screen = Mock(side_effect=AssertionError("unexpected generic scene read"))
+        self.bot.open_search = Mock(side_effect=AssertionError("unexpected reopen"))
+        tap = self.device.tap
+
+        def advance(*at):
+            tap(*at)
+            if at == s.GO:
+                self.device.frame = following
+
+        self.device.tap = advance
+        self.assertEqual(self.bot.restore_search_index(following), following)
+        self.assertEqual(self.device.taps, [s.GO])
+        self.assertEqual(self.bot.capture_count, 2)
+
     def test_army_selection_accepts_a_fresh_highlight_after_one_stale_capture(self):
         self.bot.is_army_screen = lambda frame: frame in ("before tap", "stale", "selected")
         self.reader.armies = lambda _frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
@@ -486,9 +537,89 @@ class SweepTests(unittest.TestCase):
 
         self.bot.wait_for = wait
         self.device.frame = "before tap"
-        self.assertEqual(self.bot.select_order(self.bot.shot(), ROW["name"], ROW["y"]), "selected")
+        self.assertEqual(self.bot.select_order(self.bot.shot(), ROW["name"]), "selected")
         self.assertEqual(captures, ["stale", "selected"])
-        self.assertEqual(self.device.taps, [s.pt(243, ROW["y"] + 75)])
+        self.assertEqual(self.device.taps, [s.pt(243, 172)])
+
+    def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
+        before = np.zeros((360, 640, 3), dtype=np.uint8)
+        moving = before.copy()
+        moving[159:239, 15:190] = 170
+        settled = np.roll(moving, -43, axis=0)
+        frames = iter((moving, settled, settled + 2))
+        self.device.frame = before
+        self.bot.shot()
+        self.device.swipe = Mock()
+        self.bot.is_army_screen = lambda frame: True
+        self.reader.armies = Mock(return_value=[{**ROW, "y": 292}])
+        self.bot.highlighted = lambda frame, y: False
+
+        def wait(predicate, limit):
+            for frame in frames:
+                self.assertEqual(self.device.taps, [])
+                self.device.frame = frame
+                captured = self.bot.shot()
+                if predicate(captured):
+                    return captured
+            return None
+
+        self.bot.wait_for = wait
+        fresh = self.bot.scroll_armies({"Another commander"})
+        self.assertTrue(np.array_equal(fresh, settled + 2))
+        self.reader.armies.assert_called_once()
+        self.assertIs(self.reader.armies.call_args.args[0], fresh)
+        self.bot.wait_for = lambda predicate, limit: None
+        self.assertIsNone(self.bot.select_order(fresh, ROW["name"]))
+        self.assertEqual(self.device.taps, [s.pt(243, 334)])
+        self.assertNotIn("pending", self.journal())
+
+    def test_army_selection_does_not_tap_an_ambiguous_current_row(self):
+        self.reader.armies = lambda frame: [ROW, {**ROW, "y": 315}]
+        self.bot.highlighted = lambda frame, y: False
+        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"]))
+        self.assertEqual(self.device.taps, [])
+
+    def test_complete_bottom_row_can_dispatch_without_scrolling(self):
+        bottom = {**ROW, "y": 685}
+        self.reader.armies = lambda frame: [
+            {**ROW, "name": "Clipped above", "y": 112},
+            bottom,
+            {**ROW, "name": "Clipped below", "y": 761},
+        ]
+        selected = False
+        self.bot.highlighted = lambda frame, y: selected and y == bottom["y"]
+        self.device.swipe = Mock()
+        self.device.frame = "map"
+        tap = self.device.tap
+
+        def select_bottom(*at):
+            nonlocal selected
+            tap(*at)
+            if at == s.pt(243, 727):
+                selected = True
+
+        self.device.tap = select_bottom
+        self.assertEqual(self.bot.visible_army_rows("armies"), [bottom])
+        self.assertEqual(self.bot.try_send(MOB), "pending")
+        self.assertEqual(self.device.taps, [s.SWEEP, s.pt(243, 727), s.SEND])
+        self.device.swipe.assert_not_called()
+        self.assertEqual(self.journal()["pending"]["commander"], ROW["name"])
+
+    def test_icon_merged_three_digit_stamina_needs_matching_digits_crop(self):
+        reader = object.__new__(s.Reader)
+        reader.crops = {}
+        reader.ocr_seconds = reader.ocr_calls = 0
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        reader.read = Mock(return_value=[("Dáin Ironfoot", 159, 685), ("4150", 392, 720)])
+        reader.ocr = Mock(return_value=SimpleNamespace(txts=("150",), scores=(.99,)))
+        self.assertEqual(reader.armies(frame)[0]["stamina"], 150)
+        self.assertEqual(reader.armies(frame)[0]["stamina"], 150)
+        self.assertEqual(reader.ocr.call_count, 1)
+        for text, score in (("130", .99), ("150", .85), ("50", .99)):
+            with self.subTest(text=text, score=score):
+                reader.crops.clear()
+                reader.ocr.return_value = SimpleNamespace(txts=(text,), scores=(score,))
+                self.assertIsNone(reader.armies(frame)[0]["stamina"])
 
     def test_unreadable_new_order_cannot_dispatch_a_preselection_frame(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
@@ -511,12 +642,12 @@ class SweepTests(unittest.TestCase):
             return None
 
         self.bot.wait_for = wait
-        self.assertIsNone(self.bot.select_order(previous, "Isildur", 315))
-        self.assertIsNone(self.bot.select_order(previous, "Balin", 130))
+        self.assertIsNone(self.bot.select_order(previous, "Isildur"))
+        self.assertIsNone(self.bot.select_order(previous, "Balin"))
         self.assertEqual(self.bot.commit_dispatch(previous, MOB, "Balin", 279), "error")
         self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Balin", 279), "error")
         self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Isildur", 279), "error")
-        self.assertEqual(self.device.taps, [s.pt(243, 315 + 75)])
+        self.assertEqual(self.device.taps, [s.pt(243, 357)])
         self.assertNotIn("pending", self.journal())
 
     def test_mutation_cannot_execute_without_the_latest_verified_frame(self):
@@ -559,7 +690,7 @@ class SweepTests(unittest.TestCase):
         self.reader.order = lambda frame: (True, 279, 20) if frame == "balin selected" else (True, None, None)
         self.bot.travel_observations["isildur", *MOB[1]] = 200, self.now
         self.bot.leave_known_screen = lambda frame: None
-        choose_balin, choose_isildur = s.pt(243, 205), s.pt(243, 390)
+        choose_balin, choose_isildur = s.pt(243, 172), s.pt(243, 357)
         tap = self.device.tap
 
         def tap_without_balin_transition(*coords):
