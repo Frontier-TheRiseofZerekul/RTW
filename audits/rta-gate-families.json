@@ -1,12 +1,74 @@
 [
   {
+    "id": "unrestricted-heal-derived-gauge",
+    "scope": "^maintenance_live\\.py:GameMaintenance\\.(observe_heal|heal_receipt)",
+    "condition": "observed_weight|displayed_weight|treatment_command_units|complete_at_end|full wounded roster|wounded roster uses",
+    "disposition": "remove",
+    "basis": "Native enabled Treat and exact displayed payable quote are the authority for unrestricted Select All. No derived roster gauge equality.",
+    "evidence": "9a0dc85 actual Apache Apothecary visit was refused at 10.04 vs native 10.05 and exited without a submission.",
+    "regression": "New live native Select All receipt and an offline 10.04 vs 10.05 counterexample still required.",
+    "starvation": "Optional heal is blocked and its scroll can consume sweep time."
+  },
+  {
+    "id": "affordable-heal-estimators",
+    "scope": "^maintenance_live\\.py:GameMaintenance\\.fit_affordable_treatment",
+    "condition": "divmod|remainder|sum\\(|full_grain|prices",
+    "disposition": "diagnostic",
+    "basis": "Per-unit arithmetic may choose a candidate. Only actual final native enabled cost and user grain limit govern submission.",
+    "evidence": "Current path refuses nonintegral measured per-unit costs and a reconstructed full quote that differs.",
+    "regression": "Existing affordable-heal test covers exact linear costs. Nonlinear and rounding alternatives need focused assertions.",
+    "starvation": "Can block affordable partial healing."
+  },
+  {
+    "id": "native-refill-estimated-receipt",
+    "scope": "^maintenance_flow\\.py:(confirmation|native_refill_preview|valid_intent)$",
+    "condition": "max_gain|maximum|exposures|spare|troops < capacity",
+    "disposition": "diagnostic",
+    "basis": "The counter records actual named troop gain. Preserve explicit protected reserves or caps on the pre-action path using native evidence.",
+    "evidence": "8f57a4c replaces post-action estimated gain rejection with an evidence flag. Preliminary capacity/reserve estimates still reviewed.",
+    "regression": "test_native_refill_receipt_keeps_game_readback_even_above_internal_estimate; existing wrong commander and unchanged count negatives.",
+    "starvation": "False pending receipt blocks the affected commander and can delay other work."
+  },
+  {
+    "id": "training-stock-and-timer",
+    "scope": "^maintenance_live\\.py:GameMaintenance\\.training_receipt$",
+    "condition": "training_stock_before|matched_timer|remaining_seconds|reserve_near",
+    "disposition": "recover",
+    "basis": "Bind the native queue, troop and selected quantity. Stock changes from other queues and adjacent timer ticks do not disprove acceptance.",
+    "evidence": "Exact fixed stock and timer equality remain in 9a0dc85. The stopped run has one pending upper-left training intent.",
+    "regression": "Wrong queue and wrong troop tests exist. Independent stock gain / one-tick skew acceptance is open.",
+    "starvation": "An accepted queue may stay unresolved and defer future training."
+  },
+  {
+    "id": "recall-native-payment-and-timer",
+    "scope": "^(maintenance_flow\\.py:recall_preview|maintenance_flow\\.py:confirmation|maintenance_live\\.py:GameMaintenance\\.(inspect_recall|inspect_recall_offer))$",
+    "condition": "duration_seconds|max_.*gem|gems_owned|return|remaining_seconds|owned_before",
+    "disposition": "retain",
+    "basis": "Use the actual per-item or exact gem quote and native returning route. Server time advances independently of estimated item savings.",
+    "evidence": "Owned-first and separate gem policy are modeled. Real picker/payment adapter and verified timer/receipt are open.",
+    "regression": "test_instant_recall_uses_owned_items_first_and_checks_gems_independently plus live qualification still needed.",
+    "starvation": "Recall must stay optional and must not claim a verified spend without native evidence."
+  },
+  {
+    "id": "nested-watchdog-yield",
+    "scope": "^sweeper\\.py:Sweeper\\.(watch_screen|refresh_stalled_workflow|workflow_check_at|wait_for|nap|nap_until_work|run_continuous)$",
+    "condition": "10|WorkflowRecheckRequired|workflow|time|sleep",
+    "disposition": "recover",
+    "basis": "The ten-second read resumes actual scheduler decisions at safe boundaries. It cannot consume an unresolved receipt or replay a mutation.",
+    "evidence": "Canonical 9a0dc85 refreshed at second 10 but stayed in old wait until 16. Independent f39d4e4 yielded at 10 in the same fixture.",
+    "regression": "test_workflow_watchdog_reschedules_after_a_focused_target_disappears and protected receipt test.",
+    "starvation": "Repeated stale polling starves every otherwise eligible action."
+  },
+  {
     "id": "sweep-caps",
     "scope": "^sweeper\\.py:Sweeper\\.(cap_reason|start_session|session)$",
     "basis": "Explicit user policy only",
     "effect": "Configured stamina, duration or outcomes may end new sweep dispatch.",
     "action": "Absent and null remain unlimited. Scope configured caps to the affected mutation and keep exact in-flight reports.",
     "evidence": "41587d8 replay: reserved 80 plus 10 passes with absent/null, fails with explicit limit 20.",
-    "starvation": "Global for new sweeps only when configured."
+    "starvation": "Global for new sweeps only when configured.",
+    "disposition": "retain",
+    "regression": "test_policy explicit session limits and test_sweeper omitted cap cases"
   },
   {
     "id": "encounter-roster",
@@ -15,7 +77,9 @@
     "effect": "Can reject an entire auto plan or skip an individual commander and target before a valid native quote.",
     "action": "Require only authoritative readiness and explicit rules. Exclusions win. Keep legacy opt-in behavior visible. Make omitted limits unlimited where user has asked. Remove redundant required knobs for safe native configurations.",
     "evidence": "069806a focused policy cases exist. Real run used null counts, Unrestricted and explicit minimum troops. Omitted minimum and legacy default still need replay.",
-    "starvation": "Plan validation globally pauses; a valid rule rejection must stay per commander or target."
+    "starvation": "Plan validation globally pauses; a valid rule rejection must stay per commander or target.",
+    "disposition": "retain",
+    "regression": "test_policy roster exclusions, difficulty overrides and candidate mob restrictions"
   },
   {
     "id": "historical-risk-and-score",
@@ -24,7 +88,9 @@
     "effect": "Optional loss, evidence and score gates can exhaust candidates or prevent first sweep; scoring mode exits on empty scans.",
     "action": "Apply only selected rules. Display no comparable evidence, and respect user policy. With scoring active, wait for a legitimate retry or new evidence rather than terminate continuous mode.",
     "evidence": "Existing policy tests cover insufficient and verified samples. Exact scoring terminal path inspected.",
-    "starvation": "May consume all candidates or terminate continuous mode."
+    "starvation": "May consume all candidates or terminate continuous mode.",
+    "disposition": "recover",
+    "regression": "test_policy sparse historical evidence and exact historical score cases"
   },
   {
     "id": "search-result-and-scope",
@@ -33,7 +99,9 @@
     "effect": "Rejects results, changes scope, blocks a coordinate or delays retry. Repeated recentering can hide unexamined targets.",
     "action": "Advance the native cursor; bind skips to exact target or a verified list generation. Resume cursor after interruptions. Do not require precise home equality for an authorized local scope unless the user set it.",
     "evidence": "f20138b recorded 11 focus waits. 41587d8 replay reproduced stale same-index skip; 069806a advances repeated occupied coordinates.",
-    "starvation": "Can exhaust all nearby results or stall repeated search."
+    "starvation": "Can exhaust all nearby results or stall repeated search.",
+    "disposition": "recover",
+    "regression": "test_sweeper test_a_repeated_physical_mob_does_not_hide_a_later_distinct_result in 22983e6"
   },
   {
     "id": "army-preview-and-dispatch",
@@ -42,7 +110,9 @@
     "effect": "Skips a row, releases an unsent reservation, journals one Send or marks an ambiguous effect.",
     "action": "Keep one same-generation authoritative quote and intent. Never replay uncertain Send. Retry only when the observation changes; inspect later eligible rows first.",
     "evidence": "f20138b wrong highlight refused, three swipes. Existing exact render/quote and response-loss tests. CLI correction does not change these gates.",
-    "starvation": "Per pair or commander unless all inputs are unsafe, no duplicate."
+    "starvation": "Per pair or commander unless all inputs are unsafe, no duplicate.",
+    "disposition": "retain",
+    "regression": "test_sweeper wrong target/commander and stale/current quote cases"
   },
   {
     "id": "completion-and-engagement",
@@ -51,7 +121,9 @@
     "effect": "Expired orders or missing receipts can occupy all slots and hide new battle rounds. Timeouts must not release reservations by themselves.",
     "action": "Separate engaged/returning/outbound. Schedule battle reads independent of available slots. Bind each exact round, preserve affected reservations and make independent work available.",
     "evidence": "41587d8 replay: no busy inspection when all slots occupied; report window blocks stationary Draw. Combat timer reader verified on recorded frames.",
-    "starvation": "Current global reconciliation can block every new sweep."
+    "starvation": "Current global reconciliation can block every new sweep.",
+    "disposition": "recover",
+    "regression": "test_sweeper draw, exclusive portraits and current matched report cases; new rail next-round at ea383bb"
   },
   {
     "id": "cycle-and-maintenance-admission",
@@ -60,7 +132,9 @@
     "effect": "May halt for missing adapter or pending maintenance, and timing can preempt or starve current completion.",
     "action": "One bounded idle visit; protect the same next confirmed battle event including engagement. Scope pending resources, queue and commander. Permit already compliant troops when exact evidence exists.",
     "evidence": "36ebc00 missing adapter terminal replay; 41587d8 maintenance admitted two seconds before verified next combat round.",
-    "starvation": "Explicit global stops for optional lanes remain in current code."
+    "starvation": "Explicit global stops for optional lanes remain in current code.",
+    "disposition": "recover",
+    "regression": "test_sweeper unavailable maintenance does not block other work and watchdog rescheduling at f39d4e4"
   },
   {
     "id": "pause-lock-source",
@@ -69,7 +143,9 @@
     "effect": "Can stop all mutation on wrong source/instance or lock conflict; live update invalidates runner.",
     "action": "Keep one device authority, pause, identity and exact source. Make connectivity error distinct from source drift, and avoid letting a lock in one checkout imply an independent session can share the device.",
     "evidence": "Existing source revision/observer/lock fixture tests. Do not change the user's latest revision requirement without a decision.",
-    "starvation": "Whole run justified for source/device/ownership, otherwise defer as scoped."
+    "starvation": "Whole run justified for source/device/ownership, otherwise defer as scoped.",
+    "disposition": "retain",
+    "regression": "test_sweeper stale plan, stop flag, pinned revision, one-lock and uninvoked Send cases"
   },
   {
     "id": "cli-and-startup",
@@ -78,7 +154,9 @@
     "effect": "Can reject startup, load a different plan, stop after one action, or require optional mode flags.",
     "action": "Normal and dry-run accept explicit plan. Qualified maintenance configuration should work through normal launcher or show an exact absent adapter. Keep qualification-only routes narrow.",
     "evidence": "CLI fix commit and four focused offline tests. Existing published-source negative still passes. Live standard GUI execution not checked.",
-    "starvation": "Can prevent all work or silently omit optional lanes."
+    "starvation": "Can prevent all work or silently omit optional lanes.",
+    "disposition": "retain",
+    "regression": "test_sweeper explicit plan selection and current stable startup cases"
   },
   {
     "id": "launcher-and-examples",
@@ -87,7 +165,9 @@
     "effect": "Form serializes typed values, enables/deactivates modes or makes restrictive example plan look like a default.",
     "action": "Display effective path, pause state, optional capabilities and documented limits; retain any user-selected plan.",
     "evidence": "Readback of GUI argument builder, example caps and actual paused excludes-only default. Existing launcher model tests.",
-    "starvation": "Can select a plan with no sweep or omit adapters."
+    "starvation": "Can select a plan with no sweep or omit adapters.",
+    "disposition": "retain",
+    "regression": "test_launcher effective config, blank optional limits and launch argument cases"
   },
   {
     "id": "validation",
@@ -96,7 +176,9 @@
     "effect": "Rejects a bad edit or incompatible plan before game input.",
     "action": "Reject malformed data. Do not require defaults with no semantic purpose. Report exact field and affected lane. Keep intentional pause and exclusion strict.",
     "evidence": "Existing validator tests plus forced CLI missing-plan read. Remaining arbitrary ranges are inventoried.",
-    "starvation": "Malformed shared control can pause whole run; optional-lane omissions should not invalidate safe sweeping."
+    "starvation": "Malformed shared control can pause whole run; optional-lane omissions should not invalidate safe sweeping.",
+    "disposition": "retain",
+    "regression": "test_policy and test_maintenance_flow explicit option/schema mismatch cases"
   },
   {
     "id": "game-transport",
@@ -105,7 +187,9 @@
     "effect": "May refuse capture or input, switch fallback, or cause an uncertain mutation.",
     "action": "Use supported transport, preserve exact frame identity, bound retries by readiness, never replay uncertain input. Keep local connection scope.",
     "evidence": "Recorded f20138b raw p50 990 ms; native alternatives qualified separately. No new live transport test in this review.",
-    "starvation": "Global if no authoritative observation or authenticated input; fallback can be lane-local."
+    "starvation": "Global if no authoritative observation or authenticated input; fallback can be lane-local.",
+    "disposition": "recover",
+    "regression": "test_sweeper loss of device Send response and test_window_capture stale frame cases"
   },
   {
     "id": "screen-recognition",
@@ -114,7 +198,9 @@
     "effect": "Unknown or wrong screen/quote blocks unsafe actions; narrow readers may cause avoidable false negatives.",
     "action": "Replay exact frame plus near misses. Use scene-specific cheap evidence and bounded fresh fallback. Only use named aliases from verified UI as part of shared recognition.",
     "evidence": "f20138b frames plus 41587d8 timer reader replay. Individual row tests are uneven; no claim every OCR branch is qualified.",
-    "starvation": "Default scoped to subject/screen; global only when no safe surface can be established."
+    "starvation": "Default scoped to subject/screen; global only when no safe surface can be established.",
+    "disposition": "recover",
+    "regression": "Exact unknown/wrong panel, stale quote, canvas capture and native control fixtures"
   },
   {
     "id": "maintenance-selection",
@@ -123,7 +209,9 @@
     "effect": "May defer refill, training, treatment, levy or speedup. Minimum batches and spend guards are per task.",
     "action": "Use native authoritative choices and exact resource bounds. Partial treatment should use largest affordable supported quote. Defer unaffected work independently.",
     "evidence": "Existing calculation/receipt tests and earlier verified heal, not proof of maximum partial across all roster mixes.",
-    "starvation": "Whole sweep must continue unless it actually needs the failed refill."
+    "starvation": "Whole sweep must continue unless it actually needs the failed refill.",
+    "disposition": "retain",
+    "regression": "test_maintenance_flow selected type, named command, exact approved quote and reserves"
   },
   {
     "id": "maintenance-intent",
@@ -132,7 +220,9 @@
     "effect": "Pending work currently occupies a shared lane; force-qualified queue/subject ownership before spending.",
     "action": "Keep precise reservations and one receipt. Treat unsupported kind differently from unknown effect. Retry observation on due events without duplicate submit.",
     "evidence": "Existing lost result and wrong quote fixtures. Same-binding missing-adapter sweep/return regression reproduced.",
-    "starvation": "Should only affect subject/resource dependencies."
+    "starvation": "Should only affect subject/resource dependencies.",
+    "disposition": "retain",
+    "regression": "test_maintenance_flow resume receipt deduplication and no replay"
   },
   {
     "id": "maintenance-ui",
@@ -141,7 +231,9 @@
     "effect": "May fail to start, fail to leave a draft, skip an available unit, or fail confirmation.",
     "action": "Use exact quote and known rollback exit. Cool down failed task; avoid stale preflight global stop. Share scene recognizers, no individual workaround.",
     "evidence": "f20138b map recovery; native draft and receipt fixture coverage. No unsupported live write claim.",
-    "starvation": "Global only when no verified safe route after bounded recovery."
+    "starvation": "Global only when no verified safe route after bounded recovery.",
+    "disposition": "recover",
+    "regression": "test_maintenance_live exact quote, named job and wrong-screen regressions"
   },
   {
     "id": "troop-catalog-and-planning",
@@ -150,7 +242,9 @@
     "effect": "Unknown troop cost or infeasible policy blocks verified refill for that commander.",
     "action": "Resolve inventory and exact capacity per subject. Leave independent verified armies eligible.",
     "evidence": "Existing ratio and reserve fixtures. Actual automatic refill write still unqualified in baseline.",
-    "starvation": "Per commander only."
+    "starvation": "Per commander only.",
+    "disposition": "diagnostic",
+    "regression": "test_troop_roster and test_maintenance_flow named alias/quantity behavior"
   },
   {
     "id": "observer-and-evidence",
@@ -159,7 +253,9 @@
     "effect": "Can stop observed runs, refuse trace publication or discard old retained frames.",
     "action": "Fail closed for required evidence gaps; avoid treating optional profiling as gameplay prerequisite. Keep bounded evidence and explicit capture gaps.",
     "evidence": "Observer overflow, pre/post mutation exception and retained evidence tests already exist. Latest live trace recorded.",
-    "starvation": "May halt an observed qualification, but ordinary runner need not require optional diagnostics."
+    "starvation": "May halt an observed qualification, but ordinary runner need not require optional diagnostics.",
+    "disposition": "diagnostic",
+    "regression": "test_observe_runner 17 cases in 1f9701d including real monitor tick and clip simulation"
   },
   {
     "id": "sweep-shared-readiness",
@@ -168,7 +264,9 @@
     "effect": "May skip/defer a candidate, exit a decision, or update status. Entry in register alone does not prove it is restrictive.",
     "action": "Use verified safe state, shared recovery, and task-local backoff. Explicit permission and positive evidence remain required.",
     "evidence": "Static inventory and named reproductions in the main audit. Branches without direct evidence remain unverified.",
-    "starvation": "Inspect caller and exact trigger before escalating."
+    "starvation": "Inspect caller and exact trigger before escalating.",
+    "disposition": "recover",
+    "regression": "test_sweeper outer idle and protected native transition yield at f39d4e4"
   },
   {
     "id": "other-runtime",
@@ -177,6 +275,8 @@
     "effect": "Applies at packaging/load or within a supporting path.",
     "action": "Keep documented dependencies and disclose relevant defaults.",
     "evidence": "Mechanically indexed only unless called out separately.",
-    "starvation": "Depends on caller."
+    "starvation": "Depends on caller.",
+    "disposition": "diagnostic",
+    "regression": "Mechanically indexed support code. Row-level behavior has not all been replayed."
   }
 ]

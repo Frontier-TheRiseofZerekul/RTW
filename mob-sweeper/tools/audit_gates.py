@@ -14,7 +14,7 @@ RUNTIME_PREFIX = "mob-sweeper/"
 SCOPED_CALLS = {
     "action_allowed", "add_argument", "add_mutually_exclusive_group", "check_control", "compare_digest",
     "error", "exit", "getenv", "globs", "getmember", "getmembers", "input", "is_current_frame", "locking",
-    "nap", "nap_until_work", "range", "runner_lock", "set_defaults", "sleep", "tap", "swipe",
+    "_sleep", "join", "nap", "nap_until_work", "poll", "range", "runner_lock", "set_defaults", "sleep", "tap", "swipe",
     "validate_config", "validate_plan", "wait", "wait_for", "wait_for_screen", "watch_screen",
 }
 LIMIT_KW = {"default", "limit", "maxlen", "max_attempts", "required", "timeout"}
@@ -47,7 +47,7 @@ def runtime_file(path):
         not relative.name.startswith(("test_", "benchmark_"))
         or relative.suffix in {".bat", ".cmd", ".ps1", ".cpp", ".h"}
         or relative.name in {"config.example.json", "plan.example.json", "plan.expanded.example.json",
-                             "requirements.txt"}
+                             "requirements.txt", "troop_catalog.test5.json"}
     )
 
 
@@ -147,6 +147,13 @@ class Inventory(ast.NodeVisitor):
 
     visit_TryStar = visit_Try
 
+    def visit_With(self, node):
+        self.add(node, "context manager", ", ".join(render(item.context_expr) for item in node.items),
+                 statement_heads(node.body))
+        self.generic_visit(node)
+
+    visit_AsyncWith = visit_With
+
     def visit_ExceptHandler(self, node):
         handler = render(node.type) or "any exception"
         self.add(node, "exception", handler, statement_heads(node.body))
@@ -224,15 +231,20 @@ def collect(revision):
 
 def policy_for(row, rules):
     key = f"{row[0].removeprefix(RUNTIME_PREFIX)}:{row[3]}"
-    return next(rule["id"] for rule in rules if re.search(rule["scope"], key))
+    context = " ".join(row[4:])
+    return next(rule for rule in rules if re.search(rule["scope"], key)
+                and re.search(rule.get("condition", ""), context))
 
 
 def export(rows, rules):
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter="\t", lineterminator="\n")
-    writer.writerow(("file", "line", "column", "scope", "kind", "trigger", "direct_effect", "review_family"))
+    writer.writerow(("file", "line", "column", "scope", "kind", "trigger", "direct_effect", "review_family",
+                     "disposition", "rationale", "effect_on_sweeping", "evidence", "regression"))
     for row in rows:
-        writer.writerow((*row, policy_for(row, rules)))
+        rule = policy_for(row, rules)
+        writer.writerow((*row, rule["id"], rule["disposition"], rule["basis"], rule["starvation"],
+                         rule["evidence"], rule["regression"]))
     return output.getvalue()
 
 
@@ -256,7 +268,7 @@ def main():
             output.write(content)
     print(f"{revision} | {len(rows)} records | {len({row[0] for row in rows})} runtime files")
     print(json.dumps(dict(sorted(Counter(row[4] for row in rows).items()))))
-    print(json.dumps(dict(sorted(Counter(policy_for(row, rules) for row in rows).items()))))
+    print(json.dumps(dict(sorted(Counter(policy_for(row, rules)["id"] for row in rows).items()))))
 
 
 if __name__ == "__main__":
