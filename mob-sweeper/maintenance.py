@@ -3,7 +3,7 @@ from decimal import Decimal
 from math import isfinite
 
 from control import fields, integer, text
-from policy import counts, enabled, normalized, troop_key
+from policy import counts, enabled, normalized, troop_counts, troop_key
 
 
 TROOP_FIELDS = {"include", "exclude", "manual", "auto_fill", "reserves", "global_reserve"}
@@ -18,20 +18,18 @@ def troop_policy(raw):
             raise ValueError(f"troops.{key} must be an array")
         for name in collection:
             text(name, f"troops.{key}")
-        names[key] = {normalized(name) for name in collection}
+        names[key] = {troop_key(name) for name in collection}
         if len(names[key]) != len(collection):
             raise ValueError(f"troops.{key} repeats a troop type")
     enabled(raw.get("auto_fill", False), "troops.auto_fill")
     for key in ("manual", "reserves"):
-        counts(raw.get(key, {}), f"troops.{key}")
-        if len({normalized(name) for name in raw.get(key, {})}) != len(raw.get(key, {})):
-            raise ValueError(f"troops.{key} repeats a troop type")
+        troop_counts(raw.get(key, {}), f"troops.{key}")
     if names["include"] & names["exclude"]:
         raise ValueError("included and excluded troop types overlap")
     manual = raw.get("manual", {})
-    if any(normalized(name) in names["exclude"] for name in manual):
+    if any(troop_key(name) in names["exclude"] for name in manual):
         raise ValueError("manual allocation uses an excluded troop")
-    if any(count == 0 and normalized(name) in names["include"] for name, count in manual.items()):
+    if any(count == 0 and troop_key(name) in names["include"] for name, count in manual.items()):
         raise ValueError("required troops must have a positive allocation")
     integer(raw.get("global_reserve", 0), 0, 1_000_000_000, "troops.global_reserve")
 
@@ -39,16 +37,14 @@ def troop_policy(raw):
 def troop_override(base, override):
     merged = {**base, **override}
     for key in ("include", "exclude"):
-        combined = {normalized(name): name for name in (*base.get(key, []), *override.get(key, []))}
+        combined = {troop_key(name): name for name in (*base.get(key, []), *override.get(key, []))}
         merged[key] = list(combined.values())
-    reserves = {normalized(name): count for name, count in base.get("reserves", {}).items()}
-    for name, count in override.get("reserves", {}).items():
-        key = normalized(name)
-        reserves[key] = max(count, reserves.get(key, 0))
+    reserves = troop_counts(base.get("reserves", {}), "troops.reserves")
+    for name, count in troop_counts(override.get("reserves", {}), "troop override reserves").items():
+        reserves[name] = max(count, reserves.get(name, 0))
     merged["reserves"] = reserves
-    merged["manual"] = {normalized(name): count
-                        for rules in (base.get("manual", {}), override.get("manual", {}))
-                        for name, count in rules.items()}
+    merged["manual"] = {**troop_counts(base.get("manual", {}), "troops.manual"),
+                        **troop_counts(override.get("manual", {}), "troop override manual")}
     merged["global_reserve"] = max(base.get("global_reserve", 0), override.get("global_reserve", 0))
     troop_policy(merged)
     return merged
@@ -194,23 +190,21 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
     troop_policy(policy)
     integer(capacity, 1, 100_000, "verified army command capacity")
     integer(refill_remaining, 0, 1_000_000, "remaining refill budget")
-    counts(army, "current army")
-    counts(stock, "stock")
-    counts(command_cost, "command cost")
-    eligible = {normalized(name) for name in eligible}
-    army, stock, command_cost = (
-        {normalized(name): count for name, count in mapping.items()} for mapping in (army, stock, command_cost))
-    include, exclude = ({normalized(name) for name in policy.get(key, [])} for key in ("include", "exclude"))
+    army = troop_counts(army, "current army")
+    stock = troop_counts(stock, "stock")
+    command_cost = troop_counts(command_cost, "command cost")
+    eligible = {troop_key(name) for name in eligible}
+    include, exclude = ({troop_key(name) for name in policy.get(key, [])} for key in ("include", "exclude"))
     if exclude & {name for name, number in army.items() if number}:
         raise ValueError("existing army contains an excluded troop; no automatic replacement")
-    floors = {normalized(name): count for name, count in policy.get("reserves", {}).items()}
+    floors = troop_counts(policy.get("reserves", {}), "troop reserves")
     available = {name: max(0, count - floors.get(name, 0)) for name, count in stock.items()
                  if name in eligible and name not in exclude and command_cost.get(name, 0) > 0}
     if any(name not in command_cost or command_cost[name] <= 0 for name, count in army.items() if count):
         raise ValueError("unverified command cost for existing troops")
     left = capacity - sum(count * command_cost.get(name, 0) for name, count in army.items())
     budget = min(refill_remaining, max(0, sum(stock.values()) - policy.get("global_reserve", 0)))
-    manual = {normalized(name): count for name, count in policy.get("manual", {}).items()}
+    manual = troop_counts(policy.get("manual", {}), "manual troop allocation")
     target = dict(manual)
     for name in include:
         target[name] = max(1, target.get(name, 0))
@@ -232,16 +226,24 @@ def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refil
     if not policy.get("auto_fill") or not left:
         return increments
 
+    candidates = {name: min(amount, budget, left // command_cost[name]) for name, amount in available.items()
+                  if name not in manual and amount and budget and command_cost[name] <= left}
+    if len(candidates) == 1:
+        name, available_units = next(iter(candidates.items()))
+        needed, remainder = divmod(left, command_cost[name])
+        if not remainder and needed <= available_units:
+            increments[name] = increments.get(name, 0) + needed
+            return increments
+    if len(candidates) <= 1:
+        raise ValueError("eligible reserve troops cannot fill the exact remaining capacity")
+
     # Bounded knapsack in integer command units. Store the fewest reserve troops used
     # for each reachable capacity so an exact solution can respect the global floor.
     # Immutable predecessor chains avoid reusing a bundle during reconstruction.
     empty = (0, None)
     best = [None] * (left + 1)
     best[0] = empty
-    for name, amount in sorted(available.items()):
-        if name in manual:
-            continue
-        remaining = min(amount, budget, left // command_cost[name])
+    for name, remaining in sorted(candidates.items()):
         size = 1
         while remaining:
             take = min(size, remaining)

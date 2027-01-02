@@ -433,12 +433,15 @@ class GameMaintenance:
     def find_training_card(self, frame, candidates):
         if not candidates:
             return None, None
+        busy = {}
         for start, end in ((.80, .49), (.49, .80), (None, None)):
             tokens = self.reader.read(frame, 55, 110, 1405, 615)
             for troop in candidates:
                 if (card := barracks_card(tokens, troop)) is not None:
-                    return troop, card
-            if start is None:
+                    if card["training"] is None:
+                        return troop, card
+                    busy[troop] = card
+            if start is None or len(busy) == len(candidates):
                 break
             marker = barracks_scroll_position(frame)
             if marker is None or not self.title(frame, "Barracks"):
@@ -450,7 +453,8 @@ class GameMaintenance:
             frame = changed if changed is not None else self.frame()
             if not self.title(frame, "Barracks"):
                 break
-        return None, None
+        troop = next((name for name in candidates if name in busy), None)
+        return (troop, busy[troop]) if troop is not None else (None, None)
 
     @staticmethod
     def gold_confirm(frame):

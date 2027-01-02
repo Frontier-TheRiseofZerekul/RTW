@@ -7,7 +7,7 @@ from maintenance import (
     allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, troop_override,
 )
-from policy import normalized, roster_status, selection_lists
+from policy import normalized, roster_status, selection_lists, troop_counts
 
 
 KINDS = ("refill", "training", "heal", "owned_speedup", "recall_speedup", "levy")
@@ -53,24 +53,23 @@ def refill_preview(plan, observed, totals, subject, roster):
     if ((subject is not None and key != subject) or key not in roster["named"] | roster["verified_auto"]
             or roster_status(plan, roster["reserved"], commander)):
         return None
-    army, stock, costs = (observed.get(key) for key in ("army", "stock", "command_cost"))
-    if not all(count_map(data) for data in (army, stock, costs)) or observed.get("complete_roster") is not True:
-        return None
-    if any(normalized(k) != k for data in (army, stock, costs) for k in data):
+    if observed.get("complete_roster") is not True:
         return None
     if not isinstance(observed.get("eligible"), (list, tuple)) or not all(map(name, observed["eligible"])):
         return None
     troop_settings = plan.get("troops", {})
     base = {k: v for k, v in troop_settings.items() if k != "commanders"}
-    shared = troop_override({"reserves": settings["reserves"]}, base)
     overrides = {normalized(k): v for k, v in troop_settings.get("commanders", {}).items()}
-    policy = troop_override(shared, overrides.get(key, {}))
     try:
+        army, stock, costs, selection = (troop_counts(observed.get(field), f"observed refill {field}")
+                                         for field in ("army", "stock", "command_cost", "selection"))
+        shared = troop_override({"reserves": settings["reserves"]}, base)
+        policy = troop_override(shared, overrides.get(key, {}))
         allocation = allocate_troops(policy, observed.get("capacity"), army, stock, costs,
                                      observed["eligible"], settings["max_units_per_session"] - totals["refill_units"])
     except ValueError:
         return None
-    if not count_map(observed.get("selection")) or observed["selection"] != allocation:
+    if selection != allocation:
         return None
     return {"commander": commander, "capacity": observed["capacity"], "allocation": allocation,
             "army_before": army, "stock_before": stock}
@@ -211,13 +210,22 @@ def confirmation(intent, observed):
         return None
     kind = intent["kind"]
     if kind == "refill":
-        army, stock = dict(intent["army_before"]), dict(intent["stock_before"])
-        for troop, amount in intent["allocation"].items():
+        if (observed.get("saved") is not True or observed.get("commander") != intent["commander"]
+                or observed.get("capacity") != intent["capacity"]):
+            return None
+        try:
+            army, stock, allocation = (troop_counts(intent[field], f"refill intent {field}")
+                                       for field in ("army_before", "stock_before", "allocation"))
+            saved_army = troop_counts(observed.get("army"), "saved army")
+            saved_stock = troop_counts(observed.get("stock"), "saved reserves")
+        except ValueError:
+            return None
+        for troop, amount in allocation.items():
+            if amount <= 0 or amount > stock.get(troop, 0):
+                return None
             army[troop] = army.get(troop, 0) + amount
             stock[troop] -= amount
-        if (observed.get("saved") is True and observed.get("commander") == intent["commander"]
-                and observed.get("capacity") == intent["capacity"] and count_map(observed.get("army"))
-                and count_map(observed.get("stock")) and observed["army"] == army and observed["stock"] == stock):
+        if saved_army == army and saved_stock == stock:
             return {"army": army}
         return None
 

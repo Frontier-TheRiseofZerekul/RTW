@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, validate_plan
-from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, empty_totals, proposal
+from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, confirmation, empty_totals, proposal
 
 
 BINDING = ["fixture", "game", 0]
@@ -84,6 +84,34 @@ class FlowTests(unittest.TestCase):
 
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
+
+    def test_guardian_alias_cannot_bypass_refill_floors_or_split_stock(self):
+        config = {"session_id": "test", "selection": {"include": ["Dáin Ironfoot"]},
+                  "troops": {"manual": {"Guardians": 6600}},
+                  "refill": {"enabled": True, "reserves": {"Guardians": 4300}, "max_units_per_session": 184}}
+        observation = {"ready": True, "in_town": True, "complete_roster": True, "commander": "Dáin Ironfoot",
+                       "capacity": 6600, "army": {"Guardian": 6416}, "stock": {"guardian": 4346},
+                       "command_cost": {"Guardians": 1}, "eligible": ["Guardian"], "selection": {"Guardians": 184}}
+        self.assertIsNone(proposal("refill", validate_plan(config), observation, empty_totals()))
+        config["refill"]["reserves"]["Guardians"] = 4162
+        plan = validate_plan(config)
+        exact = proposal("refill", plan, observation, empty_totals())
+        self.assertEqual(exact["allocation"], {"guardian": 184})
+        self.assertIsNone(proposal("refill", plan, {**observation, "stock": {"Guardian": 4346, "Guardians": 4346}},
+                                   empty_totals()))
+        config["refill"]["reserves"]["Guardian"] = 0
+        with self.assertRaisesRegex(ValueError, "repeats a troop type"):
+            validate_plan(config)
+
+    def test_refill_receipt_checks_alias_against_old_saved_intent_without_guessing(self):
+        intent = {"kind": "refill", "commander": "Dáin Ironfoot", "capacity": 6600, "at": 100,
+                  "army_before": {"guardians": 6416}, "stock_before": {"guardians": 4346},
+                  "allocation": {"guardians": 184}}
+        proof = {"saved": True, "commander": "Dáin Ironfoot", "capacity": 6600, "observed_at": 101,
+                 "army": {"Guardian": 6600}, "stock": {"Guardian": 4162}}
+        self.assertEqual(confirmation(intent, proof), {"army": {"guardian": 6600}})
+        self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4163}}))
+        self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4162, "Guardians": 4162}}))
 
     def test_verified_wounds_wake_an_empty_apothecary_once_and_preserve_other_delays(self):
         flow = self.journal()

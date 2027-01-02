@@ -53,6 +53,14 @@ def encounter_allowed(plan, commander, difficulty):
     return difficulty in {normalized(label) for label in rule.get("allowed_difficulties", default)}
 
 
+def troop_counts(value, label):
+    counts(value, label)
+    result = {troop_key(name): count for name, count in value.items()}
+    if len(result) != len(value):
+        raise ValueError(f"{label} repeats a troop type")
+    return result
+
+
 def check_policy(plan, check_sweep_rule):
     if "session_id" in plan:
         text(plan["session_id"], "session_id")
@@ -151,7 +159,7 @@ def check_policy(plan, check_sweep_rule):
     refill = plan.get("refill", {})
     fields(refill, {"enabled", "reserves", "max_units_per_session"}, "refill")
     enabled(refill.get("enabled", False), "refill.enabled")
-    counts(refill.get("reserves", {}), "reserve troop type")
+    troop_counts(refill.get("reserves", {}), "refill.reserves")
     if "max_units_per_session" in refill:
         integer(refill["max_units_per_session"], 0, 1_000_000, "max_units_per_session")
     if refill.get("enabled") and (not refill.get("reserves") or "max_units_per_session" not in refill):

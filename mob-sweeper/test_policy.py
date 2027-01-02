@@ -150,6 +150,23 @@ class MaintenanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             troop_override({"include": ["Militia"]}, {"exclude": ["militia"]})
 
+    def test_troop_alias_preserves_inherited_floors_and_exclusions(self):
+        policy = troop_override({"reserves": {"Guardians": 4300}}, {"reserves": {"Guardian": 4100}})
+        self.assertEqual(policy["reserves"], {"guardian": 4300})
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            troop_override({"include": ["Guardian"]}, {"exclude": ["Guardians"]})
+        with self.assertRaisesRegex(ValueError, "excluded troop"):
+            allocate_troops({"exclude": ["Guardians"], "auto_fill": True}, 100, {"Guardian": 10},
+                            {"Guardian": 100}, {"Guardian": 1}, {"Guardian"}, 50)
+
+    def test_single_troop_auto_fill_must_fit_exact_command_and_reserves(self):
+        policy = {"include": ["Guardians"], "reserves": {"Guardians": 4162}, "auto_fill": True}
+        observed = ({"Guardian": 6416}, {"Guardian": 4346}, {"Guardian": 2}, ["Guardian"])
+        self.assertEqual(allocate_troops(policy, 13200, *observed, 184), {"guardian": 184})
+        for capacity, cap in ((13201, 184), (13200, 183), (13202, 185)):
+            with self.subTest(capacity=capacity, cap=cap), self.assertRaisesRegex(ValueError, "exact remaining"):
+                allocate_troops(policy, capacity, *observed, cap)
+
     def test_training_timer_requires_an_authoritative_free_read(self):
         busy = {"id": "1", "state": "busy", "remaining_seconds": 240, "observed_at": 10}
         free = {"id": "1", "state": "free", "observed_at": 250}

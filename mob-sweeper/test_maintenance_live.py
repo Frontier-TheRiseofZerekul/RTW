@@ -451,6 +451,17 @@ class CapturedScreens(unittest.TestCase):
         timer = self.frame("train_timer")
         self.assertEqual(self.reader.conscript_status(timer)["running_slots"], {"upper_left": ACTIVE_SLOT})
 
+    def test_active_guardian_does_not_block_allowed_idle_troop(self):
+        frame = self.frame("refill_stock")
+        bot = Mock(r=self.reader)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        guardian, card = driver.find_training_card(frame, ["Guardians"])
+        self.assertEqual((guardian, card["stock"], card["training"]), ("Guardians", 4346, 300))
+        alternative, card = driver.find_training_card(frame, ["Guardians", "Dúnedain"])
+        self.assertEqual((alternative, card["stock"], card["training"]), ("Dúnedain", 16024, None))
+        bot.swipe.assert_not_called()
+        bot.tap.assert_not_called()
+
     def test_healing_draft_receipt_and_owned_inventory(self):
         draft = self.frame("qualification_final_heal_draft")
         tokens = self.reader.read(draft, *ROSTER_BOX)

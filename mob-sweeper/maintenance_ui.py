@@ -225,7 +225,7 @@ def barracks_card(tokens, troop):
     for text, tx, ty in tokens:
         if not -45 <= tx - x <= 135 or not 12 <= ty - y <= 46:
             continue
-        if (match := re.fullmatch(rf"({NUMBER})(?:\s+\+({NUMBER})/({NUMBER}))?", text.strip())) and (
+        if (match := re.fullmatch(rf"({NUMBER})(?:\s*\+({NUMBER})/({NUMBER}))?", text.strip())) and (
                 match[3] is None or 0 <= count(match[2]) <= count(match[3])):
             reserve = count(match[1])
             amounts.append((reserve, count(match[3]) if match[3] else None))
