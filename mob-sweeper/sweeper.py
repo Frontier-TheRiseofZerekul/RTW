@@ -84,13 +84,10 @@ PLUS = pt(595, 437)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
-MARCH_SHORTCUT_ROWS = (366, 445, 525, 604, 684)
+MARCH_SHORTCUT_TIMER_BOX = (71, 300, 186, 789)
+MARCH_SHORTCUT_ROW_TOLERANCE = 8
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 INCOMING_MARCH = object()
-
-
-def march_shortcut_slot(y):
-    return min(MARCH_SHORTCUT_ROWS, key=lambda row: abs(row - y))
 
 
 class Reader:
@@ -1035,12 +1032,22 @@ class Reader:
         """Look at unassigned rows first, keeping recognized older portraits as fallbacks."""
         rows = self.active_march_shortcuts(im, latest_seconds)
         known_rows = {self.matching_return_shortcut(im, portrait) for portrait in known_portraits}
-        return sorted(rows, key=lambda y: march_shortcut_slot(y) in known_rows)
+        return sorted(rows, key=lambda y: y in known_rows)
 
     def march_shortcut_countdowns(self, im):
-        tokens = self.read(im, 71, 345, 186, 705)
-        return [(y, seconds) for text, x, y in tokens if 88 <= x <= 160
-                and (seconds := self.display_seconds(text)) is not None and seconds > 0]
+        """Locate each visible shortcut by its countdown in the map's left rail."""
+        x0, top, x1, bottom = MARCH_SHORTCUT_TIMER_BOX
+        tokens = self.read(im, x0, top, x1, bottom)
+        labels = sorted((y, seconds) for text, x, y in tokens if 88 <= x <= 160 and top <= y < bottom
+                        and (seconds := self.display_seconds(text)) is not None and seconds > 0)
+        rows = []
+        for y, seconds in labels:
+            if rows and y - rows[-1][0][0] <= MARCH_SHORTCUT_ROW_TOLERANCE:
+                rows[-1].append((y, seconds))
+            else:
+                rows.append([(y, seconds)])
+        return [(sum(y for y, _ in row) / len(row), row[0][1]) for row in rows
+                if len({seconds for _, seconds in row}) == 1]
 
     @staticmethod
     def march_shortcut_portrait(im, y):
@@ -1053,19 +1060,22 @@ class Reader:
         return cv2.resize(crop, (5, 5), interpolation=cv2.INTER_AREA).flatten().tolist()
 
     def outbound_shortcut_portrait(self, im, remaining):
-        rows = {march_shortcut_slot(y)
-                for y, seconds in self.march_shortcut_countdowns(im) if abs(seconds - remaining) <= 1}
-        return self.march_shortcut_portrait(im, rows.pop()) if len(rows) == 1 else None
+        rows = [y for y, seconds in self.march_shortcut_countdowns(im) if abs(seconds - remaining) <= 1]
+        return self.march_shortcut_portrait(im, rows[0]) if len(rows) == 1 else None
 
     def matching_return_shortcut(self, im, portrait):
         signature = np.asarray(portrait, dtype=np.int16)
         if signature.shape != (75,):
             return None
         matches = []
-        for row in MARCH_SHORTCUT_ROWS:
-            live = self.march_shortcut_portrait(im, row)
-            if live and np.mean(np.abs(np.asarray(live, dtype=np.int16) - signature)) <= 14:
-                matches.append(row)
+        offset = MARCH_SHORTCUT_ROW_TOLERANCE / 2
+        for y, _ in self.march_shortcut_countdowns(im):
+            # Previous journals sampled fixed y positions. Test a small offset within this same row.
+            for delta in (0, -offset, offset):
+                live = self.march_shortcut_portrait(im, y + delta)
+                if live and np.mean(np.abs(np.asarray(live, dtype=np.int16) - signature)) <= 14:
+                    matches.append(y)
+                    break
         return matches[0] if len(matches) == 1 else None
 
     def target_power(self, im):
@@ -4064,13 +4074,11 @@ class Sweeper:
                     return
 
     def matching_active_march(self, im, pending):
-        rows = self.r.observed_sweeping_marches(im)
-        for observation in rows:
-            if (normalized(observation["commander"]) == normalized(pending["commander"])
-                    and observation["coordinates"] == pending["coordinates"]
-                    and 0 < observation["remaining_seconds"] <= pending["march_seconds"] + 10):
-                return observation
-        return None
+        matches = [observation for observation in self.r.observed_sweeping_marches(im)
+                   if normalized(observation["commander"]) == normalized(pending["commander"])
+                   and observation["coordinates"] == pending["coordinates"]
+                   and 0 < observation["remaining_seconds"] <= pending["march_seconds"] + 10]
+        return matches[0] if len(matches) == 1 else None
 
     def confirm_active_march(self, pending):
         """Release a pending slot only after the exact movement is positively identified."""
@@ -4095,6 +4103,8 @@ class Sweeper:
                 previous = self.r.focused_march(frame)
                 focused = previous
                 prioritized = getattr(self.r, "prioritized_march_shortcuts", None)
+                read_portrait = getattr(self.r, "march_shortcut_portrait", None)
+                match_portrait = getattr(self.r, "matching_return_shortcut", None)
                 known_portraits = [march["shortcut_portrait"] for march in self.journal["marches"]
                                    if march.get("binding") == self.binding and march.get("shortcut_portrait") is not None]
 
@@ -4112,15 +4122,19 @@ class Sweeper:
                         return observation is not None
                     return focused != previous
 
-                tried_rows = set()
+                tried = []
                 latest = pending["march_seconds"] + 10
-                for _ in MARCH_SHORTCUT_ROWS:
+                while True:
                     rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
-                    y = next((candidate for candidate in rows if march_shortcut_slot(candidate) not in tried_rows),
-                             None)
+                    tried_rows = []
+                    for earlier_y, portrait in tried:
+                        moved = match_portrait(frame, portrait) if match_portrait and portrait is not None else None
+                        tried_rows.append(earlier_y if moved is None else moved)
+                    y = next((candidate for candidate in rows if all(
+                        abs(candidate - inspected) > MARCH_SHORTCUT_ROW_TOLERANCE for inspected in tried_rows)), None)
                     if y is None:
                         break
-                    tried_rows.add(march_shortcut_slot(y))
+                    tried.append((y, read_portrait(frame, y) if read_portrait else None))
                     self.tap(pt(58, y), verified_frame=frame)
                     view = self.wait_for(changed_focus, limit=2.5)
                     frame = view if view is not None else self.last_im

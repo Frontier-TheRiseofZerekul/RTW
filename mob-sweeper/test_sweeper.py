@@ -2748,7 +2748,10 @@ class SweepTests(unittest.TestCase):
             "balin-outbound.jpg", "before-balin-arrival.jpg", "balin-return-shortcut.jpg", "badge-ten.jpg")]
         portrait = reader.outbound_shortcut_portrait(images[0], 94)
         self.assertIsNotNone(portrait)
-        self.assertEqual([reader.matching_return_shortcut(im, portrait) for im in images[:3]], [366, 445, 366])
+        legacy_portrait = reader.march_shortcut_portrait(images[0], 366)
+        for signature in (portrait, legacy_portrait):
+            for im, expected in zip(images[:3], (366, 445, 366)):
+                self.assertAlmostEqual(reader.matching_return_shortcut(im, signature), expected, delta=5)
         self.assertEqual([reader.report_badge(im) for im in images], [8, 8, 9, 10])
 
     @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
@@ -2759,10 +2762,12 @@ class SweepTests(unittest.TestCase):
         two_marches = s.cv2.imread(str(root / "two-march-countdowns.jpg"))
         portrait = reader.outbound_shortcut_portrait(balin, 94)
         self.assertIsNotNone(portrait)
-        self.assertEqual(reader.matching_return_shortcut(two_marches, portrait), 445)
-        self.assertEqual(list(map(s.march_shortcut_slot, reader.active_march_shortcuts(two_marches, 80))), [445, 366])
+        self.assertAlmostEqual(reader.matching_return_shortcut(two_marches, portrait), 445, delta=5)
+        active = reader.active_march_shortcuts(two_marches, 80)
+        self.assertEqual(len(active), 2)
+        self.assertGreater(active[0], active[1])
         ranked = reader.prioritized_march_shortcuts(two_marches, 80, [portrait])
-        self.assertEqual(list(map(s.march_shortcut_slot, ranked)), [366, 445])
+        self.assertEqual(ranked, active[::-1])
 
     @unittest.skipUnless(os.getenv("RTW_DAIN_RETURN_FIXTURE"), "saved Dáin return was not supplied")
     def test_saved_dain_return_reads_eleven_and_binds_exact_route(self):
@@ -2884,13 +2889,14 @@ class SweepTests(unittest.TestCase):
     def test_outbound_prioritizes_fifth_march_without_reopening_four_verified_commanders(self):
         self.assertEqual(self.commit(), "pending")
         pending = self.journal()["pending"]
+        slots = (366, 445, 525, 604, 684)
         four = [{**pending, "commander": name, "coordinates": [301 + i, 400],
                  "shortcut_portrait": [y] * 75}
                 for i, (name, y) in enumerate(zip(("Balin", "Dáin", "Faramir", "Gandalf"),
-                                                 s.MARCH_SHORTCUT_ROWS[1:]))]
+                                                 slots[1:]))]
         self.bot.save_journal(pending, [], marches=four)
         self.device.frame = "map"
-        self.reader.active_march_shortcuts = lambda frame, latest: list(reversed(s.MARCH_SHORTCUT_ROWS))
+        self.reader.active_march_shortcuts = lambda frame, latest: list(reversed(slots))
         self.reader.matching_return_shortcut = lambda frame, portrait: portrait[0]
         self.reader.prioritized_march_shortcuts = s.Reader.prioritized_march_shortcuts.__get__(self.reader)
         exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
@@ -2899,7 +2905,7 @@ class SweepTests(unittest.TestCase):
             [{**exact, "remaining_seconds": 82}] if frame == "own" else [])
 
         def reveal_selected_shortcut(predicate, limit):
-            self.assertEqual(self.device.taps[-1], s.pt(58, s.MARCH_SHORTCUT_ROWS[0]))
+            self.assertEqual(self.device.taps[-1], s.pt(58, slots[0]))
             self.device.frame = "own"
             frame = self.bot.shot()
             self.assertTrue(predicate(frame))
@@ -2907,9 +2913,71 @@ class SweepTests(unittest.TestCase):
 
         self.bot.wait_for = reveal_selected_shortcut
         self.assertTrue(self.bot.confirm_active_march(pending))
-        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, s.MARCH_SHORTCUT_ROWS[0])])
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, slots[0])])
         self.assertEqual(len(self.journal()["marches"]), 5)
         self.assertIsNone(self.journal()["pending"])
+
+    def test_outbound_can_reconcile_the_last_of_eight_observed_shortcuts(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        rows = (323, 384, 449, 510, 571, 633, 698, 763)
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        routes = {str(y): {"commander": f"Other {i}", "coordinates": [320 + i, 450]}
+                  for i, y in enumerate(rows[1:], 1)}
+        routes[str(rows[0])] = exact
+        self.device.frame = "map"
+        self.reader.active_march_shortcuts = lambda frame, latest: list(reversed(rows))
+        self.reader.focused_march = routes.get
+        self.reader.observed_sweeping_marches = lambda frame: (
+            [{**exact, "remaining_seconds": 82}] if frame == str(rows[0]) else [])
+        tap = self.device.tap
+        positions = {s.pt(58, y): str(y) for y in rows}
+
+        def focus(*point):
+            tap(*point)
+            self.device.frame = positions[point]
+
+        self.device.tap = focus
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, *(s.pt(58, y) for y in reversed(rows))])
+        march, = self.journal()["marches"]
+        self.assertEqual(march["commander"], pending["commander"])
+        self.assertEqual(march["coordinates"], pending["coordinates"])
+
+    def test_outbound_does_not_retap_an_inspected_portrait_after_it_moves(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        wrong = {"commander": "Balin", "coordinates": [301, 450]}
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        self.device.frame = "map"
+        portrait = [79] * 75
+        self.reader.march_shortcut_portrait = lambda frame, y: portrait
+        self.reader.matching_return_shortcut = lambda frame, signature: 737 if frame == "wrong" else None
+        self.reader.active_march_shortcuts = lambda frame, latest: {"map": [763, 698], "wrong": [737, 667]}[frame]
+        self.reader.focused_march = {"wrong": wrong, "own": exact}.get
+        self.reader.observed_sweeping_marches = lambda frame: (
+            [{**exact, "remaining_seconds": 82}] if frame == "own" else [])
+        tap = self.device.tap
+
+        def focus(*point):
+            tap(*point)
+            self.device.frame = {s.pt(58, 763): "wrong", s.pt(58, 667): "own"}[point]
+
+        self.device.tap = focus
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 763), s.pt(58, 667)])
+
+    def test_ambiguous_outbound_countdowns_cannot_reconcile_one_pending_order(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        self.reader.observed_sweeping_marches = lambda frame: [
+            {**exact, "remaining_seconds": 21}, {**exact, "remaining_seconds": 37},
+        ]
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.device.taps, [s.SEND])
 
     def test_outbound_preserves_exact_focus_when_its_timer_is_not_yet_readable(self):
         self.assertEqual(self.commit(), "pending")
@@ -3044,6 +3112,32 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_march_countdowns_discover_six_and_eight_observed_positions(self):
+        reader = s.Reader.__new__(s.Reader)
+        for positions in ((329, 408, 484, 559, 651, 763), (324, 381, 443, 508, 566, 628, 693, 771)):
+            with self.subTest(positions=positions):
+                tokens = [(f"00:00:{seconds:02}", 112, y) for seconds, y in enumerate(positions, 21)]
+                tokens.extend([("00:00:48", 180, 530), ("00:00:39", 112, 796), ("00:00:00", 112, 741)])
+                reader.read = lambda im, x0, y0, x1, y1: [
+                    (text, x, y) for text, x, y in tokens if x0 <= x <= x1 and y0 <= y <= y1]
+                self.assertEqual(reader.active_march_shortcuts(None, 60), list(reversed(positions)))
+                self.assertEqual(reader.active_march_shortcuts(None, 23), list(reversed(positions[:3])))
+
+    def test_march_countdowns_collapse_only_duplicate_labels_on_one_observed_row(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = Mock(return_value=[("00:00:21", 112, 681), ("00:00:21", 112, 684),
+                                         ("00:00:31", 112, 763), ("00:00:37", 112, 766)])
+        self.assertEqual(reader.march_shortcut_countdowns(None), [(682.5, 21)])
+
+    def test_distinct_low_shortcuts_with_equal_timers_or_portraits_are_ambiguous(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = Mock(side_effect=lambda im, x0, y0, x1, y1: [
+            ("00:00:29", 112, y) for y in (684, 763) if y0 <= y <= y1])
+        portrait = [42] * 75
+        reader.march_shortcut_portrait = Mock(return_value=portrait)
+        self.assertIsNone(reader.outbound_shortcut_portrait(None, 29))
+        self.assertIsNone(reader.matching_return_shortcut(None, portrait))
+
     @unittest.skipUnless(os.getenv("RTW_CENTERED_LAND_FIXTURE"), "saved centered land card was not supplied")
     def test_power_land_close_is_exact_on_retained_search_transition(self):
         frame = s.cv2.imread(os.environ["RTW_CENTERED_LAND_FIXTURE"])
