@@ -34,9 +34,9 @@ Sweeping has first claim on a ready commander and a verified current battle comp
 
 ## Latest actual evidence (not release-complete)
 
-- One prior real sweep, four distinct dispatches in a later limit trial, peak two simultaneous observed; the four-commander test configuration itself prevented a five-commander demonstration.
-- A fresh level-40 victory was verified with the report checked about 2.3 seconds after the recorded battle time; some rewards and casualties remained unknown. Subsequent selection/recovery halted. Live capture and perception still exceed the desired end-to-end timing.
-- The integrated launcher has exact counts/ratio settings and per-commander difficulty/level fields with offline tests. Complete current troop data and automated live equip, maintenance, and recalls remain unqualified. The 2022 legacy branch supplies references, not proof of current mechanics.
+- The overnight session recorded ten victories and one defeat in its first published evidence checkpoint. Two overlapping outbound marches were sampled overnight, with a peak of three in the wider session. Five simultaneous marches remain unverified.
+- Live receipts cover full Select All treatment, six Guardian batches, two native full refills, both Gold Levy modes and a doubled cooldown rollover, and four owned-item recall acceptances. One refilled commander completed another level-45 sweep. Exact alternate Outfit saving, partial treatment under resource shortage, gem recall and fort transfer still need live proof.
+- A fresh level-40 report was checked about 2.3 seconds after its recorded battle time. Some rewards and casualties remained unreadable. Recognition, navigation and capture still exceed the requested end-to-end timing. The launcher and headless configuration share troop counts, ratios and per-commander targeting rules with offline coverage.
 
 Support for additional features must not displace these open release gates. Track new requirements and evidence here and in the bug register promptly.
 
