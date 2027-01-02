@@ -78,10 +78,13 @@ INCOMING_MARCH = object()
 
 
 class Reader:
-    def __init__(self, inference_threads=None, fast_scene=True):
+    shared_order_ocr = False
+
+    def __init__(self, inference_threads=None, fast_scene=True, shared_order_ocr=False):
         logging.disable(logging.WARNING)
         from rapidocr import RapidOCR
         self.inference_threads = inference_threads
+        self.shared_order_ocr = shared_order_ocr
         params = {"EngineConfig.onnxruntime.intra_op_num_threads": inference_threads,
                   "EngineConfig.onnxruntime.inter_op_num_threads": 1} if inference_threads is not None else {}
         self.ocr = RapidOCR(params=params)
@@ -179,7 +182,16 @@ class Reader:
             return self.map_screen(im)
         return "other"
 
+    def shared_order_header(self, im):
+        """Read both order headings once. Only an exact label in its own region can qualify."""
+        tokens = self.read(im, 95, 28, 1250, 95, scene=self.scene_ocr is not None)
+        army = sum(text.strip() == "Choose Army" and 95 <= x <= 450 and 28 <= y <= 88 for text, x, y in tokens)
+        sweep = sum(text.strip() == "Sweep" and 600 <= x <= 1250 and 28 <= y <= 95 for text, x, y in tokens)
+        return army == 1 and sweep == 1
+
     def army_screen(self, im):
+        if self.shared_order_ocr and self.shared_order_header(im):
+            return True
         heading = " ".join(text for text, _, _ in self.read(im, 95, 28, 450, 88, scene=self.scene_ocr is not None))
         return "Choose Army" in heading or self.screen(im, fast=False) == "armies"
 
@@ -336,7 +348,7 @@ class Reader:
 
     def order(self, im):
         """After picking an army: (can send, march seconds, stamina cost)."""
-        txt = self.read(im, 470, 500, 1438, 805)
+        txt = [(t, x, y) for t, x, y in self.order_text(im) if y >= 500]
         joined = " ".join(t for t, _, _ in txt)
         secs = cost = None
         for t, x, y in txt:
@@ -353,10 +365,11 @@ class Reader:
 
     def sweep_target(self, im):
         """The army screen labels the map unit and combat level in separate regions."""
-        if not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95)):
+        shared_header = self.shared_order_ocr and self.shared_order_header(im)
+        if not shared_header and (not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95))):
             return None
         location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
-        order = " ".join(t for t, x, y in self.read(im, 470, 500, 1438, 805)
+        order = " ".join(t for t, x, y in self.order_text(im)
                          if 560 <= x <= 930 and 665 <= y <= 752)
         coords = re.search(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
         level = re.search(r"\bLv\.?\s*(\d{1,2})\b", order)
@@ -364,7 +377,18 @@ class Reader:
             return int(level[1]), [int(coords[1]), int(coords[2])]
         return None
 
+    def order_text(self, im):
+        top = 473 if self.shared_order_ocr else 500
+        return self.read(im, 470, top, 1438, 805)
+
     def encounter_difficulty(self, im):
+        if self.shared_order_ocr:
+            # Reuse the footer OCR only when it has one complete label in the banner.
+            banner = [(text, y) for text, x, y in self.order_text(im) if 690 <= x <= 1185 and 473 <= y <= 542]
+            if len(banner) == 1 and 508 <= banner[0][1] <= 531:
+                label = normalized(banner[0][0])
+                if label in VERIFIED_DIFFICULTIES:
+                    return label
         words = sorted(self.read(im, 690, 473, 1185, 542), key=lambda token: token[1])
         if len(words) == 1:
             label = normalized(words[0][0])
@@ -660,7 +684,7 @@ class Reader:
 
     def target_power(self, im):
         values = []
-        for token, x, y in self.read(im, 470, 500, 1438, 805):
+        for token, x, y in self.order_text(im):
             if not (504 <= x <= 743 and 690 <= y <= 738):
                 continue
             # OCR can render the crossed weapons beside defender power as X, × or ¥.

@@ -1036,6 +1036,42 @@ class OcrTests(unittest.TestCase):
                 reader.read = lambda im, *box: words
                 self.assertEqual(reader.encounter_difficulty(None), expected)
 
+    def test_shared_headers_require_both_exact_labels_in_their_zones(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        reader.scene_ocr = None
+        headers = [("Choose Army", 195, 63), ("Sweep", 871, 64)]
+        reader.read = lambda frame, *box, scene=False: headers
+        self.assertTrue(reader.shared_order_header(None))
+        for token in (("Sweep Squad", 871, 64), ("Sweep", 500, 64), ("Sweep", 871, 105)):
+            headers[1] = token
+            self.assertFalse(reader.shared_order_header(None))
+        headers[1] = ("Sweep", 871, 64)
+        headers.append(("Sweep", 895, 64))
+        self.assertFalse(reader.shared_order_header(None))
+
+    def test_shared_difficulty_uses_footer_and_preserves_ambiguous_label_fallback(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        footer = [("Evenly matched", 939, 519), ("20/122", 995, 735)]
+        narrow = [("Evenly", 850, 519), ("matched", 1002, 521)]
+        reads = []
+
+        def read(frame, *box):
+            reads.append(box)
+            return footer if box == (470, 473, 1438, 805) else narrow
+
+        reader.read = read
+        self.assertEqual(reader.encounter_difficulty(None), "evenly matched")
+        self.assertEqual(reads, [(470, 473, 1438, 805)])
+        reads.clear()
+        footer[0] = ("matched", 1002, 521)
+        self.assertEqual(reader.encounter_difficulty(None), "evenly matched")
+        self.assertEqual(reads, [(470, 473, 1438, 805), (690, 473, 1185, 542)])
+        footer[:] = [("Not", 790, 498), ("Evenly matched", 939, 519)]
+        narrow[:] = footer
+        self.assertIsNone(reader.encounter_difficulty(None))
+
     def test_focused_march_binds_destination_and_named_countdown(self):
         reader = s.Reader.__new__(s.Reader)
         reader.screen = lambda frame: frame
