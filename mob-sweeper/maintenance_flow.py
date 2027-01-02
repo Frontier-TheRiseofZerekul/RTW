@@ -4,7 +4,7 @@ from math import isfinite
 
 from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
-    allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
+    allocate_troops, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
@@ -211,24 +211,19 @@ def recall_preview(plan, observed, totals, subject, roster):
     before, destination = job.get("remaining_seconds"), job.get("destination")
     if (not name(job.get("job_id")) or not map_point(destination)
             or type(before) is not int or totals["recall_speedups"] >= config["max_items_per_session"]
-            or observed.get("uses_owned_item") is not True or not name(observed.get("item"))):
+            or observed.get("uses_owned_item") is not True or not name(observed.get("item"))
+            or type(observed.get("gem_cost")) is not int or observed["gem_cost"] != 0):
         return None
     rules = recall_rules(config, commander)
     owned, seconds = observed.get("owned_speedups"), observed.get("item_seconds")
-    if (not rules["enabled"] or before < rules["min_remaining_seconds"]
-            or type(owned) is not int or owned <= rules["keep_items"] or type(seconds) is not int
-            or not 0 < seconds <= min(before, rules["max_item_seconds"])):
+    if type(owned) is not int or type(seconds) is not int:
         return None
     eligible = observed.get("eligible_items")
     if not isinstance(eligible, dict) or any(not name(item) or not isinstance(data, dict)
                                             for item, data in eligible.items()):
         return None
-    chosen = next((item for item in rules["priorities"] if item in eligible
-                   and type(eligible[item].get("count")) is int and eligible[item]["count"] > rules["keep_items"]
-                   and type(eligible[item].get("seconds")) is int
-                   and 0 < eligible[item]["seconds"] <= min(before, rules["max_item_seconds"])), None)
-    if (chosen != observed["item"] or eligible[chosen]["count"] != owned
-            or eligible[chosen]["seconds"] != seconds):
+    chosen = observed["item"]
+    if choose_owned_recall_item(rules, eligible, before) != (chosen, owned, seconds):
         return None
     details = {"queue_id": job["id"], "job_id": job["job_id"], "commander": commander,
                "destination": destination, "item": chosen, "owned_before": owned,

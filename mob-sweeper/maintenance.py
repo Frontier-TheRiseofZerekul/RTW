@@ -209,6 +209,23 @@ def recall_rules(config, commander):
             "keep_items": max(config["keep_items"], override.get("keep_items", 0))}
 
 
+def choose_owned_recall_item(rules, inventory, remaining_seconds):
+    """Choose an exact observed, useful item without spending the protected reserve."""
+    if (not rules["enabled"] or type(remaining_seconds) is not int
+            or remaining_seconds < rules["min_remaining_seconds"] or not isinstance(inventory, dict)):
+        return None
+    maximum = min(remaining_seconds, rules["max_item_seconds"])
+    for item in rules["priorities"]:
+        entry = inventory.get(item)
+        if not isinstance(entry, dict):
+            continue
+        count, seconds = entry.get("count"), entry.get("seconds")
+        if (type(count) is int and count > rules["keep_items"]
+                and type(seconds) is int and 0 < seconds <= maximum):
+            return item, count, seconds
+    return None
+
+
 def allocate_troops(policy, capacity, army, stock, command_cost, eligible, refill_remaining):
     """Plan increments using verified inventory, capacity, and an exact refill budget."""
     shares = troop_policy(policy)

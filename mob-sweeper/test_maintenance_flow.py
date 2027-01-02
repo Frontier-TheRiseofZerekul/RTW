@@ -294,10 +294,14 @@ class FlowTests(unittest.TestCase):
                "destination": [500, 600], "remaining_seconds": 100}
         items = {"Return 5m": {"seconds": 300, "count": 9}, "Return 1m": {"seconds": 60, "count": 4}}
         seen = {"ready": True, "job": job, "commander": "Isildur", "item_seconds": 60, "item": "Return 1m",
-                "eligible_items": items, "uses_owned_item": True, "owned_speedups": 4, "observed_at": 1000}
+                "eligible_items": items, "uses_owned_item": True, "gem_cost": 0, "owned_speedups": 4,
+                "observed_at": 1000}
         totals = empty_totals()
         intent = proposal("recall_speedup", plan, seen, totals, subject="isildur")
         self.assertEqual(intent["item"], "Return 1m")
+        for quote in ({}, {"gem_cost": 1}, {"gem_cost": False}):
+            unverified = {key: value for key, value in seen.items() if key != "gem_cost"}
+            self.assertIsNone(proposal("recall_speedup", plan, {**unverified, **quote}, totals, subject="isildur"))
         self.assertIsNone(proposal("recall_speedup", plan, {**seen, "job": {**job, "state": "outbound"}}, totals))
         self.assertIsNone(proposal("recall_speedup", plan, {**seen, "owned_speedups": 3}, totals))
         self.assertIsNone(proposal("recall_speedup", plan, seen, {**totals, "recall_speedups": 1}))

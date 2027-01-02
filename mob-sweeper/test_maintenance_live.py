@@ -155,12 +155,18 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.march_shortcut_countdowns.return_value = [(440, 105)]
         result = self.driver.inspect_recall("Balin", expected, portrait)
         self.assertEqual((result["panel"], result["remaining_seconds"]), ("returning_army", 105))
+        self.assertEqual(result["timer_source"], "matching shortcut countdown")
         self.bot.tap.assert_called_once_with((58, 440), verified_frame="map")
         self.reader.matching_return_shortcut.assert_called_with("focus", portrait)
 
         self.bot.tap.reset_mock()
         wrong = {"origin": expected["destination"], "destination": expected["origin"]}
         self.assertIsNone(self.driver.inspect_recall("Balin", wrong, None))
+        self.reader.focused_march_countdown.return_value = 0
+        self.assertIsNone(self.driver.inspect_recall("Balin", expected, None))
+        self.reader.focused_march_countdown.return_value = 105
+        self.bot.is_current_frame.return_value = False
+        self.assertIsNone(self.driver.inspect_recall("Balin", expected, None))
         self.bot.tap.assert_not_called()
 
     def test_maintenance_deferral_preserves_a_verified_native_search_panel(self):

@@ -5222,6 +5222,10 @@ class Sweeper:
                     return 1
                 expected = {"origin": order["coordinates"], "destination": order["home"]}
                 observation = driver.inspect_recall(commander, expected, order.get("shortcut_portrait"))
+                if observation is not None:
+                    self.annotate_decision_frame(self.last_im, "return_survey", **observation)
+                    self.retain_decision_evidence("recall-survey", "exact return observed before speedup navigation",
+                                                  commander=observation["commander"], route=expected)
         self.action_allowed()
         if observation is None:
             self.report(f"{kind} survey stopped; no exact view could be verified")

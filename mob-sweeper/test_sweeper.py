@@ -199,6 +199,40 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(read_object(s.P("report.json"), {})["decision_evidence"]["latest"]["heal-refused"]["status"],
                          "saved")
 
+    def test_recall_survey_archives_the_matching_native_return_without_an_input(self):
+        from decision_evidence import DecisionEvidence
+
+        folder = Path(s.P(".tmp/decision-evidence"))
+        self.bot.decision_evidence = DecisionEvidence(folder)
+        self.addCleanup(self.bot.decision_evidence.close)
+        self.bot.observer = Mock()
+        self.bot.report = Mock()
+        home = (566, 930)
+        origin = [579, 927]
+        commander = "Gandalf the White"
+        self.bot.current_return_orders = Mock(return_value={s.normalized(commander): {
+            "coordinates": origin, "home": list(home)}})
+        driver = self.bot.maintenance_driver = Mock(home=("Owner", home))
+
+        def inspect(name, expected, portrait):
+            self.assertEqual((name, expected, portrait), (commander, {"origin": origin, "destination": list(home)}, None))
+            self.bot.record_frame(np.zeros((720, 1280, 3), dtype=np.uint8), self.now, 0, 0)
+            return {"panel": "returning_army", "commander": commander, "source": origin, "destination": list(home),
+                    "observed_at": self.now, "remaining_seconds": 71, "timer_source": "named map countdown"}
+
+        driver.inspect_recall.side_effect = inspect
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.bot.survey_maintenance("recall", commander), 0)
+        self.bot.decision_evidence.close()
+        self.assertEqual(self.device.taps, [])
+        driver.submit.assert_not_called()
+        with ZipFile(folder / "recall-survey.zip") as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+        self.assertEqual(manifest["decision"]["route"], {"origin": origin, "destination": list(home)})
+        evidence = manifest["frames"][0]["observations"]["return_survey"]
+        self.assertEqual((evidence["commander"], evidence["remaining_seconds"], evidence["timer_source"]),
+                         (commander, 71, "named map countdown"))
+
     def test_unpaired_conscript_selector_preserves_refusal_evidence(self):
         self.bot.retain_decision_evidence = Mock()
         reason = "Conscript selector could not be paired with the troop's exact Barracks stock"

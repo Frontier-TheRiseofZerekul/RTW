@@ -208,11 +208,13 @@ class GameMaintenance:
             if (route and normalized(route["commander"]) == wanted
                     and route["source"] == expected["origin"] and route["destination"] == expected["destination"]):
                 seconds = self.reader.focused_march_countdown(image, route["commander"])
+                timer_source = "named map countdown"
                 if seconds is None and (row := shortcut(image)) is not None:
                     times = [remaining for y, remaining in self.reader.march_shortcut_countdowns(image) if y == row]
                     seconds = times[0] if len(times) == 1 else None
-                if seconds is not None:
-                    return {**route, "remaining_seconds": seconds}
+                    timer_source = "matching shortcut countdown"
+                if type(seconds) is int and seconds > 0:
+                    return {**route, "remaining_seconds": seconds, "timer_source": timer_source}
             return None
 
         route = confirmed(frame)
@@ -223,10 +225,11 @@ class GameMaintenance:
             self.bot.tap(self.point(58, row), verified_frame=frame)
             frame = self.bot.wait_for(confirmed, limit=3)
             route = confirmed(frame) if frame is not None else None
-        if route is None:
+        if route is None or not self.bot.is_current_frame(frame):
             return None
         return {"panel": "returning_army", "observed_at": self.bot.last_frame_at, **route,
-                "needed": ["verified navigation to the return-speedup menu", "exact item, owned count and quote",
+                "needed": ["verified non-spending navigation to the return-speedup menu",
+                           "exact owned item name, count, duration and zero-gem quote",
                            "matching countdown reduction and inventory decrement"]}
 
     def open_conscript(self, frame):
