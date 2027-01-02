@@ -64,7 +64,7 @@ def check_policy(plan, check_sweep_rule):
         if cap is None:
             raise ValueError("auto_fill requires max_total_commanders")
         auto = selection.get("auto", {})
-        fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "max_march_minutes", "avoid"}, "selection.auto")
+        fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "min_troops", "max_march_minutes", "avoid"}, "selection.auto")
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
         if not isinstance(plan.get("safety"), dict) or not required <= plan["safety"].keys():

@@ -118,6 +118,7 @@ def check_row(row, key):
         "max_level": (1, 99),
         "min_stamina": (0, 200),
         "min_power": (0, 1_000_000_000),
+        "min_troops": (1, 1_000_000),
         "max_march_minutes": (1, 1440),
     }
     allowed = {"commander", "units"} if key == "outfit" else {"commander", "avoid", *bounds}

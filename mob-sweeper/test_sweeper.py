@@ -232,7 +232,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.journal()["receipts"][0]["losses"], 122)
         self.assertIsNone(self.journal()["receipts"][1]["losses"])
 
-    def test_quick_report_defers_the_chart_and_blocks_only_that_commander(self):
+    def test_quick_report_keeps_unknown_losses_without_blocking_troop_readiness(self):
         plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]},
                 "apothecary": {"enabled": True, "threshold_percent": 0, "max_resource_spend": {"grain": 1000}}}
         s.write_json("plan.json", plan)
@@ -264,7 +264,7 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(receipt["loss_review_pending"])
         self.assertIsNone(receipt["losses"])
         self.assertGreater(flow.next_check("quick", self.bot.revision, "heal", None)["at"], self.now)
-        self.assertEqual(self.bot.check_row(ROW)[1], "previous battle losses awaiting verification")
+        self.assertEqual(self.bot.check_row(ROW)[1], "")
         self.assertEqual(self.bot.check_row({**ROW, "name": "Balin"})[1], "")
         self.assertTrue(self.bot.add_casualties(receipt, {"wounded": 4, "dead": 2, "removed_from_army": 6}))
         self.assertEqual(flow.next_check("quick", self.bot.revision, "heal", None)["at"], self.now)
@@ -1423,17 +1423,22 @@ class SweepTests(unittest.TestCase):
         self.bot.low = 35
         self.assertEqual(list(self.bot.search_candidates("current", scope, set())), [card])
 
-    def test_deferred_chart_precedes_search_when_most_named_commanders_need_it(self):
-        self.bot.plan = validate_plan({**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
-        receipt = {"commander": "Isildur", "loss_review_pending": True, "binding": self.bot.binding}
-        self.bot.journal["receipts"] = [receipt]
-        self.assertFalse(self.bot.loss_review_blocks_roster())
-        self.bot.journal["receipts"].append({**receipt, "commander": "Balin"})
-        self.assertTrue(self.bot.loss_review_blocks_roster())
-        self.bot.plan["selection"]["include"].append("Dáin Ironfoot")
-        self.assertTrue(self.bot.loss_review_blocks_roster())
-        self.bot.plan["selection"]["auto_fill"] = True
-        self.assertFalse(self.bot.loss_review_blocks_roster())
+    def test_current_troop_floor_ignores_archived_unknown_losses(self):
+        self.bot.plan = validate_plan({**PLAN, "sweep": [{**PLAN["sweep"][0], "min_troops": 6000}]})
+        self.bot.journal["receipts"] = [{"commander": "Isildur", "loss_review_pending": True,
+                                        "binding": self.bot.binding}]
+        self.assertEqual(self.bot.check_row(ROW)[1], "current troop count unreadable")
+        self.assertEqual(self.bot.check_row({**ROW, "troop_count": 5999})[1],
+                         "current troop count below the plan minimum")
+        self.assertEqual(self.bot.check_row({**ROW, "troop_count": 6000})[1], "")
+
+    def test_exact_troop_counts_ignore_other_rows_and_reject_unstable_geometry(self):
+        tokens = [("3.321", 260, 259), ("3,159", 381, 259), ("150", 392, 162),
+                  ("7,090", 316, 630)]
+        self.assertEqual(s.Reader.army_troop_count(tokens, 128), 6480)
+        self.assertEqual(s.Reader.army_troop_count(tokens, 499), 7090)
+        self.assertIsNone(s.Reader.army_troop_count(tokens, 685))
+        self.assertIsNone(s.Reader.army_troop_count([*tokens, ("3,159", 389, 260)], 128))
 
     def test_repeated_coordinates_end_scope_instead_of_looping(self):
         origin = (1059, 1217)
@@ -1747,7 +1752,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [second, healing, second])
         self.assertEqual(restarted.maintenance.totals("timers")["trained"], {"Militia": 8})
         self.assertEqual(self.device.taps, [s.SEND])
-        self.assertTrue(restarted.state.startswith("waiting for confirmed marches; next report check in "))
+        self.assertTrue(restarted.state.startswith("waiting for confirmed marches; next completion observation in "))
         with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(s.time, "time", return_value=self.now):
             self.assertEqual(s.show_status(), 0)
         self.assertIn("Maintenance training (consign-1): verified job active | next check in 55s", output.getvalue())
@@ -1905,9 +1910,9 @@ class SweepTests(unittest.TestCase):
         self.device.frame = "map"
         bot.find = lambda _: iter([MOB, MOB])
         bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.reader.current_sweep_finished = lambda frame, order: self.now >= order["attempted_at"] + 82
         self.reader.battle_detail = lambda frame: {
-            "commander": "Isildur", "coordinates": [120, 340], "level": 40,
-            "reported_at": min(self.now, self.journal()["pending"]["attempted_at"] + 82)}
+            "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 82}
         self.assertEqual(bot.run(), 0)
         self.assertEqual(self.device.taps.count(s.SEND), 1)
         self.assertTrue(bot.finished_once)
@@ -1949,7 +1954,7 @@ class SweepTests(unittest.TestCase):
         self.bot.nap_until_work = lambda seconds: None
         self.bot.cycle()
         self.assertFalse(self.bot.finished_once)
-        self.assertTrue(self.bot.state.startswith("session stamina cap; next report check"))
+        self.assertTrue(self.bot.state.startswith("session stamina cap; next completion observation"))
         self.now += 82
         self.assertTrue(self.bot.check_reports(self.bot.journal["marches"][0]))
         self.bot.cycle()
@@ -1993,35 +1998,34 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.journal()["pending"], pending)
         self.assertEqual(self.device.taps, [s.SEND])
         self.now = pending["attempted_at"] + pending["march_seconds"]
+        self.reader.current_sweep_finished = lambda frame, order: True
         self.bot.reconcile_dispatch(pending)
         self.assertIsNone(self.journal()["pending"])
         self.assertEqual(self.journal()["receipts"][0]["result"], "victory")
         self.assertEqual(self.device.taps, [s.SEND, s.BACK])
 
-    def test_report_screen_stays_closed_until_due_then_backs_off_a_missing_match(self):
-        order = {"commander": "Isildur", "attempted_at": self.now - 30,
-                 "march_seconds": 90, "eta_at": self.now + 20}
-
-        def check(candidate, *, quick):
-            self.assertEqual(candidate, order)
-            self.assertTrue(quick)
-            self.bot.tap(s.REPORTS)
-            return False
-
-        self.bot.check_reports = check
+    def test_report_requires_current_completion_and_never_reopens_unreadable_match(self):
+        self.assertEqual(self.commit(), "pending")
+        order = self.journal()["pending"]
+        self.device.frame = "map"
+        self.now += 300
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.bot.check_reports = Mock(return_value=False)
         self.assertFalse(self.bot.check_due_report(order, quick=True))
-        self.assertEqual(self.device.taps, [])
-        self.now += 20
+        self.bot.check_reports.assert_not_called()
+        self.reader.current_sweep_finished.return_value = True
+        self.now += 3
         self.assertFalse(self.bot.check_due_report(order, quick=True))
-        self.assertEqual(self.device.taps, [s.REPORTS])
-        self.assertEqual(self.bot.report_due_at(order), self.now + 15)
-        self.now += 14
-        self.assertFalse(self.bot.check_due_report(order, quick=True))
-        self.assertEqual(self.device.taps, [s.REPORTS])
-        self.now += 1
-        self.assertFalse(self.bot.check_due_report(order, quick=True))
-        self.assertEqual(self.device.taps, [s.REPORTS, s.REPORTS])
-        self.assertEqual(self.bot.report_due_at(order), self.now + 30)
+        self.bot.check_reports.assert_called_once()
+        held, = self.journal()["marches"]
+        self.assertIsNone(self.journal()["pending"])
+        self.assertIsNotNone(held["report_checked_at"])
+        self.assertEqual(self.journal()["receipts"], [])
+        self.now += 300
+        restarted = self.make_bot()
+        restarted.check_reports = Mock(side_effect=AssertionError("duplicate report entry"))
+        self.assertFalse(restarted.check_due_report(held, quick=True))
+        restarted.check_reports.assert_not_called()
 
     def test_loss_cap_requires_exact_casualties_before_releasing_either_order(self):
         for pending, edited in ((True, False), (False, False), (False, True)):
@@ -2056,12 +2060,12 @@ class SweepTests(unittest.TestCase):
         self.reader.battle_chart = lambda frame: frame == "chart"
         self.reader.battle_chart_losses = Mock(return_value=None)
         original = self.journal()
-        self.assertFalse(self.bot.check_due_report(first, quick=True))
+        self.assertFalse(self.bot.check_reports(first, quick=True))
         self.assertEqual(self.journal(), original)
         self.assertEqual(self.device.taps, [s.BATTLE_CHART, s.BATTLE_CHART_CLOSE])
         self.now += 15
         self.reader.battle_chart_losses.return_value = {"wounded": 48, "dead": 74, "removed_from_army": 122}
-        self.assertTrue(self.bot.check_due_report(first, quick=True))
+        self.assertTrue(self.bot.check_reports(first, quick=True))
         self.assertIsNone(self.journal()["pending"])
         self.assertEqual(self.journal()["marches"], [second])
         self.assertEqual(self.journal()["receipts"][0]["losses"], 122)
@@ -2079,65 +2083,20 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(self.bot.matchup(ROW, MOB, 51810, 10, 194, "evenly matched")[0],
                              "insufficient verified session loss budget")
 
-    def test_early_badge_reuses_checked_frame_and_records_only_matching_receipt(self):
-        self.bot.early_report_badge = True
-        self.bot.badge_before_send = (6, self.now)
-        self.assertEqual(self.commit(), "pending")
-        pending = self.journal()["pending"]
-        self.now += 14
-        self.device.frame = "map"
-        self.reader.report_badge = Mock(return_value=7)
-        self.reader.panel = lambda frame: (None, None)
-        captures = Mock(side_effect=self.device.shot)
-        self.device.shot = captures
-        self.assertFalse(self.bot.check_early_report(pending, quick=False))
-        captures.assert_not_called()
-        self.now += 46
-        self.reader.battle_detail = lambda frame: {
-            "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 57}
-        old_tap = self.device.tap
-
-        def tap(x, y):
-            old_tap(x, y)
-            if (x, y) == s.REPORTS:
-                self.device.frame = "reports"
-
-        self.device.tap = tap
-        self.bot.reconcile_dispatch(pending)
-        self.assertEqual(self.device.taps, [s.SEND, s.REPORTS])
-        self.assertEqual(captures.call_count, 2)
-        self.assertIsNone(self.journal()["pending"])
-        self.assertEqual(self.journal()["receipts"][0]["reported_at"], TIME + 57)
-        self.assertFalse(self.bot.check_early_report(pending, quick=False))
-        self.assertEqual(len(self.journal()["receipts"]), 1)
-
-    def test_badge_unknown_or_unchanged_never_opens_and_wrong_receipt_keeps_pending(self):
-        self.bot.early_report_badge = True
-        self.bot.badge_before_send = (6, self.now)
-        self.assertEqual(self.commit(), "pending")
-        pending = self.journal()["pending"]
-        self.device.frame = "map"
-        self.reader.report_badge = Mock(side_effect=[None, 6, 7, 7, 8, 9])
-        self.reader.panel = lambda frame: (None, None)
-        self.reader.battle_detail = lambda frame: {
-            "commander": "Balin", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 40}
-        old_tap = self.device.tap
-
-        def tap(x, y):
-            old_tap(x, y)
-            if (x, y) == s.REPORTS:
-                self.device.frame = "reports"
-            elif (x, y) == s.BACK:
-                self.device.frame = "map"
-
-        self.device.tap = tap
-        for cycle in range(6):
-            self.now += 15
-            self.assertFalse(self.bot.check_early_report(pending, quick=False))
-            self.assertEqual(self.journal()["pending"], pending)
-        self.assertEqual(self.device.taps, [s.SEND, s.REPORTS, s.BACK, s.REPORTS, s.BACK])
-        self.assertEqual(self.journal()["receipts"], [])
-        self.assertEqual(self.bot.report_due_at(pending), TIME + 279)
+    def test_badge_increase_without_matching_return_does_not_signal_completion(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.report_badge = Mock(return_value=7)
+        route = {"commander": "Isildur", "source": [120, 340], "destination": [315, 480]}
+        reader.focused_march_route = Mock(return_value=route)
+        order = {"commander": "Isildur", "coordinates": [120, 340], "home": [315, 480], "report_badge_before": 6}
+        self.assertTrue(reader.current_sweep_finished(None, order))
+        for bad_route in (None, {**route, "commander": "Balin"}, {**route, "source": [121, 340]},
+                          {**route, "destination": [120, 340]}):
+            reader.focused_march_route.return_value = bad_route
+            self.assertFalse(reader.current_sweep_finished(None, order))
+        reader.focused_march_route.return_value = route
+        reader.report_badge.return_value = 6
+        self.assertFalse(reader.current_sweep_finished(None, order))
 
     def test_empty_search_does_not_open_old_reports_when_another_army_can_sweep(self):
         s.write_json("plan.json", {**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
@@ -2145,7 +2104,6 @@ class SweepTests(unittest.TestCase):
                                         "binding": self.bot.binding}]
         self.bot.report = lambda state: setattr(self.bot, "state", state)
         self.bot.candidates = lambda rules: iter(())
-        self.bot.review_deferred_losses = lambda: self.fail("Search exhaustion opened old reports")
         self.bot.nap_until_work = lambda seconds: None
         self.bot.cycle()
         self.assertEqual(self.bot.state, "no eligible search verified for this plan")

@@ -432,8 +432,20 @@ class Reader:
                         row["power"] = v
                     elif ux < 100 and -8 < dy < 25 and v <= 99:
                         row["level"] = v
+                row["troop_count"] = self.army_troop_count(txt, y)
                 rows.append(row)
         return rows
+
+    @staticmethod
+    def army_troop_count(tokens, name_y):
+        if name_y + 147 > 800:
+            return None
+        counts = sorted((x, int(re.sub(r"[,.]", "", text.strip()))) for text, x, y in tokens
+                        if 230 <= x <= 420 and 119 <= y - name_y <= 147
+                        and re.fullmatch(r"[1-9]\d*(?:[,.]\d{3})*", text.strip()))
+        if not counts or len(counts) > 3 or any(b[0] - a[0] < 40 for a, b in zip(counts, counts[1:])):
+            return None
+        return sum(value for _, value in counts)
 
     def read_stamina_digits(self, im, y):
         """Read the digits alone, after the lightning icon, in the same captured card."""
@@ -906,6 +918,10 @@ class Reader:
 
     def focused_march(self, im):
         """Identify the displayed movement card without relying on a countdown."""
+        route = self.focused_march_route(im)
+        return {"commander": route["commander"], "coordinates": route["destination"]} if route else None
+
+    def focused_march_route(self, im):
         if self.screen(im) != "map":
             return None
         card = self.read(im, 1010, 114, 1390, 328)
@@ -921,7 +937,18 @@ class Reader:
         (x1, y1, source), (x2, y2, destination) = sorted(places)
         if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination:
             return None
-        return {"commander": names[0], "coordinates": destination}
+        return {"commander": names[0], "source": source, "destination": destination}
+
+    def current_sweep_finished(self, im, order):
+        home, baseline = order.get("home"), order.get("report_badge_before")
+        if home is None or type(baseline) is not int:
+            return False
+        badge = self.report_badge(im)
+        if badge is None or badge <= baseline:
+            return False
+        route = self.focused_march_route(im)
+        return bool(route and normalized(route["commander"]) == normalized(order["commander"])
+                    and route["source"] == order["coordinates"] and route["destination"] == home)
 
     def observed_sweeping_marches(self, im):
         """Bind the focused army's movement card to its named on-map countdown."""
@@ -1190,7 +1217,6 @@ class ScreenStalled(RuntimeError):
 class Sweeper:
     jpeg_first_order = False
     order_frame_binding = None
-    early_report_badge = False
     badge_before_send = None
 
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
@@ -1201,6 +1227,7 @@ class Sweeper:
         self.once, self.commands = once, commands
         self.stop_file = os.environ.get("RTW_SWEEPER_STOP_FILE")
         self.plan_path = None
+        self.local_home = None
         self.revision = None
         self.plan_error = None
         self.last_snapshot = float("-inf")
@@ -1216,13 +1243,10 @@ class Sweeper:
         self.phase_metrics = {}
         self.previous_input = None
         self.frame_current = False
-        self.report_waits = {}
-        self.pending_badge_probe = None
+        self.completion_polls = {}
         self.report_opens = 0
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
-        self.next_loss_review = 0
-        self.loss_blocked_commanders = set()
         self.input_trace_file = os.environ.get("RTW_SWEEPER_INPUT_TRACE")
         self.observer = None
         if os.environ.get("RTW_SWEEPER_OBSERVER") == "1":
@@ -1757,6 +1781,8 @@ class Sweeper:
 
     # -- finding mobs
     def anchors(self):
+        if self.local_home is not None:
+            return ["current"]
         a = ["current", "home"]
         if self.cfg["search_from_stationed_armies"]:
             a += ["army1", "army2", "army3"]
@@ -1961,11 +1987,11 @@ class Sweeper:
             scene = self.search_scene(frame)
             if scene == "search":
                 lv, origin, index, count = self.r.panel(frame)
-                if origin is not None and index and count and lv is not None and self.low <= lv <= top:
+                if self.local_scope_allows(origin) and index and count and lv is not None and self.low <= lv <= top:
                     self.search_result = (lv, origin, index, count)
                     return lv, count
             elif scene == "map" or self.leave_known_screen(frame) is not None:
-                lv = self.open_search(top)
+                lv = self.open_search(top, frame=self.last_im)
             else:
                 return None
         elif a == "home":
@@ -1988,7 +2014,7 @@ class Sweeper:
             return None
         before = self.r.panel(self.last_im)
         level, origin, _, _ = before
-        if level != lv or origin is None or self.same_scope_was_empty(origin, level):
+        if level != lv or not self.local_scope_allows(origin) or self.same_scope_was_empty(origin, level):
             return None
         result = self.search_once(before)
         if result is None:
@@ -2012,6 +2038,14 @@ class Sweeper:
                 self.search_probe_empty = True
                 return True
         return False
+
+    def local_scope_allows(self, origin):
+        if origin is None:
+            return False
+        if self.local_home is None:
+            return True
+        x, y = self.local_home
+        return (origin[0] - x) ** 2 + (origin[1] - y) ** 2 <= self.plan.get("local_search_radius", 0) ** 2
 
     def search_once(self, before, *, same_count=False):
         """Advance one visible result and wait until the displayed index actually changes."""
@@ -2108,6 +2142,8 @@ class Sweeper:
         unreadable_cards = False
         for _ in range(min(40, budget * 3)):
             level, origin, index, count = observed
+            if not self.local_scope_allows(origin):
+                return "native search moved outside the configured settlement radius"
             scope = (level, origin, count)
             if self.scheduled_work_due():
                 return
@@ -2361,9 +2397,6 @@ class Sweeper:
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
-        if any(battle.get("loss_review_pending") and battle["binding"] == self.binding
-               and plain(battle["commander"]) == plain(row["name"]) for battle in self.journal["receipts"]):
-            return None, "previous battle losses awaiting verification"
         pending = self.maintenance.pending
         if (pending and pending["kind"] in ("refill", "recall_speedup")
                 and plain(pending["commander"]) == plain(row["name"])):
@@ -2377,7 +2410,8 @@ class Sweeper:
         elif rule["commander"] == normalized(row["name"]):
             rule = {**rule, "commander": row["name"]}
         c = self.cmd.setdefault(rule["commander"], {"sweeps": 0, "power_at_start": row["power"]})
-        c.update({k: row[k] for k in ("level", "stamina", "power") if row[k] is not None}, seen=time.strftime("%H:%M:%S"))
+        c.update({key: row.get(key) for key in ("level", "stamina", "power", "troop_count")},
+                 seen=time.strftime("%H:%M:%S"))
         why = ""
         if row["stamina"] is None or row["power"] is None:
             why = "could not read stamina or power"
@@ -2385,18 +2419,22 @@ class Sweeper:
             why = "low stamina"
         elif row["power"] < rule["min_power"]:
             why = "army below the plan's minimum power"
-        c["waiting_for"] = why
         if not why and mob:
             if not rule["min_level"] <= mob[0] <= rule["max_level"]:
                 why = "mob level"
             elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
                 why = "mob type"
+        if not why and "min_troops" in rule:
+            if row.get("troop_count") is None:
+                why = "current troop count unreadable"
+            elif row["troop_count"] < rule["min_troops"]:
+                why = "current troop count below the plan minimum"
+        c["waiting_for"] = why
         return rule, why
 
     def try_send(self, mob):
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
-        self.loss_blocked_commanders.clear()
         self.badge_before_send = None
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
@@ -2410,10 +2448,9 @@ class Sweeper:
         if self.visible_march_at_target(frame):
             self.log("Sweep skipped: a visible march route reaches the verified mob tile")
             return "skip"
-        if self.early_report_badge:
-            badge = self.r.report_badge(frame)
-            if badge is not None:
-                self.badge_before_send = (badge, self.now())
+        badge_reader = getattr(self.r, "report_badge", None)
+        if badge_reader and (badge := badge_reader(frame)) is not None:
+            self.badge_before_send = (badge, self.now())
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
@@ -2452,12 +2489,10 @@ class Sweeper:
                     continue
                 rule, why = self.check_row(row, mob)
                 if rule is None:
-                    if why == "previous battle losses awaiting verification":
-                        self.loss_blocked_commanders.add(name)
                     if name in included:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
-                if why:
+                if why and not self.can_prepare_low_troop_refill(why):
                     unsuited += why in ("mob level", "mob type")
                     continue
                 selected = self.select_order(im, row["name"], mob)
@@ -2530,8 +2565,6 @@ class Sweeper:
             self.leave_army_search(im)
             if blocked:
                 return "unreadable"
-            if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
-                return "needs_loss_review"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
@@ -2791,7 +2824,8 @@ class Sweeper:
         rule, reason = self.check_row(row, mob)
         ok, seconds, cost = self.r.order(im)
         defender_power = self.r.target_power(im)
-        if (rule is None or reason or not ok or seconds is None or cost is None or cost <= 0
+        needs_refill = self.can_prepare_low_troop_refill(reason)
+        if (rule is None or (reason and not needs_refill) or not ok or seconds is None or cost is None or cost <= 0
                 or not 0 <= seconds <= rule["max_march_minutes"] * 60
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
             return "error"
@@ -2817,6 +2851,8 @@ class Sweeper:
             readiness = self.qualify_refill(row["name"])
             if readiness:
                 return readiness
+            if needs_refill:
+                return "skip"
             self.maintenance.invalidate_refill(self.plan["session_id"], self.revision, normalized(row["name"]))
         ready = time.perf_counter_ns()
         if self.observer:
@@ -2833,11 +2869,16 @@ class Sweeper:
             name_key = normalized(row["name"])
             if name_key not in session["attempted_commanders"]:
                 session["attempted_commanders"].append(name_key)
+        badge = self.badge_before_send
+        self.badge_before_send = None
         intent = {"binding": self.binding, "plan_revision": self.revision, "plan_id": self.plan.get("plan_id"),
                   "commander": row["name"], "coordinates": list(coordinates), "level": level,
                   "mob": name, "stamina": row["stamina"], "cost": cost, "power": row["power"],
                   "march_seconds": seconds, "attempted_at": self.now(), "session_id": session_id,
-                  "commander_level": row.get("level"), "defender_power": defender_power,
+                  "commander_level": row.get("level"), "troop_count": row.get("troop_count"),
+                  "defender_power": defender_power,
+                  "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
+                  "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
@@ -2848,15 +2889,14 @@ class Sweeper:
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions)
             raise
-        baseline = self.badge_before_send
-        self.badge_before_send = None
-        self.pending_badge_probe = None
-        if baseline is not None and intent["attempted_at"] - baseline[1] <= 30:
-            self.pending_badge_probe = {"attempted_at": intent["attempted_at"], "count": baseline[0],
-                                        "next_at": self.now() + 15, "opens": 0}
         # Any device timeout or unfamiliar screen leaves the intent pending.
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
+
+    def can_prepare_low_troop_refill(self, reason):
+        return (reason == "current troop count below the plan minimum"
+                and self.plan.get("refill", {}).get("enabled")
+                and self.maintenance_driver is not None and "refill" in self.maintenance_driver.kinds)
 
     def qualify_refill(self, commander):
         """Hand off only a candidate that passed the order, roster and encounter guards."""
@@ -3134,35 +3174,6 @@ class Sweeper:
         if (session and receipt.get("session_id") == session and self.plan.get("apothecary", {}).get("enabled")
                 and self.maintenance_driver and "heal" in self.maintenance_driver.kinds):
             self.maintenance.note_wounds(session, self.revision, (receipt.get("casualties") or {}).get("wounded"))
-
-    def review_deferred_losses(self, commanders=None):
-        if self.now() < self.next_loss_review:
-            return False
-        target = next((battle for battle in reversed(self.journal["receipts"])
-                       if battle.get("loss_review_pending") and battle["binding"] == self.binding
-                       and battle.get("loss_review_retry_at", 0) <= self.now()
-                       and (commanders is None or normalized(battle["commander"]) in commanders)), None)
-        if target is None:
-            return False
-        self.next_loss_review = self.now() + 30
-        self.log(f"Reviewing the matched casualty chart to make {target['commander']} eligible again")
-        if self.check_reports(target, review=True):
-            return True
-        receipts = [{**row, "loss_review_retry_at": self.now() + 300} if row == target else row
-                    for row in self.journal["receipts"]]
-        self.save_journal(self.journal["pending"], receipts)
-        self.log(f"Exact casualty review for {target['commander']} deferred for five minutes")
-        return False
-
-    def loss_review_blocks_roster(self):
-        included, excluded = selection_lists(self.plan)
-        assigned = included - excluded
-        selection = self.plan.get("selection", {})
-        if not assigned or selection.get("auto_fill", selection.get("mode") == "auto"):
-            return False
-        waiting = {normalized(entry["commander"]) for entry in self.journal["receipts"]
-                   if entry.get("loss_review_pending") and entry["binding"] == self.binding}
-        return len(assigned & waiting) * 2 > len(assigned)
 
     def matches_report(self, pending, battle):
         if not battle or not (
@@ -3448,64 +3459,51 @@ class Sweeper:
         return False
 
     def report_due_at(self, order):
-        eta = order.get("eta_at")
-        if eta is None:
-            eta = order["attempted_at"] + order["march_seconds"]
-        retry_at, _ = self.report_waits.get(order.get("attempted_at"), (0, 0))
-        return max(eta, retry_at)
+        if order.get("report_checked_at") is not None:
+            return float("inf")
+        key = order.get("attempted_at")
+        if key is None:
+            return order.get("eta_at", float("inf"))
+        return self.completion_polls.get(key, key + 5)
 
     def next_report_at(self):
         orders = self.journal["marches"]
         if self.journal["pending"] is not None:
             orders = [*orders, self.journal["pending"]]
-        return min((self.report_due_at(order) for order in orders), default=None)
+        due = min((self.report_due_at(order) for order in orders), default=float("inf"))
+        return due if due != float("inf") else None
 
     def check_due_report(self, order, *, quick):
         now = self.now()
-        due = self.report_due_at(order)
-        if now < due:
+        if now < self.report_due_at(order):
             return False
-        key = order["attempted_at"]
-        _, misses = self.report_waits.get(key, (0, 0))
-        self.log(f"Checking the due battle report for {order['commander']}")
-        if self.check_reports(order, quick=quick and misses < 2):
-            self.report_waits.pop(key, None)
+        key = order.get("attempted_at")
+        if key is None:
+            return False
+        self.completion_polls[key] = now + 3
+        read_completion = getattr(self.r, "current_sweep_finished", None)
+        if not read_completion:
+            return False
+        frame = self.last_im if self.is_current_frame(self.last_im) else self.shot()
+        if not read_completion(frame, order):
+            return False
+        pending, marches = self.journal["pending"], self.journal["marches"]
+        if order != pending and order not in marches:
+            return False
+        self.action_allowed()
+        checked = {**order, "eta_at": order.get("eta_at", now), "report_checked_at": now}
+        active = [checked if current == order else current for current in marches]
+        if pending == order:
+            active.append(checked)
+            pending = None
+        self.save_journal(pending, self.journal["receipts"], marches=active)
+        self.completion_polls.pop(key, None)
+        self.observe_event("progress", verified=True, id=f"return:{key}", reason="matching sweep return and unread report")
+        if self.check_reports(checked, quick=quick, initial_frame=frame):
             return True
-        delay = (15, 30, 60, 90)[min(misses, 3)]
-        eta = order.get("eta_at", order["attempted_at"] + order["march_seconds"])
-        if now > eta + 120:
-            delay = max(delay, self.cfg["report_check_minutes"] * 60)
-        self.report_waits[key] = self.now() + delay, misses + 1
         self.report_checks_without_match += 1
-        self.log(f"No matching new report for {order['commander']}; check again in {delay}s")
+        self.report(f"matching report could not be verified for {order['commander']}; receipt held")
         return False
-
-    def check_early_report(self, pending, *, quick):
-        probe = self.pending_badge_probe
-        now = self.now()
-        eta = pending["attempted_at"] + pending["march_seconds"]
-        if now >= eta:
-            self.pending_badge_probe = None
-            return False
-        if (probe is None or probe["attempted_at"] != pending["attempted_at"] or probe["opens"] >= 2
-                or now < probe["next_at"]):
-            return False
-        probe["next_at"] = now + 15
-        frame = self.shot()
-        count = self.r.report_badge(frame)
-        if count is None or count == probe["count"] or self.r.screen(frame) != "map":
-            return False
-        changed = count > probe["count"]
-        probe["count"] = count
-        if not changed:
-            return False
-        probe["opens"] += 1
-        self.observe_event("report_badge_increased", at=self.now(), badge=count)
-        if not self.check_reports(pending, quick=quick, initial_frame=frame):
-            return False
-        self.pending_badge_probe = None
-        self.report_waits.pop(pending["attempted_at"], None)
-        return True
 
     def scheduled_work_due(self):
         now = self.now()
@@ -3563,9 +3561,11 @@ class Sweeper:
                 if self.handle_maintenance():
                     return
         if must_wait or (limit and marches):
-            wait_seconds = max(0, self.next_report_at() - self.now())
+            next_check = self.next_report_at()
+            wait_seconds = max(0, next_check - self.now()) if next_check is not None else 30
             state = limit or "waiting for confirmed marches"
-            self.report(f"{state}; next report check in {wait_seconds:.0f}s")
+            self.report(f"{state}; next completion observation in {wait_seconds:.0f}s" if next_check is not None else
+                        f"{state}; exact battle receipt unavailable")
             if (self.once or limit) and self.now() > oldest["eta_at"] + 120:
                 self.finished_once, self.exit_code = True, 1
             else:
@@ -3594,9 +3594,6 @@ class Sweeper:
                 self.nap_until_work(15)
             return
 
-        if not self.once and not marches and self.loss_review_blocks_roster() and self.review_deferred_losses():
-            self.report("deferred battle losses verified")
-            return
         if self.home_coordinates is None:
             with self.watch_screen("home search origin", 14):
                 if self.open_home_search(max(rule["max_level"] for rule in rules)) is None:
@@ -3626,9 +3623,8 @@ class Sweeper:
                 return
             if self.stop_now():
                 return
-            if outcome in ("busy", "needs_loss_review") and not self.once:
-                if outcome != "needs_loss_review" or not self.review_deferred_losses(self.loss_blocked_commanders):
-                    self.hold(mob)
+            if outcome == "busy" and not self.once:
+                self.hold(mob)
                 return
             orders_unverified |= outcome in ("unreadable", "error")
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
@@ -3745,17 +3741,13 @@ class Sweeper:
         if self.check_due_report(next_order, quick=quick):
             self.report("battle verified")
             return
-        if self.check_early_report(pending, quick=quick):
-            self.report("battle verified")
+        if self.journal["pending"] != pending:
             return
         stale = age > pending["march_seconds"] + 120
         next_check = max(0, self.report_due_at(next_order) - self.now())
-        probe = self.pending_badge_probe
-        if probe and probe["attempted_at"] == pending["attempted_at"] and probe["opens"] < 2:
-            next_check = max(0, min(next_check, probe["next_at"] - self.now()))
         self.report("dispatch unverified; further sends blocked" if stale else
-                    f"awaiting a matching battle report; next check in {next_check:.0f}s")
-        if self.once and stale:
+                    f"awaiting verified sweep completion; next observation in {next_check:.0f}s")
+        if stale:
             self.finished_once, self.exit_code = True, 1
         else:
             self.nap(max(1, min(30 if stale else 10, next_check)))
@@ -3937,6 +3929,20 @@ class Sweeper:
                     return 1
                 self._sleep(min(120, 5 * fails))
         return self.exit_code
+
+    def run_local(self, owner, home):
+        self.reload()
+        self.action_allowed()
+        if not self.rules() or self.journal["pending"] or self.journal["marches"] or self.maintenance.pending:
+            self.report("local sweep start requires configured commanders and no unresolved actions")
+            return 1
+        upper = max(rule["max_level"] for rule in self.rules())
+        with self.watch_screen("local Mobs search startup", 16):
+            if self.open_local_search(upper, home=home, owner=owner) is None:
+                self.report(self.local_search_issue)
+                return 1
+        self.local_home = home
+        return self.run_continuous()
 
 
 MOB_CENTRED = pt(945, 425)      # backing out of Choose Army leaves the mob here
@@ -4123,11 +4129,12 @@ def main(argv=None):
                        help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
-    parser.add_argument("--early-report-badge", action="store_true",
-                        help="Supervised trial of an early report check after the unread badge increases")
+    parser.add_argument("--early-report-badge", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--plan-file", help="Use a separate plan for an observed heal or casualty recovery")
     parser.add_argument("--heal-home", nargs=3, metavar=("OWNER", "X", "Y"),
                         help="Verify this settlement when entering it for --heal-once")
+    parser.add_argument("--local-home", nargs=3, metavar=("OWNER", "X", "Y"),
+                        help="Start an observed sweep in the configured radius around this settlement")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -4138,8 +4145,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
-    if args.early_report_badge and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
-        parser.error("--early-report-badge requires --once and RTW_SWEEPER_OBSERVER=1")
     if args.heal_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("--heal-once requires RTW_SWEEPER_OBSERVER=1")
     heal_home = None
@@ -4148,6 +4153,13 @@ def main(argv=None):
         if not args.heal_once or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y)):
             parser.error("--heal-home requires --heal-once and an owner with map coordinates")
         heal_home = (owner, (int(x), int(y)))
+    local_home = None
+    if args.local_home:
+        owner, x, y = args.local_home
+        if (os.environ.get("RTW_SWEEPER_OBSERVER") != "1" or not args.plan_file
+                or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y))):
+            parser.error("--local-home requires an observer, a separate plan, and an owner with map coordinates")
+        local_home = (owner, (int(x), int(y)))
     recovery_targets = []
     if args.recover_casualties:
         if (os.environ.get("RTW_SWEEPER_OBSERVER") != "1" or not args.plan_file
@@ -4160,12 +4172,14 @@ def main(argv=None):
             recovery_targets.append(tuple(map(int, match.groups())))
         if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
             parser.error("specify one or two distinct casualty targets")
-    if args.plan_file and not (args.heal_once or recovery_targets):
-        parser.error("--plan-file requires --heal-once or --recover-casualties")
+    if args.plan_file and not (args.heal_once or recovery_targets or local_home):
+        parser.error("--plan-file requires --heal-once, --recover-casualties, or --local-home")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
+    if local_home and (read_only or args.heal_once or recovery_targets or args.allow_commands):
+        parser.error("--local-home is for an observed sweep only")
     if args.allow_commands and (args.once or args.heal_once or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
     if args.live_maintenance and (args.once or args.heal_once or read_only or recovery_targets):
@@ -4244,7 +4258,6 @@ def main(argv=None):
                             fast_report_ocr=True)
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             bot.jpeg_first_order = args.jpeg_first_order
-            bot.early_report_badge = args.early_report_badge
             bot.plan_path = args.plan_file
             if args.live_maintenance or args.heal_once:
                 from maintenance_live import GameMaintenance
@@ -4252,6 +4265,8 @@ def main(argv=None):
                 bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=heal_home)
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
+            if local_home:
+                return bot.run(lambda: bot.run_local(*local_home))
             return bot.run(bot.heal_once if args.heal_once else None)
     except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
