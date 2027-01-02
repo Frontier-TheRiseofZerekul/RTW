@@ -804,6 +804,32 @@ class SweepTests(unittest.TestCase):
         self.bot.candidates.assert_not_called()
         self.assertEqual(self.device.taps, [])
 
+    def test_workflow_yield_before_fort_move_does_not_delay_the_next_real_attempt(self):
+        base = (319, 480)
+        survey = {"base": base, "origin": base, "cursor": (45, base, 1, 4), "capacity": 2,
+                  "occupied_slots": 0, "state": "native fort targets verified",
+                  "eligible_targets": [(45, (320, 481), "Marshal")]}
+        catalog = {"surveys": [survey]}
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.report = Mock()
+
+        def after_move_input(_):
+            self.bot.previous_input = 123
+            raise s.WorkflowRecheck("workflow must yield")
+
+        self.bot.survey_owned_fort_move = Mock(side_effect=[s.WorkflowRecheck("workflow must yield"), False])
+        with self.assertRaises(s.WorkflowRecheck):
+            self.bot.resume_owned_fort_preparation(catalog)
+        self.assertIsNone(survey.get("move_retry_at"))
+        self.assertTrue(self.bot.resume_owned_fort_preparation(catalog))
+        self.assertGreater(survey["move_retry_at"], self.now)
+
+        self.now = survey["move_retry_at"] + 1
+        self.bot.survey_owned_fort_move.side_effect = after_move_input
+        with self.assertRaises(s.WorkflowRecheck):
+            self.bot.resume_owned_fort_preparation(catalog)
+        self.assertGreater(survey["move_retry_at"], self.now)
+
     def test_fort_move_chooser_can_retry_after_unclassified_post_tap_screen(self):
         base = (319, 480)
         survey = {"base": base, "origin": base, "cursor": (45, base, 1, 4),

@@ -2748,7 +2748,7 @@ class Sweeper:
 
     def observe_scene(self, frame, label):
         if self.is_current_frame(frame) and label in ("map", "search", "armies", "reports", "Apothecary",
-                                                      "Barracks", "Conscript", "Army", "Outfit"):
+                                                      "Barracks", "Conscript", "Army", "Outfit", "land overview"):
             self.mark_workflow_progress(("scene", label))
         if self.observer and frame is self.last_im and self.frame_current:
             key = (self.trace_epoch + self.capture_count, label)
@@ -6441,8 +6441,15 @@ class Sweeper:
                     or now < survey.get("move_retry_at", 0)):
                 continue
             catalog["survey"] = survey
+            before_input = self.previous_input
+            try:
+                observed = self.survey_owned_fort_move(survey)
+            except WorkflowRecheck:
+                if self.previous_input != before_input:
+                    survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
+                raise
             survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
-            if self.survey_owned_fort_move(survey):
+            if observed:
                 if survey.get("move_observation") == "transfer attempted":
                     survey["state"] = "native fort Move attempt awaiting receipt"
                 else:
@@ -6531,7 +6538,10 @@ class Sweeper:
                 return False
             self.tap(entry, verified_frame=frame)
             page = self.wait_for(self.r.land_overview_title, limit=4)
-            frame = self.focus_owned_fort(page, base) if self.is_current_frame(page) else None
+            if not self.is_current_frame(page):
+                return False
+            self.observe_scene(page, "land overview")
+            frame = self.focus_owned_fort(page, base)
             identity = survey["name"], self.local_owner, base
             controls = (self.r.owned_fort_controls(frame, *identity, catalog_owner_verified=True)
                         if self.is_current_frame(frame) else None)
