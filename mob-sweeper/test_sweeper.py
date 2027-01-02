@@ -1809,6 +1809,32 @@ class SweepTests(unittest.TestCase):
         version.assert_called_once_with(s.SOURCE_FOLDER, "a" * 40)
         device.assert_not_called()
 
+    def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
+        actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,
+                  "checkout": str(s.SOURCE_FOLDER), "python": sys.executable}
+        expected = {**actual, "checkout": "other checkout"}
+        with patch.dict(s.os.environ, {"RTA_LAUNCH_SOURCE": json.dumps(expected)}), \
+             patch.object(s, "Device") as device, patch.object(s, "runner_source", return_value=actual), \
+             contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(s.main(["--expect-revision", actual["git_revision"]]), 1)
+        self.assertIn("differs from the open RTA launcher", output.getvalue())
+        device.assert_not_called()
+
+    def test_activity_report_records_exact_plan_updates_under_one_process(self):
+        self.bot.run_id = "runner-fixture"
+        self.bot.run_context = {"config_sha256": "test config"}
+        for limit in (3, None):
+            plan = {**PLAN, "session_id": "same-session", "selection": {"max_concurrent": limit}}
+            s.write_json("plan.json", plan)
+            self.bot.reload()
+            self.bot.report("waiting")
+            report = read_object(s.P("report.json"), {})
+            self.assertEqual(report["run_id"], "runner-fixture")
+            self.assertEqual(report["session_id"], "same-session")
+            self.assertEqual(report["effective_plan"], plan)
+            self.assertEqual(report["effective_plan_revision"], s.plan_revision(plan))
+            self.assertEqual(report["requested_concurrency"], limit)
+
     def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
         self.bot.reload()

@@ -20,8 +20,9 @@ from datetime import datetime, timezone
 import hashlib
 import json, logging, os, re, sys, time, traceback
 from pathlib import Path
+from uuid import uuid4
 from control import DEFAULT_CONFIG as CONFIG
-from control import (ControlChanged, ObserverUnavailable, atomic_json, read_object, runner_lock, runner_source,
+from control import (ControlChanged, ObserverUnavailable, atomic_json, launch_identity, read_object, runner_lock, runner_source,
                      runner_source_times, validate_config, validate_plan)
 
 SOURCE_FOLDER = Path(__file__).resolve().parent
@@ -56,6 +57,16 @@ def load_plan(path=None):
 def plan_revision(plan):
     content = json.dumps(plan, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def verify_startup_source(expected_revision):
+    source = runner_source(SOURCE_FOLDER, expected_revision)
+    launch = os.environ.get("RTA_LAUNCH_SOURCE")
+    if launch is not None and launch_identity(source) != json.loads(launch):
+        raise ControlChanged("Runner source, checkout, or executable differs from the open RTA launcher")
+    if runner_source_times(SOURCE_FOLDER) != SOURCE_AT_IMPORT:
+        raise ControlChanged("RTA source changed during startup")
+    return source
 
 
 plain = normalized
@@ -1397,6 +1408,7 @@ class Sweeper:
         self.anchor, self.top_seen, self.last_im = None, 0, None
         self.local_owner = None
         self.source = None
+        self.run_id = self.run_context = None
         self.version = SOURCE_AT_IMPORT
         st = read_object(P("state.json"), {})
         self.st = {"outfit": {}, "armies": {}, "reserves": {}, "last_command": None, **(st or {})}
@@ -1708,6 +1720,9 @@ class Sweeper:
                             "screen_phases": {phase: {name: self.sample_summary(values) for name, values in times.items()}
                                               for phase, times in self.phase_metrics.items()}},
                 "log": self.log_lines[-40:]}
+        if self.run_id:
+            data.update(run_id=self.run_id, run_context=self.run_context,
+                        effective_plan=self.plan if self.revision else None)
         try:
             write_json("report.json", data)
             if self.last_im is not None and t - self.last_snapshot >= 15:
@@ -4558,12 +4573,17 @@ def show_status(watch=False):
         outbound = len(outbound_marches(marches, now))
         snapshot = report, outbound
         if snapshot != previous:
-            print(f"{report.get('updated', '')}  {report.get('state', 'No local run recorded')}")
+            state = f"Last recorded run · {report.get('state', 'Unknown state')}" if report else "No local run recorded"
+            print(f"{report.get('updated', '')}  {state}")
             if report.get("plan_error"):
                 print(f"Plan error: {report['plan_error']}")
             if source := report.get("runner_source"):
                 label = source["git_revision"] or source["source_sha256"]
                 print(f"Last runner build {label} | effective plan {report.get('effective_plan_revision') or 'unavailable'}")
+            if context := report.get("run_context"):
+                print("Run context", json.dumps(context, ensure_ascii=False))
+            if "effective_plan" in report:
+                print("Effective plan", json.dumps(report["effective_plan"], ensure_ascii=False))
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
             for name, value in report.get("premium_from_sweeps", {}).items():
@@ -4626,7 +4646,7 @@ def main(argv=None):
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
     parser.add_argument("--live-maintenance", action="store_true",
                         help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
-    parser.add_argument("--expect-revision", help="Require this exact tested Git commit for a live run")
+    parser.add_argument("--expect-revision", help="Require this exact tested Git commit at startup")
     args = parser.parse_args(argv)
     if args.expect_revision and not re.fullmatch(r"[0-9a-fA-F]{40}", args.expect_revision):
         parser.error("--expect-revision requires a full Git commit SHA")
@@ -4679,13 +4699,19 @@ def main(argv=None):
     try:
         if args.status or args.watch_status:
             return show_status(args.watch_status)
+        if args.window_capture_checkpoint:
+            return run_canonical_window_checkpoint(args.window_runner_root, args.window_capture_checkpoint)
+        if read_only:
+            source = verify_startup_source(args.expect_revision)
         if args.dry_run:
+            cfg = load_config()
             plan = load_plan()
+            print(f"RTA build {source['git_revision'] or source['source_sha256']} | "
+                  f"effective plan {plan_revision(plan)} | config {plan_revision(cfg)}",
+                  file=sys.stderr, flush=True)
             print(json.dumps({**plan, "paused": plan.get("paused", False),
                               "sweep": plan.get("sweep", [])}, indent=2))
             return 0
-        if args.window_capture_checkpoint:
-            return run_canonical_window_checkpoint(args.window_runner_root, args.window_capture_checkpoint)
         cfg = load_config()
         if args.inspect_battle:
             dev = Device(cfg)
@@ -4725,12 +4751,10 @@ def main(argv=None):
         else:
             lock_path = P("runner.lock")
         with runner_lock(lock_path, existing=bool(args.jpeg_first_order or recovery_targets)):
-            source = runner_source(SOURCE_FOLDER, args.expect_revision)
+            source = verify_startup_source(args.expect_revision)
             plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']}; "
                   f"effective plan {plan_revision(plan)}", flush=True)
-            if runner_source_times(SOURCE_FOLDER) != SOURCE_AT_IMPORT:
-                raise ControlChanged("RTA source changed during startup")
             if recovery_targets and plan.get("paused"):
                 raise ControlChanged("Casualty recovery plan is paused")
             if args.jpeg_first_order:
@@ -4754,6 +4778,12 @@ def main(argv=None):
                             fast_report_ocr=True)
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             bot.source = source
+            bot.run_id = os.environ.get("RTA_RUN_ID") or uuid4().hex
+            bot.plan, bot.revision = plan, plan_revision(plan)
+            bot.run_context = {"checkout": source.get("checkout"), "python": source.get("python"),
+                               "plan_file": os.path.realpath(args.plan_file or P("plan.json")),
+                               "config_file": os.path.realpath(P("config.json")),
+                               "config_sha256": plan_revision(cfg), "config": cfg}
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
             if args.live_maintenance or maintenance_once:

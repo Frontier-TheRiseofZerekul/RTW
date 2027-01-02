@@ -23,9 +23,22 @@ def runner_source_times(folder):
     return stamps
 
 
+def console_python():
+    executable = Path(sys.executable)
+    if executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
+    return str(executable)
+
+
+def launch_identity(source):
+    return {key: source.get(key) for key in ("git_revision", "source_sha256", "checkout", "python")}
+
+
 def git_read(folder, *arguments):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     try:
-        return subprocess.run(("git", *arguments), cwd=folder, capture_output=True, text=True, timeout=10,
+        return subprocess.run(("git", "--no-optional-locks", *arguments), cwd=folder, env=env,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as error:
         raise RuntimeError("Timed out verifying the RTA Git checkout") from error
@@ -46,6 +59,10 @@ def runner_source(folder, expected_revision=None):
         if status.stdout.strip():
             raise ValueError("RTA checkout has uncommitted changes. Start from the tested revision.")
         revision = head.stdout.strip()
+        local = git_read(folder, "rev-parse", "--verify", "refs/heads/RTA")
+        if not local.returncode and local.stdout.strip() != revision:
+            if git_read(folder, "merge-base", "--is-ancestor", local.stdout.strip(), revision).returncode:
+                raise ValueError("RTA checkout is behind or diverged from the local RTA branch.")
         remote = git_read(folder, "rev-parse", "--verify", "refs/remotes/origin/RTA")
         if not remote.returncode:
             upstream = remote.stdout.strip()
@@ -53,7 +70,8 @@ def runner_source(folder, expected_revision=None):
                 raise ValueError("RTA checkout is behind or diverged from the fetched origin/RTA. Update before starting.")
     if expected_revision is not None and revision != expected_revision.lower():
         raise ValueError("The current RTA revision does not match the requested tested revision")
-    return {"git_revision": revision, "fetched_origin_rta": upstream, "source_sha256": source.hexdigest()}
+    return {"git_revision": revision, "fetched_origin_rta": upstream, "source_sha256": source.hexdigest(),
+            "checkout": str(folder), "python": console_python()}
 
 
 def update_checkout():

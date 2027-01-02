@@ -3,10 +3,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import uuid
 
-from control import atomic_json, validate_config, validate_plan
+from control import atomic_json, launch_identity, runner_source, validate_config, validate_plan
+
+
+def launcher_source_times():
+    folder = Path(__file__).resolve().parent
+    modules = ("launcher.py", "launcher_fields.py", "launcher_model.py", "launcher_troops_model.py")
+    stamps = []
+    for name in modules:
+        stat = (folder / name).stat()
+        stamps.append((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+    return stamps
+
+
+LAUNCHER_AT_IMPORT = launcher_source_times()
 
 
 class Settings:
@@ -72,9 +84,15 @@ class LauncherProcess:
     modes = {None, "--once", "--dry-run"} | inspection_modes
 
     def __init__(self, folder):
-        self.folder = Path(folder)
+        self.folder = Path(folder).resolve()
         self.process = self.log = self.stop_file = self.log_path = None
         self.last_exit = None
+        self.run_id = None
+        self.source = self.source_error = None
+        try:
+            self.source = launch_identity(runner_source(self.folder))
+        except (OSError, RuntimeError, ValueError) as error:
+            self.source_error = str(error)
 
     @property
     def running(self):
@@ -85,18 +103,23 @@ class LauncherProcess:
             raise ValueError("Unsupported launch option")
         if self.running:
             raise ValueError("A launcher job is already running")
+        if self.source_error:
+            raise ValueError(f"{self.source_error} Reopen RTA after correcting the checkout.")
+        if launcher_source_times() != LAUNCHER_AT_IMPORT:
+            raise ValueError("The RTA launcher changed. Reopen it before starting a runner.")
+        if launch_identity(runner_source(self.folder)) != self.source:
+            raise ValueError("The RTA build changed. Reopen the launcher before starting a runner.")
         self.refresh()
-        executable = Path(sys.executable)
-        if executable.name.lower() == "pythonw.exe":
-            executable = executable.with_name("python.exe")
+        run_id = uuid.uuid4().hex
         work = self.folder / ".tmp"
         work.mkdir(exist_ok=True)
-        self.stop_file = work / f"launcher-{uuid.uuid4().hex}.stop"
+        self.stop_file = work / f"launcher-{run_id}.stop"
         self.log_path = work / "launcher-output.log"
         self.log = self.log_path.open("w", encoding="utf-8")
         env = {**os.environ, "RTW_SWEEPER_STOP_FILE": str(self.stop_file), "PYTHONIOENCODING": "utf-8",
-               "TEMP": str(work), "TMP": str(work)}
-        arguments = [str(executable), "-u", str(self.folder / "sweeper.py")]
+               "TEMP": str(work), "TMP": str(work), "RTA_RUN_ID": run_id,
+               "RTA_LAUNCH_SOURCE": json.dumps(self.source)}
+        arguments = [self.source["python"], "-u", str(self.folder / "sweeper.py")]
         if argument:
             arguments.append(argument)
         try:
@@ -107,7 +130,13 @@ class LauncherProcess:
             self.log.close()
             self.log = None
             raise
+        self.run_id = run_id
         self.last_exit = None
+
+    def owns_report(self, report):
+        source = report.get("runner_source")
+        return (self.run_id is not None and report.get("run_id") == self.run_id
+                and isinstance(source, dict) and launch_identity(source) == self.source)
 
     def stop(self):
         if self.running:

@@ -577,7 +577,7 @@ class Launcher:
         self.pages, self.forms = {}, {}
         self.loading = self.advanced_dirty = self.form_dirty = False
         self.last_report = None
-        self.last_outbound_count = None
+        self.last_report_view = None
         self.outfit_observations = {}
         self.troop_forms = WeakSet()
         self.inspect_started = None
@@ -598,6 +598,13 @@ class Launcher:
         ttk.Label(header, text=APP_TITLE, style="Title.TLabel").grid(row=0, column=0, sticky="w")
         self.state = ttk.Label(header, style="Hint.TLabel")
         self.state.grid(row=1, column=0, sticky="w", pady=(3, 0))
+        source = self.runner.source
+        build = "Build verification failed"
+        if source:
+            revision = source["git_revision"] or source["source_sha256"]
+            kind = "Build" if source["git_revision"] else "Source"
+            build = f"{kind} {revision[:12]}"
+        ttk.Label(header, style="Hint.TLabel", text=build).grid(row=2, column=0, sticky="w", pady=(3, 0))
         for column, title in ((1, "Mathom coins"), (2, "Gems"), (3, "Verified sweeps")):
             ttk.Label(header, text=title, style="Hint.TLabel").grid(row=0, column=column, sticky="sw", padx=(18, 0))
         self.mathom, self.gems, self.completed = (ttk.Label(header, text="--", style="Amount.TLabel") for _ in range(3))
@@ -662,7 +669,7 @@ class Launcher:
         self.root.bind("<Control-s>", lambda event: self.save())
         self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
         self.render_settings()
-        self.refresh()
+        self.poll()
 
     @staticmethod
     def editor(parent, readonly=False):
@@ -825,7 +832,7 @@ class Launcher:
             if mode == "--inspect-maintenance":
                 self.inspect_started = time()
             self.runner.start(mode)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, RuntimeError) as error:
             self.notice(str(error), True)
             return
         self.launching_mode = mode or "continuous"
@@ -833,6 +840,7 @@ class Launcher:
         messages = {"--dry-run": "Validating the plan", "--inspect-maintenance": "Reading the open maintenance panel",
                     "--inspect-battle": "Reading the open battle report or casualty chart"}
         self.notice(messages.get(mode, "Starting the background runner"))
+        self.refresh()
 
     def toggle_pause(self):
         paused = not self.settings.plan.get("paused", False)
@@ -869,26 +877,40 @@ class Launcher:
 
     def refresh(self):
         ended = self.runner.refresh()
+        running = self.runner.running
         for button in (self.start_button, self.once_button, self.dry_button):
-            button.state(["disabled"] if self.runner.running else ["!disabled"])
-        self.stop_button.state(["!disabled"] if self.runner.running else ["disabled"])
-        report = {}
+            button.state(["disabled"] if running else ["!disabled"])
+        self.stop_button.state(["!disabled"] if running else ["disabled"])
         try:
             report = read_object(self.folder / "report.json", {})
-            marches = report.get("confirmed_marches")
-            outbound = len(outbound_marches(marches, time())) if isinstance(marches, list) else None
-            if report != self.last_report or outbound != self.last_outbound_count:
+        except (OSError, ValueError):
+            report = {}
+        current = running and self.runner.owns_report(report)
+        waiting = running and not current
+        if waiting:
+            report = {}
+        marches = report.get("confirmed_marches")
+        outbound = len(outbound_marches(marches, time())) if isinstance(marches, list) else None
+        view = report, current, waiting, outbound
+        try:
+            if view != self.last_report_view:
+                self.last_report_view = view
                 self.last_report = report
-                self.last_outbound_count = outbound
                 earnings = report.get("premium_from_sweeps", {})
                 self.mathom.configure(text=self.premium_label(earnings.get("mathom_coins")))
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
-                self.completed.configure(text=report.get("verified_session", {}).get("completed", 0))
-                summary = [report.get("state", "No run recorded")]
+                self.completed.configure(text=report.get("verified_session", {}).get("completed", "—"))
+                if waiting:
+                    summary = ["Waiting for this runner's report."]
+                elif report:
+                    heading = report.get("state", "Unknown state")
+                    summary = [heading if current else f"Last recorded run · {heading}"]
+                else:
+                    summary = ["No run recorded"]
                 if source := report.get("runner_source"):
-                    label = source["git_revision"] or source["source_sha256"]
+                    label = source.get("git_revision") or source.get("source_sha256") or "Unknown"
                     plan = report.get("effective_plan_revision") or "unavailable"
-                    summary.append(f"Last runner build {label[:12]} · plan {plan[:12]}")
+                    summary.append(f"Runner build {label[:12]} · Plan {plan[:12]}")
                 if "requested_concurrency" in report and type(report.get("confirmed_concurrency")) is int:
                     requested = report["requested_concurrency"]
                     label = LIMIT_UNLIMITED if requested is None else str(requested)
@@ -907,7 +929,8 @@ class Launcher:
                                        f"{levy['gems_spent']:,} gems spent")
                 for name, stats in report.get("sweeping", {}).items():
                     summary.append(f"{name}   {stats.get('waiting_for') or 'Eligible in last check'}")
-                for key in ("verified_session", "pending_dispatch", "confirmed_marches", "maintenance", "timings"):
+                for key in ("run_context", "effective_plan", "verified_session", "pending_dispatch",
+                            "confirmed_marches", "maintenance", "timings"):
                     if key in report:
                         summary.extend(("", key.replace("_", " ").capitalize(),
                                         json.dumps(report[key], ensure_ascii=False, indent=2)))
@@ -929,14 +952,17 @@ class Launcher:
                     self.tabs.select(len(self.tabs.tabs()) - 2)
             message = "Runner stopped" if ended == 130 else f"Runner exited with code {ended}" if ended else "Run finished"
             self.notice(message, ended not in (0, 130))
-        state = report.get("state") if self.runner.running else None
-        self.state.configure(text=("Dry run" if self.runner.running and self.launching_mode == "--dry-run" else
+        state = report.get("state") if current else None
+        self.state.configure(text=("Dry run" if running and self.launching_mode == "--dry-run" else
                                    state or ("Paused" if self.settings.plan.get("paused") else
-                                             "Background runner" if self.runner.running else "Idle")))
+                                             "Starting runner" if running else "Idle")))
         for form in self.troop_forms:
             if form.winfo_exists():
                 form.refresh_troops()
-        self.root.after(750, self.refresh)
+
+    def poll(self):
+        self.refresh()
+        self.root.after(750, self.poll)
 
 
 def main():

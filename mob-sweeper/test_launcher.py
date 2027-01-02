@@ -6,11 +6,18 @@ import time
 import unittest
 from unittest.mock import patch
 
-from control import read_object
+from control import atomic_json, read_object
 from launcher_model import LauncherProcess, Settings
 
 
 ROOT = Path(__file__).resolve().parent
+
+
+def copy_runner_files(folder):
+    # Keep temporary archive copies usable as the runner's source list changes.
+    for path in ROOT.iterdir():
+        if path.suffix == ".py" and not path.name.startswith("test_") or path.name == "troop_catalog.test5.json":
+            shutil.copyfile(path, folder / path.name)
 
 
 class ModelTests(unittest.TestCase):
@@ -45,6 +52,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(read_object(self.path / "config.json", {}), {"adb_server_port": 5038})
 
     def test_background_job_receives_stop_without_emulator_or_console(self):
+        copy_runner_files(self.path)
         self.path.joinpath("sweeper.py").write_text(
             "import os,time\nwhile not os.path.isfile(os.environ['RTW_SWEEPER_STOP_FILE']): time.sleep(.01)\n"
             "print('stopped')\n", encoding="utf-8")
@@ -59,6 +67,7 @@ class ModelTests(unittest.TestCase):
         self.assertIn("stopped", run.log_path.read_text(encoding="utf-8"))
 
     def test_dry_run_starts_only_requested_command(self):
+        copy_runner_files(self.path)
         self.path.joinpath("sweeper.py").write_text("import sys; print(*sys.argv[1:])", encoding="utf-8")
         run = LauncherProcess(self.path)
         run.start("--dry-run")
@@ -67,6 +76,15 @@ class ModelTests(unittest.TestCase):
             time.sleep(.02)
         self.assertEqual(run.last_exit, 0)
         self.assertEqual(run.log_path.read_text(encoding="utf-8").strip(), "--dry-run")
+
+    def test_start_rejects_source_changed_after_launcher_opened(self):
+        copy_runner_files(self.path)
+        run = LauncherProcess(self.path)
+        self.path.joinpath("sweeper.py").write_text("raise AssertionError('wrong build')", encoding="utf-8")
+        with patch("launcher_model.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(ValueError, "build changed"):
+                run.start("--dry-run")
+        spawn.assert_not_called()
 
 
 class WidgetTests(unittest.TestCase):
@@ -86,6 +104,7 @@ class WidgetTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.addCleanup(root.destroy)
         self.path = Path(folder.name)
+        copy_runner_files(self.path)
         shutil.copyfile(ROOT / "plan.expanded.example.json", self.path / "plan.json")
         self.path.joinpath("config.json").write_text('{"search_from_stationed_armies": false}', encoding="utf-8")
         self.gui = Launcher(root, self.path)
@@ -267,6 +286,44 @@ class WidgetTests(unittest.TestCase):
         self.assertIn("Last reported marches 6", activity)
         self.assertIn("Requested limit Unlimited", activity)
         self.assertFalse(self.gui.runner.running)
+
+    def test_activity_waits_for_the_new_process_even_when_session_is_unchanged(self):
+        runner = self.gui.runner
+        path = self.path / "report.json"
+        prior = {"run_id": "prior", "runner_source": runner.source, "session_id": "unchanged",
+                 "state": "old sweep", "confirmed_concurrency": 6, "requested_concurrency": None}
+        atomic_json(path, prior)
+        self.gui.refresh()
+        self.assertIn("Last recorded run · old sweep", self.gui.report_text.get("1.0", "end-1c"))
+        with patch("launcher_model.subprocess.Popen") as spawn:
+            spawn.return_value.poll.return_value = None
+            self.assertTrue(self.gui.settings.plan["paused"])
+            self.gui.toggle_pause()
+            self.gui.start()
+        self.assertTrue(runner.run_id)
+        self.assertEqual(spawn.call_args.kwargs["env"]["RTA_RUN_ID"], runner.run_id)
+        self.assertEqual(self.gui.state.cget("text"), "Starting runner")
+        self.assertIn("Waiting for this runner's report", self.gui.report_text.get("1.0", "end-1c"))
+        self.assertEqual(read_object(path, {}), prior)
+
+        eta = time.time() + 120
+        current = {**prior, "run_id": runner.run_id, "state": "fresh sweep", "confirmed_concurrency": 5,
+                   "confirmed_marches": [{"eta_at": eta} for _ in range(5)] + [{"eta_at": eta - 180}]}
+        atomic_json(path, {**current, "runner_source": {**runner.source, "checkout": "other checkout"}})
+        self.gui.refresh()
+        self.assertEqual(self.gui.state.cget("text"), "Starting runner")
+        atomic_json(path, current)
+        self.gui.refresh()
+        self.assertEqual(self.gui.state.cget("text"), "fresh sweep")
+        self.assertIn("Outbound by last verified ETA 5 · Requested limit Unlimited",
+                      self.gui.report_text.get("1.0", "end-1c"))
+        self.assertIn("Retained other orders 1", self.gui.report_text.get("1.0", "end-1c"))
+        with patch("launcher.time", return_value=eta + 1):
+            self.gui.refresh()
+        self.assertIn("Outbound by last verified ETA 0", self.gui.report_text.get("1.0", "end-1c"))
+        spawn.return_value.poll.return_value = 130
+        spawn.return_value.returncode = 130
+        self.gui.refresh()
 
     def test_json_tab_and_form_share_validation(self):
         self.gui.tabs.select(len(self.gui.tabs.tabs()) - 1)
