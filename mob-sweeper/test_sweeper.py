@@ -602,6 +602,101 @@ class SweepTests(unittest.TestCase):
                     self.bot.recover_native_map.assert_called_once_with(response)
                     self.assertEqual(survey["move_observation"], "army chooser" if expected else "unclassified")
 
+    def test_final_fort_move_uses_one_verified_input_with_durable_intent_before_device_tap(self):
+        from forts import Fort, FortMoveOrigin, FortMoveQuote, TransferObservation
+
+        destination = (501, 1013)
+        self.bot.plan["forts"] = {"enabled": True, "preferred": ["501,1013"]}
+        self.bot.observer = Mock()
+        binding = tuple(self.bot.binding)
+        fort = Fort(destination, "owned", 2, self.now, self.bot.revision, binding)
+        survey = {"name": "300 Iron", "base": destination, "origin": destination, "eligible_targets": [MOB]}
+        frame = self.bot.shot()
+        preview_id = self.bot.trace_epoch + self.bot.capture_count
+        origin = FortMoveOrigin("Isildur", FIXTURE_HOME, self.now, self.bot.revision, binding,
+                                "native named commander base")
+        driver = self.bot.fort_transfer_driver = Mock()
+        driver.origin.return_value = origin
+        driver.observations.return_value = ()
+        self.bot.highlighted_army_rows = lambda view: [ROW]
+        self.bot.visible_army_rows = lambda view: [ROW]
+        self.reader.fort_move_destination = lambda *args: True
+        self.reader.fort_move_quote = Mock(return_value=FortMoveQuote(s.FORT_MOVE_CONFIRM, 60, 20, 150))
+
+        def tap(x, y):
+            order, = read_object(s.P("fort_transfers.json"), {})["orders"]
+            self.assertEqual((order["commander"], order["destination"], order["state"]),
+                             ("Isildur", [501, 1013], "submission_unverified"))
+            self.assertEqual(order["preview_frame_id"], preview_id)
+            self.device.taps.append((x, y))
+            self.device.frame = "native transfer route"
+            self.now += 1
+            driver.observations.return_value = (TransferObservation(
+                "Isildur", FIXTURE_HOME, destination, "traveling", 59, self.now, binding,
+                "native commander transfer route"),)
+
+        self.device.tap = tap
+        self.bot.observe_fort_move_commander(frame, survey, fort=fort, started_at=self.now)
+        self.assertEqual(survey["move_observation"], "transfer attempted")
+        self.assertEqual(self.device.taps, [s.FORT_MOVE_CONFIRM])
+        self.assertIsNone(self.bot.journal["pending"])
+        self.assertEqual(self.bot.fort_transfers.orders()[0]["state"], "traveling")
+        self.assertTrue(self.bot.refill_has_active_march("Isildur"))
+        self.assertFalse(self.bot.refill_has_active_march("Balin"))
+        self.assertEqual(self.bot.check_row(ROW, MOB)[1], "commander fort transfer unresolved")
+        self.bot.observe_fort_transfer_receipts(self.bot.last_im)
+        driver.observations.assert_called_once()
+
+    def test_final_fort_move_refuses_stale_or_wrong_identity_and_keeps_ambiguous_submission_local(self):
+        from dataclasses import replace
+        from forts import Fort, FortMoveOrigin, FortMoveQuote
+
+        destination = (501, 1013)
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.observer = Mock()
+        binding = tuple(self.bot.binding)
+        fort = Fort(destination, "owned", 2, self.now, self.bot.revision, binding)
+        survey = {"name": "300 Iron", "base": destination, "origin": destination, "eligible_targets": [MOB]}
+        started = self.now
+        origin = FortMoveOrigin("Isildur", FIXTURE_HOME, started, self.bot.revision, binding,
+                                "native named commander base")
+        driver = self.bot.fort_transfer_driver = Mock()
+        self.bot.highlighted_army_rows = lambda view: [ROW]
+        self.reader.fort_move_quote = Mock(return_value=FortMoveQuote(s.FORT_MOVE_CONFIRM, 60, 20, 150))
+
+        for proof in (replace(origin, commander="Balin"), replace(origin, revision="stale"),
+                      replace(origin, observed_at=started - 1), replace(origin, base=destination),
+                      replace(origin, evidence="predicted base")):
+            driver.origin.return_value = proof
+            self.assertFalse(self.bot.commit_fort_transfer(self.bot.shot(), survey, "Isildur", fort, started))
+        driver.origin.return_value = origin
+        stale = self.bot.shot()
+        self.now += 2
+        self.assertFalse(self.bot.commit_fort_transfer(stale, survey, "Isildur", fort, started))
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.bot.fort_transfers.orders(), [])
+
+        self.reader.fort_move_quote.return_value = FortMoveQuote(s.SEND, 60, 20, 150)
+        self.assertFalse(self.bot.commit_fort_transfer(self.bot.shot(), survey, "Isildur", fort, started))
+        self.reader.fort_move_quote.return_value = FortMoveQuote(s.FORT_MOVE_CONFIRM, 60, 20, 150)
+        self.bot.highlighted_army_rows = lambda view: [{**ROW, "name": "Balin"}]
+        self.assertFalse(self.bot.commit_fort_transfer(self.bot.shot(), survey, "Isildur", fort, started))
+        self.bot.highlighted_army_rows = lambda view: [ROW]
+        self.bot.observer.permit_input.return_value = False
+        with self.assertRaises(s.InputNotInvoked):
+            self.bot.commit_fort_transfer(self.bot.shot(), survey, "Isildur", fort, started)
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.bot.fort_transfers.orders()[0]["state"], "not_invoked")
+        self.bot.observer.permit_input.return_value = True
+
+        self.device.failure = TimeoutError("device response lost")
+        self.assertTrue(self.bot.commit_fort_transfer(self.bot.shot(), survey, "Isildur", fort, started))
+        reloaded = self.make_bot()
+        self.assertTrue(reloaded.fort_transfers.holds("Isildur"))
+        self.assertFalse(reloaded.fort_transfers.holds("Balin"))
+        self.assertEqual(self.device.taps, [s.FORT_MOVE_CONFIRM])
+        self.assertIsNone(reloaded.journal["pending"])
+
     def test_fort_commander_preview_uses_the_best_eligible_visible_row_without_mutation(self):
         survey = {"name": "Fort", "base": (319, 480), "eligible_targets": [MOB]}
         rejected = {**ROW, "name": "Excluded", "stamina": 150, "power": 99999}
@@ -611,6 +706,7 @@ class SweepTests(unittest.TestCase):
         self.bot.check_row = lambda row, target: ({}, "" if row is not rejected else "excluded")
         self.bot.highlighted_army_rows = lambda frame: [chosen] if frame == "move selected" else []
         self.reader.fort_move_destination = lambda frame, name, base: base == survey["base"] and frame == "move selected"
+        self.reader.fort_move_quote = lambda *args: s.FortMoveQuote(s.FORT_MOVE_CONFIRM, 279, 20, 145)
 
         def tap(frame, commander):
             self.assertEqual((frame, commander), ("move chooser", "Isildur"))
@@ -6618,6 +6714,40 @@ class OcrTests(unittest.TestCase):
         frame = s.recognition_frame(image, 1920)
         self.assertTrue(reader.fort_move_destination(frame, "No passing", (1023, 1221)))
         self.assertEqual(reader.order(frame), (True, 5135, 20))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_fort_move_final_control_requires_route_and_dedicated_icon(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+
+        def frame(archive_path, filename):
+            with ZipFile(directory / archive_path) as archive:
+                return s.cv2.imdecode(np.frombuffer(archive.read(filename), np.uint8), s.cv2.IMREAD_COLOR)
+
+        selected = frame("shire-overnight-233f0a4/fort-selected-0659/fort-move-preview.zip",
+                         "frame-1798894661010060.png")
+        chooser = frame("shire-overnight-013e732/fort-move-0650/fort-move-preview.zip",
+                        "frame-1798894145972030.png")
+        identity = ("No passing", (1023, 1221))
+        for width in (960, 1920, 3840):
+            with self.subTest(width=width):
+                quote = reader.fort_move_quote(s.recognition_frame(selected, width), *identity)
+                self.assertIsNotNone(quote)
+                self.assertEqual((quote.seconds, quote.stamina_cost, quote.available_stamina), (5135, 20, 150))
+        self.assertIsNone(reader.fort_move_quote(chooser, *identity))
+        sweep = s.cv2.imread(str(directory / "shire-qualification-16-8f01e8d/early-preview-1798867612235011.jpg"))
+        self.assertTrue(reader.shared_order_header(sweep))
+        self.assertFalse(reader.fort_move_confirm_visible(sweep))
+        self.assertIsNone(reader.fort_move_quote(sweep, *identity))
+        self.assertIsNone(reader.fort_move_quote(selected, "Another fort", identity[1]))
+        self.assertIsNone(reader.fort_move_quote(selected, identity[0], (501, 1013)))
+        missing_route = selected.copy()
+        missing_route[800:1088, 1120:2440] = (60, 100, 117)
+        self.assertIsNone(reader.fort_move_quote(missing_route, *identity))
+        blank_gold = selected.copy()
+        blank_gold[1900:2080, 3500:3756] = (106, 162, 179)
+        self.assertTrue(reader.order_button_is_gold(blank_gold))
+        self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_fort_iron_spelling_requires_the_same_native_owner_and_coordinate(self):

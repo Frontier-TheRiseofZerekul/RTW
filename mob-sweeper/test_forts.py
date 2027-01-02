@@ -1,7 +1,11 @@
 """Replay the decisions permitted by verified home, fort, and movement observations."""
 
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+
+import forts
 from unittest.mock import Mock
 
 from control import validate_plan
@@ -127,6 +131,70 @@ class FortTests(unittest.TestCase):
         for observation in generic, cached:
             with self.subTest(state=observation.state):
                 self.assertIsNone(transfer_status(transfer, observation, attempted_at=TIME, now=TIME + 1, max_age=2))
+
+    def test_native_transfer_reservations_survive_restart_and_only_hold_the_named_army(self):
+        destination = (501, 1013)
+        move = replace(self.choose(), destination=destination)
+        selected = forts.FortMoveQuote((.94, .91), 5135, 20, 150)
+        offer = fort(destination, slots=1)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fort_transfers.json"
+            journal = forts.FortTransferJournal(path, BINDING)
+            move_id = journal.begin(move, offer, selected, "session", TIME)
+            self.assertIsNotNone(move_id)
+            journal = forts.FortTransferJournal(path, BINDING)
+            self.assertTrue(journal.holds("balin"))
+            self.assertFalse(journal.holds("Dáin"))
+            self.assertEqual(journal.reserved_stamina("session"), 20)
+            self.assertIsNone(journal.begin(move, offer, selected, "session", TIME + 1))
+            self.assertIsNone(journal.begin(replace(move, commander="Dáin"), offer, selected, "session", TIME + 1))
+            self.assertIsNotNone(journal.begin(replace(move, commander="Dáin", destination=NORTH),
+                                               fort(NORTH), selected, "session", TIME + 1))
+            other_device = forts.FortTransferJournal(path, ("elsewhere", "rtw", "display"))
+            self.assertFalse(other_device.holds("Balin"))
+
+    def test_native_transfer_checks_route_receipt_and_never_infers_arrival_from_eta(self):
+        move = self.choose()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fort_transfers.json"
+            journal = forts.FortTransferJournal(path, BINDING)
+            move_id = journal.begin(move, fort(EAST), forts.FortMoveQuote((.94, .91), 60, 20, 150), "session", TIME)
+            route = TransferObservation(move.commander, HOME, EAST, "traveling", 58, TIME + 2, BINDING,
+                                        "native commander transfer route")
+            for wrong in (replace(route, origin=NORTH), replace(route, destination=NORTH), replace(route, binding=()),
+                          replace(route, evidence=None), replace(route, observed_at=TIME)):
+                self.assertFalse(journal.observe(wrong, TIME + 2, 1.5))
+            self.assertTrue(journal.observe(route, TIME + 2, 1.5, frame_id=4))
+            self.assertFalse(journal.observe(route, TIME + 2, 1.5))
+            journal.expire(TIME + 62)
+            self.assertEqual(journal.orders()[0]["state"], "arrival_unknown")
+            journal = forts.FortTransferJournal(path, BINDING)
+            self.assertTrue(journal.holds(move.commander))
+            self.assertFalse(journal.holds("King Aragorn"))
+            self.assertFalse(journal.observe(replace(route, observed_at=TIME + 62, state="stationed",
+                                                     remaining_seconds=None), TIME + 62, 1.5))
+            arrived = replace(route, observed_at=TIME + 63, state="stationed", remaining_seconds=None,
+                              evidence="native stationed fort roster")
+            self.assertTrue(journal.observe(arrived, TIME + 63, 1.5, frame_id=8))
+            journal = forts.FortTransferJournal(path, BINDING)
+            self.assertFalse(journal.holds(move.commander))
+            self.assertEqual(journal.orders()[0]["state"], "stationed")
+            self.assertEqual(journal.orders()[0]["route_receipt"]["frame_id"], 4)
+            self.assertEqual(journal.orders()[0]["stationed_receipt"]["frame_id"], 8)
+            self.assertEqual(journal.orders()[0]["id"], move_id)
+            self.assertEqual(journal.reserved_stamina("session"), 20)
+
+    def test_only_proven_non_invocation_releases_a_prepared_native_transfer(self):
+        move = self.choose()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fort_transfers.json"
+            journal = forts.FortTransferJournal(path, BINDING)
+            move_id = journal.begin(move, fort(EAST), forts.FortMoveQuote((.94, .91), 60, 20, 150), None, TIME)
+            journal.not_invoked(move_id)
+            journal = forts.FortTransferJournal(path, BINDING)
+            self.assertFalse(journal.holds(move.commander))
+            self.assertEqual(journal.orders()[0]["state"], "not_invoked")
+            self.assertEqual(journal.reserved_stamina(None), 0)
 
     def test_fort_settings_are_opt_in_and_cannot_request_settlement_relocation(self):
         self.plan.pop("forts")

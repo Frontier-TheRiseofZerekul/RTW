@@ -33,6 +33,8 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from decision_evidence import MAX_EXAMINED_REGIONS
 from emulator import Device
+from forts import (Fort, FortMoveOrigin, FortMoveQuote, FortTransferJournal, Transfer, TransferObservation,
+                   configured_coordinates)
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
 from navigation import (PENDING_MAINTENANCE_BACK, LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
                         recognized_recovery_transition)
@@ -110,6 +112,16 @@ ARMY_GROUPED_TROOP_NUMBER = r"[1-9][0-9]{0,2}[,.][0-9]{3}"
 ARMY_THREE_TROOP_SLOTS = ((190, 266), (270, 351), (353, 436))
 SWEEP_HEADING_BOX = (880, 35, 1040, 84)
 MOVE_HEADING_BOX = (840, 24, 1080, 67)
+FORT_MOVE_CONFIRM = (907 / 960, 493 / 540)
+# The Move-only fort-and-arrow glyph, sampled independently of its gold square.
+FORT_MOVE_GLYPH = np.array([[pixel == "#" for pixel in row] for row in (
+    ".##..###..##...#....", ".##########...###...", ".##########.######..",
+    ".##############.....", ".........###........", ".........#..........",
+    "...######...........", "...#####............", "...####.............",
+    "...####.............", "....#...............", "....................",
+    "....................", "....................", "....................",
+    "....................", "....................",
+)])
 MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
 INCOMING_MARCH = object()
 BACK_ICON_GOLD_ROWS = (
@@ -505,6 +517,9 @@ class Reader:
 
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""
+        return self.fort_move_marker(im, name, base) is not None
+
+    def fort_move_marker(self, im, name, base):
         heading = self.read_fixed_line(im, MOVE_HEADING_BOX)
         if heading != "Move":
             # The native map toolbar is conclusive only while the Army controls are absent.
@@ -513,21 +528,96 @@ class Reader:
                 and self.fixed_map_toolbar_visible(im)
                 and self.local_page_title(im) != "Choose Army"
             ):
-                return False
+                return None
             labels = [label.strip() for label, _, _ in self.read(im, 840, 1, 1080, 67)]
             if labels != ["Move"]:
-                return False
+                return None
         if not self.army_screen(im):
-            return False
+            return None
         marker = self.read(im, 770, 245, 1145, 394)
         titles = [(x, y) for label, x, y in marker if self.fort_name_matches(label, name)]
         points = [(point, x, y) for label, x, y in marker
                   if (point := self.land_overview_point(label)) is not None]
         if len(titles) != 1 or len(points) != 1:
-            return False
+            return None
         title_x, title_y = titles[0]
         point, point_x, point_y = points[0]
-        return point == base and abs(point_x - title_x) <= 55 and 12 <= point_y - title_y <= 52
+        if point == base and abs(point_x - title_x) <= 55 and 12 <= point_y - title_y <= 52:
+            return pt(point_x, point_y)
+        return None
+
+    def fort_move_quote(self, im, name, base):
+        """Read the native movement quote and its own final control on the current frame."""
+        self.use_frame(im)
+        key = "fort_move_quote", name, base
+        if key not in self.crops:
+            self.crops[key] = self.read_fort_move_quote(im, name, base)
+        return self.crops[key]
+
+    def read_fort_move_quote(self, im, name, base):
+        if not self.fort_move_confirm_visible(im) or self.overworld_modal_close(im) is not None:
+            return None
+        marker = self.fort_move_marker(im, name, base)
+        if marker is None or not self.fort_preview_route_visible(im, marker):
+            return None
+        labels = self.read(im, 880, 665, 1080, 815)
+        if sum(label.strip() == "Requires" and 686 <= y <= 720 for label, _, y in labels) != 1:
+            return None
+        cost = [match for label, _, y in labels if 721 <= y <= 762
+                and (match := re.fullmatch(r"([0-9]{1,3})/([0-9]{1,3})", label.strip()))]
+        timer = [match for label, _, y in labels if 765 <= y <= 808
+                 and (match := re.fullmatch(r"([0-9]{2}):([0-5][0-9]):([0-5][0-9])", label.strip()))]
+        if len(cost) != 1 or len(timer) != 1:
+            return None
+        spend, available = map(int, cost[0].groups())
+        hours, minutes, seconds = map(int, timer[0].groups())
+        travel = hours * 3600 + minutes * 60 + seconds
+        if 0 <= spend <= available and travel > 0:
+            return FortMoveQuote(FORT_MOVE_CONFIRM, travel, spend, available)
+        return None
+
+    def fort_move_confirm_visible(self, im):
+        if not self.order_button_is_gold(im):
+            return False
+        h, w = im.shape[:2]
+        glyph = im[round(472 * h / 540):round(521 * h / 540), round(878 * w / 960):round(936 * w / 960)]
+        sample = cv2.resize(glyph, (58, 49), interpolation=cv2.INTER_AREA).astype(np.int16)
+        blue, green, red = np.moveaxis(sample, -1, 0)
+        foreground = (blue > 105) & (green > 140) & (red > 145) & (red - blue < 86)
+        seen = cv2.resize(foreground.astype(np.float32), (20, 17), interpolation=cv2.INTER_AREA) > .55
+        return np.count_nonzero(seen & FORT_MOVE_GLYPH) / np.count_nonzero(seen | FORT_MOVE_GLYPH) >= .78
+
+    @staticmethod
+    def fort_preview_route_visible(im, marker):
+        """Match a run of green march chevrons that approaches the labeled fort tile."""
+        h, w = im.shape[:2]
+        x, y = marker[0] * 960 - 12, marker[1] * 540 + 50
+        left, top = max(0, round(x) - 310), max(0, round(y) - 210)
+        right, bottom = min(960, round(x) + 310), min(540, round(y) + 210)
+        area = im[round(top * h / 540):round(bottom * h / 540),
+                  round(left * w / 960):round(right * w / 960)]
+        sample = cv2.resize(area, (right - left, bottom - top), interpolation=cv2.INTER_AREA).astype(np.int16)
+        blue, green, red = np.moveaxis(sample, -1, 0)
+        marks = (green - blue > 17) & (green - red > 12) & (green > 115) & (blue > 50)
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(marks.astype(np.uint8))
+        points = np.array([point for (_, _, width, height, size), point in zip(boxes[1:], centers[1:])
+                           if 6 <= width <= 16 and 3 <= height <= 8 and 18 <= size <= 65])
+        if len(points) < 4:
+            return False
+        target = np.array([x - left, y - top])
+        for end in points[np.linalg.norm(points - target, axis=1) <= 64]:
+            to_target = target - end
+            offsets = end - points
+            distances = np.linalg.norm(offsets, axis=1)
+            for direction in offsets[distances >= 45] / distances[distances >= 45, None]:
+                normal = np.array([-direction[1], direction[0]])
+                if to_target @ direction < -8 or abs(to_target @ normal) > 20:
+                    continue
+                aligned = offsets[(np.abs(offsets @ normal) <= 3.5) & (offsets @ direction >= 0)] @ direction
+                gaps = np.diff(np.sort(aligned))
+                if np.count_nonzero((gaps >= 12) & (gaps <= 22)) >= 3:
+                    return True
+        return False
 
     @staticmethod
     def centered_owned_tile(im):
@@ -2315,7 +2405,7 @@ class Sweeper:
     control_poll_seconds = .05
 
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
-                 monotonic=time.monotonic, maintenance_driver=None):
+                 monotonic=time.monotonic, maintenance_driver=None, fort_transfer_driver=None):
         self.d, self.r, self.cfg, self.now, self._sleep = dev, reader, cfg, clock, sleep
         self.monotonic = monotonic
         self.used, self.empty, self.plan, self.low = {}, {}, {}, 1
@@ -2426,6 +2516,9 @@ class Sweeper:
         self.binding = [getattr(dev, name, None) for name in ("serial", "package", "display")]
         self.maintenance = MaintenanceFlow(P("maintenance_receipts.json"), self.binding, clock)
         self.maintenance_driver = maintenance_driver
+        self.fort_transfers = FortTransferJournal(P("fort_transfers.json"), self.binding)
+        self.fort_transfer_driver = fort_transfer_driver
+        self.last_fort_receipt_frame = None
         self.next_maintenance_check = None
         self.status_tasks = None
         self.finished_once = False
@@ -2877,8 +2970,13 @@ class Sweeper:
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "forts": {"enabled": self.plan.get("forts", {}).get("enabled", False),
                           "survey_priority": self.fort_survey_priority(),
-                          "catalog": self.fort_catalog, "transfer_adapter": "unavailable",
-                          "transfer_reason": "native commander transfer order and arrival are unverified"},
+                          "catalog": self.fort_catalog,
+                          "transfer_adapter": "available" if self.fort_transfer_driver else "unavailable",
+                          "transfer_reason": (None if self.fort_transfer_driver else
+                                              "native named origin and post-Move route/arrival reader unavailable"),
+                          "active_transfers": self.fort_transfers.active(),
+                          "recent_transfers": self.fort_transfers.orders()[-20:],
+                          "reserved_stamina": self.fort_transfers.reserved_stamina(session_id)},
                 "requested_concurrency": requested_concurrency,
                 "confirmed_concurrency": len(outbound),
                 "peak_verified_outbound_concurrency": session.get("peak_concurrent", 0),
@@ -4149,7 +4247,10 @@ class Sweeper:
 
     def commander_reservations(self):
         session = self.session()
-        return list(dict.fromkeys([*session.get("attempted_commanders", []), *session.get("refill_reservations", [])]))
+        transfers = [normalized(row["commander"]) for row in self.fort_transfers.orders()
+                     if row["session_id"] == self.plan.get("session_id") and row["state"] != "not_invoked"]
+        return list(dict.fromkeys([*session.get("attempted_commanders", []), *session.get("refill_reservations", []),
+                                   *transfers]))
 
     def restore_search(self):
         session_id = self.plan.get("session_id")
@@ -4201,10 +4302,11 @@ class Sweeper:
         duration = caps.get("max_runtime_minutes")
         if duration is not None and self.now() - session.get("started_at", self.now()) >= duration * 60:
             return "session runtime cap"
-        stamina = session.get("reserved_stamina", 0)
         ceiling = caps.get("max_stamina")
-        if ceiling is not None and (stamina >= ceiling or stamina + cost > ceiling):
-            return "session stamina cap"
+        if ceiling is not None:
+            stamina = session.get("reserved_stamina", 0) + self.fort_transfers.reserved_stamina(self.plan.get("session_id"))
+            if stamina >= ceiling or stamina + cost > ceiling:
+                return "session stamina cap"
         outcomes = session.get("totals", {}).get("outcomes", {})
         if any(outcomes.get(outcome, 0) for outcome in caps.get("stop_on_outcomes", [])):
             return "session stopped after a configured battle outcome"
@@ -4266,8 +4368,8 @@ class Sweeper:
         return old
 
     def refill_has_active_march(self, commander):
-        return (occupied(self.journal["marches"], commander=commander)
-                and self.requalifiable_order(commander) is None)
+        return (self.fort_transfers.holds(commander) or
+                (occupied(self.journal["marches"], commander=commander) and self.requalifiable_order(commander) is None))
 
     def requalify_expired_refill(self, driver, commander):
         """Release only the old order after the native named army is seen in town."""
@@ -4307,6 +4409,8 @@ class Sweeper:
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
+        if self.fort_transfers.holds(row["name"]):
+            return None, "commander fort transfer unresolved"
         if mob and not target_commander_allowed(self.plan, mob[2], row["name"]):
             return None, "commander is excluded from this mob type"
         if not self.once and any(normalized(job["commander"]) == normalized(row["name"])
@@ -6203,8 +6307,6 @@ class Sweeper:
         return None
 
     def unsurveyed_owned_forts(self, catalog):
-        from forts import configured_coordinates
-
         settings = self.plan["forts"]
         excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
         now = self.now()
@@ -6258,8 +6360,6 @@ class Sweeper:
         return {"home": list(self.local_home), "binding": list(self.binding), "bases": sorted(bases)}
 
     def survey_owned_fort_origin(self, page):
-        from forts import configured_coordinates
-
         preferred_bases = configured_coordinates(self.plan["forts"].get("preferred", []), "forts.preferred")
         preferred = {base: order for order, base in enumerate(preferred_bases)}
         home = self.local_home
@@ -6319,7 +6419,10 @@ class Sweeper:
             return False
         minimum = self.plan["forts"].get("minimum_fort_targets", 1)
         now = self.now()
-        for survey in catalog.get("surveys", ()):
+        preferred = configured_coordinates(self.plan["forts"].get("preferred", []), "forts.preferred")
+        preference = {base: index for index, base in enumerate(preferred)}
+        surveys = sorted(catalog.get("surveys", ()), key=lambda survey: preference.get(survey["base"], len(preference)))
+        for survey in surveys:
             scope = survey.get("cursor")
             base = survey["base"]
             if (scope is None or scope[1] != base or scope[3] < minimum or survey.get("scope_recheck")
@@ -6337,8 +6440,11 @@ class Sweeper:
             catalog["survey"] = survey
             survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
             if self.survey_owned_fort_move(survey):
-                survey["state"] = ("native fort Move quote verified" if "move_seconds" in survey
-                                   else "native army chooser observed after fort Move")
+                if survey.get("move_observation") == "transfer attempted":
+                    survey["state"] = "native fort Move submitted for reconciliation"
+                else:
+                    survey["state"] = ("native fort Move quote verified" if "move_seconds" in survey
+                                       else "native army chooser observed after fort Move")
             self.report(survey["state"])
             return True
         return False
@@ -6404,7 +6510,8 @@ class Sweeper:
             self.anchor, self.search_remaining = old_anchor, old_remaining
 
     def survey_owned_fort_move(self, survey):
-        """Capture the native commander chooser through Move, without ordering a transfer."""
+        """Open the native Move chooser from the exact owned fort in this survey."""
+        started_at = self.now()
         base = survey["base"]
         if (survey.get("origin") != base or not survey.get("eligible_targets")
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
@@ -6425,6 +6532,8 @@ class Sweeper:
                     or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
                 return False
             self.annotate_decision_frame(frame, "fort_move_source", base=base, controls=controls, keep_for_phase=True)
+            fort = Fort(base, "owned", controls["capacity"] - controls["occupied_slots"], self.last_frame_at,
+                        self.revision, tuple(self.binding))
             survey["move_observation"] = "unclassified"
             self.tap(controls["move"], verified_frame=frame)
             destination = (survey["name"], base)
@@ -6434,20 +6543,21 @@ class Sweeper:
                 self.mark_workflow_progress(("fort Move opened army chooser", base))
                 survey["move_observation"] = "army chooser"
                 if self.deferred_maintenance_at(4) is None and not self.scheduled_work_due():
-                    self.observe_fort_move_commander(preview, survey)
+                    self.observe_fort_move_commander(preview, survey, fort=fort, started_at=started_at)
             current = self.last_im
             if self.is_current_frame(current):
                 self.annotate_decision_frame(current, "fort_move_arrival", base=base, scene=survey["move_observation"])
                 reason = ({"commander preview": "selected commander for exact native fort Move",
-                           "army chooser": "native army chooser after verified fort Move"}
+                           "army chooser": "native army chooser after verified fort Move",
+                           "transfer attempted": "native fort Move submitted; see transfer receipt"}
                           .get(survey["move_observation"], "post-Move screen unclassified"))
                 self.retain_decision_evidence("fort-move-preview", reason, base=base)
         if self.is_current_frame(current):
             self.recover_native_map(current)
         return observed
 
-    def observe_fort_move_commander(self, frame, survey):
-        """Open one prepared commander preview without submitting its movement order."""
+    def observe_fort_move_commander(self, frame, survey, *, fort=None, started_at=None):
+        """Open one eligible native Move quote and offer it to the qualified transfer adapter."""
         destination = (survey["name"], survey["base"])
         if not self.is_current_frame(frame):
             return
@@ -6473,14 +6583,103 @@ class Sweeper:
             survey.update(move_observation="commander preview", move_commander=commander,
                           move_stamina=choice["stamina"])
             self.mark_workflow_progress(("fort Move selected commander", survey["base"], commander))
-            enabled, seconds, cost = self.r.order(frame)
-            if enabled and type(seconds) is int and seconds > 0 and type(cost) is int and 0 <= cost <= choice["stamina"]:
-                survey.update(move_seconds=seconds, move_stamina_cost=cost)
+            quote = self.r.fort_move_quote(frame, *destination)
+            if quote is not None:
+                survey.update(move_seconds=quote.seconds, move_stamina_cost=quote.stamina_cost,
+                              move_control="verified native fort Move")
             self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"],
                                          seconds=survey.get("move_seconds"), stamina_cost=survey.get("move_stamina_cost"))
+            if (fort is not None and quote is not None
+                    and self.commit_fort_transfer(frame, survey, commander, fort, started_at)):
+                survey["move_observation"] = "transfer attempted"
+
+
+
+    def commit_fort_transfer(self, frame, survey, commander, fort, started_at):
+        """Submit the dedicated Move control once after binding proof and persisting intent."""
+        driver = self.fort_transfer_driver
+        settings = self.plan.get("forts", {})
+        if (driver is None or self.observer is None or not settings.get("enabled")
+                or self.plan.get("paused") or self.once or not self.is_current_frame(frame)
+                or not self.has_fresh_frame() or started_at is None
+                or self.journal["pending"] is not None or self.scheduled_work_due()):
+            return False
+        if (survey.get("origin") != fort.base or survey["base"] != fort.base
+                or fort.base in configured_coordinates(settings.get("excluded", []), "forts.excluded")):
+            return False
+        selected = self.highlighted_army_rows(frame)
+        if (len(selected) != 1 or plain(selected[0]["name"]) != plain(commander)
+                or not any(self.check_row(selected[0], target)[1] == "" for target in survey["eligible_targets"])):
+            return False
+        quote = self.r.fort_move_quote(frame, survey["name"], fort.base)
+        if not isinstance(quote, FortMoveQuote) or quote.point != FORT_MOVE_CONFIRM or self.cap_reason(quote.stamina_cost):
+            return False
+        origin = driver.origin(frame, commander)
+        binding = tuple(self.binding)
+        if (not isinstance(origin, FortMoveOrigin) or origin.evidence != "native named commander base"
+                or origin.revision != self.revision or origin.binding != binding
+                or plain(origin.commander) != plain(commander)
+                or not started_at <= origin.observed_at <= self.last_frame_at
+                or not started_at <= fort.observed_at <= self.last_frame_at
+                or not self.is_current_frame(frame) or not self.has_fresh_frame()):
+            return False
+
+        move = Transfer(commander, origin.base, fort.base, self.revision, binding)
+        self.annotate_decision_frame(frame, "fort_transfer_quote", keep_for_phase=True, commander=commander,
+                                     origin=move.origin, destination=move.destination,
+                                     seconds=quote.seconds, stamina_cost=quote.stamina_cost, point=quote.point)
+        order_id = self.fort_transfers.begin(move, fort, quote, self.plan.get("session_id"), self.now(),
+                                             frame_id=self.trace_epoch + self.capture_count)
+        if order_id is None:
+            return False
+        if not self.has_fresh_frame():
+            self.fort_transfers.not_invoked(order_id)
+            return False
+        try:
+            self.tap(quote.point, mutation=True, verified_frame=frame)
+        except InputNotInvoked:
+            self.fort_transfers.not_invoked(order_id)
+            raise
+        except (OSError, RuntimeError, TimeoutExpired) as error:
+            self.log(f"{commander}: native fort Move response unverified ({error})")
+            self.retain_decision_evidence("fort-transfer", "Move submission unverified", order_id=order_id)
+            return True
+
+        post = self.shot()
+        if self.is_current_frame(post):
+            self.annotate_decision_frame(post, "fort_transfer_post_input", keep_for_phase=True, order_id=order_id)
+            self.observe_fort_transfer_receipts(post)
+        self.retain_decision_evidence("fort-transfer", "first native frame after dedicated Move",
+                                      order_id=order_id)
+        return True
+
+    def observe_fort_transfer_receipts(self, frame):
+        active = self.fort_transfers.active()
+        if not active:
+            return
+        now = self.now()
+        frame_id = self.trace_epoch + self.capture_count
+        due = [row for row in active if row["state"] != "traveling" or row["due_at"] <= now]
+        if (due and self.fort_transfer_driver is not None and frame_id != self.last_fort_receipt_frame
+                and self.is_current_frame(frame) and self.has_fresh_frame()):
+            observed_at = self.last_frame_at
+            self.last_fort_receipt_frame = frame_id
+            observations = self.fort_transfer_driver.observations(frame, due)
+            if self.is_current_frame(frame):
+                for proof in observations or ():
+                    if (isinstance(proof, TransferObservation) and proof.observed_at == observed_at
+                            and self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id)):
+                        self.annotate_decision_frame(frame, "fort_transfer_receipt", keep_for_phase=True,
+                                                     commander=proof.commander, state=proof.state,
+                                                     origin=proof.origin, destination=proof.destination,
+                                                     remaining_seconds=proof.remaining_seconds, evidence=proof.evidence)
+                        self.retain_decision_evidence("fort-transfer-receipt", "matched native fort transfer",
+                                                      current_only=True, commander=proof.commander, state=proof.state)
+        self.fort_transfers.expire(self.now())
 
     def nap_until_work(self, seconds):
-        due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
+        due = [value for value in (self.next_maintenance_check, self.next_report_at(), self.fort_transfers.next_due())
+               if value is not None]
         if due:
             seconds = min(seconds, max(0, min(due) - self.now()))
         seconds = min(seconds, max(0, self.workflow_check_at() - self.monotonic()))
@@ -6600,6 +6799,7 @@ class Sweeper:
                 self.report("battle verified")
                 return
             must_wait = not self.can_inspect_sweeps() or self.once
+        self.observe_fort_transfer_receipts(self.last_im)
         if self.observe_unqualified_recall_offer():
             return
         recall = self.plan.get("recall_speedups", {})

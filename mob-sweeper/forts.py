@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 import re
+from uuid import uuid4
 
-from control import fields, integer
+from control import atomic_json, fields, integer, read_object
 from policy import (configured_sweep_rules, normalized, occupied, roster_status, sweep_target_block,
                     target_commander_allowed)
 
@@ -52,6 +53,26 @@ class Transfer:
     destination: Coordinates
     revision: str
     binding: tuple
+
+
+@dataclass(frozen=True)
+class FortMoveOrigin:
+    """A named commander's native base observed in the current transfer preparation."""
+
+    commander: str
+    base: Coordinates
+    observed_at: float
+    revision: str
+    binding: tuple
+    evidence: str
+
+
+@dataclass(frozen=True)
+class FortMoveQuote:
+    point: tuple[float, float]
+    seconds: int
+    stamina_cost: int
+    available_stamina: int
 
 
 @dataclass(frozen=True)
@@ -202,3 +223,93 @@ def transfer_status(transfer, observation, *, attempted_at, now, max_age):
                  and observation.remaining_seconds == 0)):
         return "stationed"
     return None
+
+
+class FortTransferJournal:
+    """Preserve native Move intents and receipts separately from battle reports."""
+
+    unresolved = frozenset({"submission_unverified", "traveling", "arrival_unknown"})
+
+    def __init__(self, path, binding):
+        self.path = path
+        self.binding = tuple(binding)
+        saved = read_object(path, {"version": 1, "orders": []})
+        orders = saved.get("orders")
+        required = {"id", "binding", "commander", "origin", "destination", "revision", "session_id",
+                    "attempted_at", "stamina_cost", "preview_seconds", "due_at", "state"}
+        if (saved.get("version") != 1 or not isinstance(orders, list)
+                or any(not isinstance(row, dict) or not required <= row.keys()
+                       or row["state"] not in self.unresolved | {"not_invoked", "stationed"} for row in orders)):
+            raise ValueError("Invalid native fort transfer journal")
+        self._orders = orders
+
+    def orders(self):
+        return [row for row in self._orders if row["binding"] == list(self.binding)]
+
+    def active(self):
+        return [row for row in self.orders() if row["state"] in self.unresolved]
+
+    def holds(self, commander):
+        return any(normalized(row["commander"]) == normalized(commander) for row in self.active())
+
+    def reserved_stamina(self, session_id):
+        return sum(row["stamina_cost"] for row in self.orders()
+                   if row["session_id"] == session_id and row["state"] != "not_invoked")
+
+    def _save(self, orders):
+        atomic_json(self.path, {"version": 1, "orders": orders})
+        self._orders = orders
+
+    def _update(self, updates):
+        self._save([row | updates[row["id"]] if row["id"] in updates else row for row in self._orders])
+
+    def begin(self, transfer, fort, quote, session_id, now, *, frame_id=None):
+        if (transfer.binding != self.binding or fort.binding != self.binding or fort.revision != transfer.revision
+                or not fort.observed_at <= now or fort.base != transfer.destination
+                or fort.access not in ("owned", "authorized") or transfer.origin == transfer.destination
+                or type(fort.available_slots) is not int
+                or fort.available_slots <= sum(tuple(row["destination"]) == fort.base for row in self.active())
+                or self.holds(transfer.commander)
+                or type(quote.seconds) is not int or quote.seconds <= 0
+                or type(quote.stamina_cost) is not int or type(quote.available_stamina) is not int
+                or not 0 <= quote.stamina_cost <= quote.available_stamina):
+            return None
+        row = {"id": uuid4().hex, "binding": list(self.binding), "commander": transfer.commander,
+               "origin": list(transfer.origin), "destination": list(transfer.destination),
+               "revision": transfer.revision, "session_id": session_id, "attempted_at": now,
+               "stamina_cost": quote.stamina_cost, "preview_seconds": quote.seconds, "preview_frame_id": frame_id,
+               "state": "submission_unverified", "due_at": now + quote.seconds}
+        self._save([*self._orders, row])
+        return row["id"]
+
+    def not_invoked(self, order_id):
+        if any(row["id"] == order_id and row["state"] == "submission_unverified" for row in self.active()):
+            self._update({order_id: {"state": "not_invoked", "due_at": None}})
+
+    def observe(self, observation, now, max_age, *, frame_id=None):
+        for row in self.active():
+            if observation.observed_at <= row.get("observed_at", row["attempted_at"]):
+                continue
+            transfer = Transfer(row["commander"], tuple(row["origin"]), tuple(row["destination"]),
+                                row["revision"], self.binding)
+            state = transfer_status(transfer, observation, attempted_at=row["attempted_at"], now=now, max_age=max_age)
+            if state is None:
+                continue
+            due = observation.observed_at + observation.remaining_seconds if state == "traveling" else None
+            receipt_kind = "route_receipt" if state == "traveling" else "stationed_receipt"
+            receipt = {"observed_at": observation.observed_at, "remaining_seconds": observation.remaining_seconds,
+                       "evidence": observation.evidence, "frame_id": frame_id}
+            self._update({row["id"]: {"state": state, "observed_at": observation.observed_at,
+                                      "remaining_seconds": observation.remaining_seconds, "due_at": due,
+                                      receipt_kind: row.get(receipt_kind, receipt)}})
+            return True
+        return False
+
+    def next_due(self):
+        return min((row["due_at"] for row in self.active() if row["due_at"] is not None), default=None)
+
+    def expire(self, now):
+        updates = {row["id"]: {"state": "arrival_unknown", "due_at": None}
+                   for row in self.active() if row["due_at"] is not None and row["due_at"] <= now}
+        if updates:
+            self._update(updates)
