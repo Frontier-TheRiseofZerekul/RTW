@@ -1421,6 +1421,39 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(self.reader.army_refill_state(after, "Dáin Ironfoot")["troop_count"], 6600)
         self.assertIsNone(self.reader.army_refill_state(after, "Isildur"))
 
+    def test_named_army_can_be_read_when_auto_is_unavailable(self):
+        army, prompt, outfit = map(self.frame, ("army_panel", "refill_draft", "dain"))
+        x, y = self.reader.army_refill_control(army)
+        dimmed = army.copy()
+        h, w = dimmed.shape[:2]
+        a, b = pt(x - 26, y - 28)
+        c, d = pt(x + 26, y + 28)
+        area = dimmed[round(b * h):round(d * h), round(a * w):round(c * w)]
+        area[:] = cv2.cvtColor(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        self.assertIsNone(self.reader.army_refill_control(dimmed))
+        self.assertEqual(self.reader.army_refill_state(dimmed, "Isildur"),
+                         self.reader.army_refill_state(army, "Isildur"))
+        self.assertIsNone(self.reader.army_refill_state(dimmed, "Balin"))
+        self.assertIsNone(self.reader.army_refill_state(prompt, "D\u00e1in Ironfoot"))
+        self.assertIsNone(self.reader.army_refill_state(outfit, "D\u00e1in Ironfoot"))
+
+        bot = Mock(r=self.reader, last_im=dimmed, frame_current=True, last_frame_at=100)
+        bot.now.return_value = 100
+        bot.plan = validate_plan({"session_id": "fixture", "selection": {"include": ["Isildur"]}})
+        driver = GameMaintenance(bot, pt, (0, 0))
+        driver.select_refill_army = Mock(return_value=dimmed)
+        driver.open_selected_outfit = Mock()
+        observation = driver.observe_native_refill("Isildur")
+        self.assertEqual(observation["reason"], "army already at full command")
+        self.assertEqual(observation["troop_count"], 7190)
+        driver.refill_read = None
+        with patch.object(self.reader, "army_command_gauge", return_value={"used": 72, "capacity": 73}):
+            observation = driver.observe_native_refill("Isildur")
+        self.assertIn("Auto unavailable; needs exact Outfit", observation["reason"])
+        self.assertIsNone(driver.prepared)
+        driver.open_selected_outfit.assert_not_called()
+        bot.tap.assert_not_called()
+
     @unittest.skipUnless(os.getenv("RTW_REFILL_FAILURE_CAPTURE"), "saved scroll-end Army screen was not supplied")
     def test_saved_refill_timeout_reads_selected_army_outside_the_visible_roster(self):
         with ZipFile(os.environ["RTW_REFILL_FAILURE_CAPTURE"]) as archive:

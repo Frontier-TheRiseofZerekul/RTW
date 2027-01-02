@@ -209,12 +209,14 @@ class GameMaintenance:
         frame = self.select_refill_army(commander)
         before = self.refill_state(frame, commander)
         if before is None:
-            return self.observation(reason="in-town army, existing troops or native refill control unavailable", retry_seconds=120)
+            return self.defer("in-town army and troop count could not be verified")
         if before["command_used"] == before["capacity"]:
             return self.observation(reason="army already at full command", retry_seconds=300,
                                     observed_at=self.bot.last_frame_at, native=True, **before)
         if not before["command_used"] or not before["troop_count"]:
             return self.observation(reason="army needs a verified formation before Auto refill", retry_seconds=120)
+        if (button := self.reader.army_refill_control(frame)) is None:
+            return self.defer("named in-town army verified but Auto unavailable; needs exact Outfit")
         evidence = {}
         if native_refill_limits(self.bot.plan, commander) is not None:
             opened = self.open_selected_outfit(frame, commander)
@@ -231,9 +233,9 @@ class GameMaintenance:
                 return None
             evidence = {"positioned_stock": stock, "positioned_cost": costs,
                         "positioned_stock_complete": len(stock) == before["formations"]}
-        button = self.reader.army_refill_control(frame)
-        if button is None:
-            return None
+            button = self.reader.army_refill_control(frame)
+            if button is None:
+                return self.defer("Auto unavailable after the exact Outfit stock check")
         expected = {"native": True, "commander": before["commander"], "capacity": before["capacity"],
                     "command_before": before["command_used"], "troops_before": before["troop_count"]}
         self.prepared = ("refill", expected, self.point(*button), frame)

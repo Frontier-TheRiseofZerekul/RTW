@@ -1427,8 +1427,15 @@ class Reader:
     def army_refill_state(self, im, commander):
         """Bind native command and troop readbacks to the selected in-town Army."""
         header = self.outfit_commander(im)
-        if not header or normalized(header) != normalized(commander) or self.army_refill_control(im) is None:
+        if not header or normalized(header) != normalized(commander):
             return None
+        if self.army_refill_control(im) is None:
+            # No gold Auto button may mean a full army or depleted reserves.
+            # Identify the settled Army independently without authorizing Auto.
+            if (self.local_navigation_heading(im) != "Army"
+                    or self.find_text(im, r"^Outfit$", (1300, 728, 1534, 840)) is None
+                    or self.army_auto_confirmation(im) is not None or self.native_tip_visible(im)):
+                return None
         command = self.army_command_gauge(im)
         if not command:
             return None
