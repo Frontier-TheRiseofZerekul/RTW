@@ -5988,8 +5988,10 @@ class Sweeper:
             orders_unverified |= outcome in ("unreadable", "error")
             if outcome == "defender over limit":
                 self.search_power_rejected_level = mob[0]
-            cooldowns = {"range": 7200, "far": 3600, "skip": 120, "defender over limit": 120}
-            self.used[mob[1]] = self.now() + cooldowns.get(outcome, 60)
+            # Travel is specific to the armies observed on this attempt. The current search
+            # already deduplicates coordinates, and the next pass can have different armies.
+            if outcome not in ("range", "far"):
+                self.used[mob[1]] = self.now() + (120 if outcome in ("skip", "defender over limit") else 60)
             self.mark_idle(True)
             self.report()
         self.save_search()

@@ -2269,6 +2269,24 @@ class SweepTests(unittest.TestCase):
         self.bot.commit_dispatch.assert_not_called()
         self.assertNotIn(s.SEND, self.device.taps)
 
+    def test_one_armys_travel_refusal_does_not_reserve_the_target_against_a_later_army(self):
+        self.device.frame = "map"
+        self.bot.candidates = lambda _: (mob for mob in (MOB,) if not self.bot.search_target_blocked(mob[1]))
+        self.bot.wait_after_search = Mock()
+        for refusal in ("far", "range"):
+            with self.subTest(refusal=refusal):
+                self.bot.used.clear()
+                self.bot.try_send = Mock(side_effect=[refusal, "pending"])
+                self.bot.cycle()
+                self.assertEqual(self.bot.try_send.call_count, 1)
+                self.assertFalse(self.bot.search_target_blocked(MOB[1]))
+                self.bot.cycle()
+                self.assertEqual(self.bot.try_send.call_args_list, [call(MOB), call(MOB)])
+                self.assertEqual(self.bot.state, "awaiting a matching battle report")
+
+        self.bot.journal["pending"] = {"coordinates": list(MOB[1])}
+        self.assertTrue(self.bot.search_target_blocked(MOB[1]))
+
     def test_army_selection_accepts_a_fresh_highlight_after_one_stale_capture(self):
         self.bot.is_army_screen = lambda frame: frame in ("before tap", "stale", "selected")
         self.reader.armies = lambda _frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
