@@ -3473,6 +3473,9 @@ class Sweeper:
         due = min((self.report_due_at(order) for order in orders), default=float("inf"))
         return due if due != float("inf") else None
 
+    def completion_frame_is_fresh(self):
+        return self.is_current_frame(self.last_im) and 0 <= self.now() - self.last_frame_at <= 1.5
+
     def check_due_report(self, order, *, quick):
         now = self.now()
         if now < self.report_due_at(order):
@@ -3484,7 +3487,7 @@ class Sweeper:
         read_completion = getattr(self.r, "current_sweep_finished", None)
         if not read_completion:
             return False
-        frame = self.last_im if self.is_current_frame(self.last_im) else self.shot()
+        frame = self.last_im if self.completion_frame_is_fresh() else self.shot()
         if not read_completion(frame, order):
             return False
         pending, marches = self.journal["pending"], self.journal["marches"]
@@ -3508,7 +3511,7 @@ class Sweeper:
     def scheduled_work_due(self):
         now = self.now()
         read_completion = getattr(self.r, "current_sweep_finished", None)
-        if read_completion and self.is_current_frame(self.last_im) and any(
+        if read_completion and self.completion_frame_is_fresh() and any(
                 self.report_due_at(march) <= now and read_completion(self.last_im, march)
                 for march in self.journal["marches"]):
             return True
@@ -3658,7 +3661,23 @@ class Sweeper:
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
-            self.nap_until_work(60)
+            self.wait_after_search(60)
+
+    def wait_after_search(self, seconds):
+        """Observe active sweeps while honoring the native search retry delay."""
+        retry_at = self.now() + seconds
+        while (remaining := retry_at - self.now()) > 0:
+            if self.nap_until_work(remaining):
+                return
+            now = self.now()
+            if now >= retry_at or (self.next_maintenance_check is not None and now >= self.next_maintenance_check):
+                return
+            due = [order for order in self.journal["marches"] if self.report_due_at(order) <= now]
+            if not due:
+                return
+            for order in due:
+                if self.check_due_report(order, quick=self.concurrency() > 1):
+                    return
 
     def matching_active_march(self, im, pending):
         rows = self.r.observed_sweeping_marches(im)

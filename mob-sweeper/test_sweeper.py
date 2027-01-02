@@ -393,6 +393,50 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(list(self.bot.search_candidates("current", occupied_scope, set())), [MOB])
         self.assertEqual(opened[1], occupied_scope)
 
+    def test_due_report_observation_does_not_restart_native_search(self):
+        first = (40, FIXTURE_HOME, 1, 2)
+        second = (40, FIXTURE_HOME, 2, 2)
+        candidates = {first: MOB, second: (40, (121, 340), "Marshal")}
+        order = {"commander": "Balin", "coordinates": [119, 340],
+                 "attempted_at": TIME - 30, "eta_at": TIME + 60}
+        self.bot.journal["marches"] = [order]
+        self.bot.completion_polls[order["attempted_at"]] = TIME + 3
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.reader.panel = lambda frame: frame
+        self.bot.open_search_candidate = Mock(side_effect=lambda scope: candidates[scope])
+        self.bot.restore_search_index = Mock(return_value=second)
+        self.bot.open_search = Mock(side_effect=AssertionError("native search was reopened"))
+        self.device.frame = first
+        self.bot.shot()
+
+        cursor = self.bot.search_candidates("current", first, set())
+        self.assertEqual(next(cursor), MOB)
+        self.now += 4
+        self.bot.shot()
+        self.assertEqual(list(cursor), [candidates[second]])
+        self.bot.restore_search_index.assert_called_once_with(second)
+        self.assertEqual([call.args for call in self.bot.open_search_candidate.call_args_list], [(first,), (second,)])
+        self.reader.current_sweep_finished.assert_called()
+        self.bot.open_search.assert_not_called()
+
+    def test_search_retry_stays_asleep_between_unmatched_completion_polls(self):
+        order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60}
+        self.bot.journal["marches"] = [order]
+        self.bot.completion_polls[order["attempted_at"]] = TIME + 3
+        self.bot.check_reports = Mock(side_effect=AssertionError("no current sweep completion"))
+        self.device.frame = "initial"
+        self.bot.shot()
+        self.device.frame = "fresh"
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+
+        self.bot.wait_after_search(10)
+
+        self.assertEqual(self.now, TIME + 10)
+        self.assertEqual([call.args[0] for call in self.reader.current_sweep_finished.call_args_list], ["fresh"] * 3)
+        self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+
     def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
         scope = (40, (1059, 1217), 2, 4)
         other_scope = (40, (1059, 1217), 3, 4)
