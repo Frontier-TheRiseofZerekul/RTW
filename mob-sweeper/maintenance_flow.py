@@ -2,7 +2,7 @@
 from copy import deepcopy
 from math import isfinite
 
-from control import ControlChanged, ObserverUnavailable, atomic_json, read_object
+from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, choose_healing, choose_levy, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, troop_override,
@@ -516,7 +516,7 @@ class MaintenanceFlow:
             raise
         try:
             driver.submit(kind, intent)
-        except ObserverUnavailable:
+        except InputNotInvoked:
             # The shared input guard rejects before the device call. There is no job to reconcile.
             self.save({**self.data, "pending": None})
             raise

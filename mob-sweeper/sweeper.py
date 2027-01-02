@@ -22,7 +22,7 @@ import json, logging, os, re, sys, time, traceback
 from pathlib import Path
 from uuid import uuid4
 from control import DEFAULT_CONFIG as CONFIG
-from control import (ControlChanged, ObserverUnavailable, atomic_json, launch_identity, read_object, runner_lock, runner_source,
+from control import (ControlChanged, InputNotInvoked, ObserverUnavailable, atomic_json, launch_identity, read_object, runner_lock, runner_source,
                      runner_source_times, validate_config, validate_plan)
 
 SOURCE_FOLDER = Path(__file__).resolve().parent
@@ -1472,10 +1472,15 @@ class Sweeper:
     def input(self, operation, *args, ready=None, mutation=False, verified_frame=None):
         if ready is None:
             ready = time.perf_counter_ns()
-        self.action_allowed()
-        self.check_dwell()
+        try:
+            self.action_allowed()
+            self.check_dwell()
+        except (ControlChanged, ScreenStalled) as error:
+            if mutation:
+                raise InputNotInvoked(str(error)) from error
+            raise
         if (mutation or verified_frame is not None) and not self.is_current_frame(verified_frame):
-            raise ControlChanged("Verified input frame is missing or stale")
+            raise InputNotInvoked("Verified input frame is missing or stale")
         if self.observer:
             phase = self.watch_phase["phase"] if self.watch_phase else None
             frame_id = self.trace_epoch + self.capture_count if self.frame_current else None
@@ -3167,7 +3172,7 @@ class Sweeper:
         self.save_journal(intent, self.journal["receipts"], sessions, marches=remaining_marches)
         try:
             self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im)
-        except (ControlChanged, ScreenStalled):
+        except InputNotInvoked:
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions, marches=live_marches)
             raise
@@ -4332,6 +4337,10 @@ class Sweeper:
                 self.log(str(error))
                 self.report("stopped: observer evidence incomplete")
                 return 1
+            except InputNotInvoked as error:
+                self.log(str(error))
+                self.report("stopped" if self.stop_requested() else f"input stopped before submission: {error}")
+                return 130 if self.stop_requested() else 1
             except ControlChanged:
                 if self.stop_requested():
                     self.report("stopped")

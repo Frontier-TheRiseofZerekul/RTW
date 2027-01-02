@@ -5,7 +5,7 @@ from decimal import Decimal
 import cv2
 import numpy as np
 
-from control import ControlChanged
+from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
@@ -533,7 +533,7 @@ class GameMaintenance:
         self.prepared = None
         if (ready is None or ready[0] != kind or not self.bot.frame_current or self.bot.last_im is not ready[3]
                 or any(intent.get(key) != value for key, value in ready[1].items())):
-            raise ControlChanged("Maintenance intent no longer matches its prepared controls")
+            raise InputNotInvoked("Maintenance intent no longer matches its prepared controls")
         self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
 
     def observe_receipt(self, kind, intent):

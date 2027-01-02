@@ -98,7 +98,11 @@ class ControlChanged(Exception):
     """The plan was changed or paused before an action."""
 
 
-class ObserverUnavailable(ControlChanged):
+class InputNotInvoked(ControlChanged):
+    """The input guard rejected an action before the device operation began."""
+
+
+class ObserverUnavailable(InputNotInvoked):
     """Required observer evidence was unavailable before sending an input."""
 
 

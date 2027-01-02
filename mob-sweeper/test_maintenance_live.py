@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import cv2
 
-from control import read_object, validate_plan
+from control import InputNotInvoked, read_object, validate_plan
 from maintenance_flow import MaintenanceFlow
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
@@ -73,6 +73,22 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.army_order_footer_visible.return_value = True
         self.assertFalse(self.driver.return_to_sweep(self.bot.action_allowed))
         self.bot.tap.assert_not_called()
+
+    def test_rejected_prepared_controls_clear_unsent_maintenance_intent(self):
+        self.simulate_heal("receipt")
+        observe = self.driver.observe
+
+        def replace_confirmed_frame(kind, subject):
+            result = observe(kind, subject)
+            self.scene("unexpected screen")
+            return result
+
+        with patch.object(self.driver, "observe", side_effect=replace_confirmed_frame):
+            with self.assertRaisesRegex(InputNotInvoked, "prepared controls"):
+                self.flow.step("heal", self.plan, "revision", self.driver, self.bot.action_allowed)
+        self.assertIsNone(self.journal().pending)
+        self.assertEqual(self.journal().data["receipts"], [])
+        self.bot.tap.assert_called_once()
 
     def simulate_heal(self, next_frame, occupancy=0.21):
         self.scene("idle")

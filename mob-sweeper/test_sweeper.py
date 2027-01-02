@@ -178,6 +178,13 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.check_reports())
         self.assertEqual(self.device.taps, [s.SEND])
 
+    def test_only_explicit_pre_input_rejection_clears_dispatch_intent(self):
+        self.device.failure = ControlChanged("Connection changed during input")
+        with self.assertRaisesRegex(ControlChanged, "during input"):
+            self.commit()
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
+
     def test_matching_battle_chart_is_bound_to_the_durable_receipt(self):
         s.write_json("plan.json", {**PLAN, "session_id": "chart"})
         self.bot.reload()
