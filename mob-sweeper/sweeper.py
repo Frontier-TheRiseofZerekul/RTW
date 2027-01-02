@@ -556,6 +556,38 @@ class Reader:
                    for label, x, y in tokens
                    if -30 <= level_x - x <= 248 and title_y + 184 <= y < coordinate_y - 15) == 1
 
+    def stationed_fort_portrait(self, im, name, owner, base):
+        """Link the already identified movement card to one visible garrison portrait."""
+        controls = self.owned_fort_controls(im, name, owner, base, catalog_owner_verified=True)
+        if not controls or not controls["occupied_slots"] or not self.world_map_menu_visible(im):
+            return False
+        geometry = self.fort_card_geometry(self.read(im, 120, 132, 680, 720), name, base)
+        if geometry is None:
+            return False
+        level_x, title_y, coordinate_y = geometry
+        if coordinate_y - title_y < 275:
+            return False
+        gray = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (640, 360), interpolation=cv2.INTER_AREA)
+        face = gray[67:85, 483:498]
+        if face.std() < 8:
+            return False
+        templates = [cv2.resize(face, (width, height), interpolation=cv2.INTER_AREA)
+                     for width in range(8, 13) for height in range(11, 16)]
+        scores = []
+        for slot in range(controls["capacity"]):
+            column, row = slot % 3, slot // 3
+            center_x, center_y = level_x - 225 + 95 * column, title_y + 225 + 91 * row
+            if center_y + 27 >= coordinate_y:
+                continue
+            x, y = round(fx(center_x) * 640), round(fy(center_y) * 360)
+            portrait = gray[y - 13:y + 14, x - 13:x + 14]
+            if portrait.shape != (27, 27) or portrait.std() < 7:
+                continue
+            scores.append(max(float(cv2.matchTemplate(portrait, template, cv2.TM_CCOEFF_NORMED).max())
+                              for template in templates))
+        scores.sort(reverse=True)
+        return bool(scores and scores[0] >= .90 and (len(scores) == 1 or scores[0] - scores[1] >= .08))
+
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""
         return self.fort_move_marker(im, name, base) is not None

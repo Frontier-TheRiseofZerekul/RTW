@@ -7393,6 +7393,21 @@ class OcrTests(unittest.TestCase):
             "commander": "Aragorn II, King of Men", "source": [566, 930], "destination": [560, 889],
         })
 
+        from fort_live import NativeFortTransfer
+        order = {"commander": "Aragorn II, King of Men", "origin": [566, 930], "destination": [560, 889]}
+        bot = SimpleNamespace(r=reader, local_owner="777slayer", last_frame_at=TIME, binding=("fixture", "game", 0))
+        driver = NativeFortTransfer(bot, None, s.pt)
+        driver.arrival_names[(560, 889)] = "Ruins"
+        proof, = driver.observations(frame, [order])
+        self.assertEqual((proof.state, proof.commander, proof.destination), ("stationed", order["commander"], (560, 889)))
+        self.assertEqual(list(driver.observations(frame, [{**order, "commander": "Balin"}])), [])
+        self.assertEqual(list(driver.observations(frame, [{**order, "origin": [567, 930]}])), [])
+        unlinked = frame.copy()
+        height, width = unlinked.shape[:2]
+        unlinked[round(height * 67 / 360):round(height * 85 / 360),
+                 round(width * 483 / 640):round(width * 498 / 640)] = 0
+        self.assertEqual(list(driver.observations(unlinked, [order])), [])
+
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_compact_fort_card_uses_the_fresh_owned_catalog_for_owner_identity(self):
         directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])

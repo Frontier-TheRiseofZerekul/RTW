@@ -60,14 +60,17 @@ class NativeFortTransfer:
             commander = order["commander"]
             origin, destination = tuple(order["origin"]), tuple(order["destination"])
             state, seconds, evidence = None, None, None
-            if self.matches_route(route, order):
+            matching_route = self.matches_route(route, order)
+            if matching_route:
                 seconds = self.reader.focused_march_countdown(frame, commander)
                 if seconds:
                     state, evidence = "traveling", "native commander transfer route"
             name = self.arrival_names.get(destination)
-            if (state is None and name is not None and self.reader.stationed_fort_commander(
-                    frame, name, self.bot.local_owner, destination, commander)):
-                state, evidence = "stationed", "native stationed fort roster"
+            if state is None and name is not None:
+                named = self.reader.stationed_fort_commander(frame, name, self.bot.local_owner, destination, commander)
+                portrait = getattr(self.reader, "stationed_fort_portrait", None)
+                if named or matching_route and portrait and portrait(frame, name, self.bot.local_owner, destination):
+                    state, evidence = "stationed", "native stationed fort roster"
             if state is not None:
                 yield TransferObservation(commander, origin, destination, state, seconds,
                                           self.bot.last_frame_at, tuple(self.bot.binding), evidence)
