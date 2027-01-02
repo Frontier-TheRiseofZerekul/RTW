@@ -5099,6 +5099,37 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reader.navigation_view(frame, broad_scene),
                          s.NavigationView("conscript exit", "discard draft", s.pt(860, 575)))
 
+    def test_conscript_discard_reads_its_dialog_over_the_fading_troop_cards(self):
+        from navigation import conscript_discard
+
+        # Same token centers as the two archived native frames after Back.
+        visible = [("Tip", 726, 252), ("Guard of the", 539, 365),
+                   ("There are units about to be conscripted, exit", 724, 388),
+                   ("anyway?", 728, 419), ("Guardia", 1001, 431),
+                   ("Cancel", 600, 568), ("OK", 857, 567)]
+        self.assertEqual(conscript_discard(visible), (857, 567))
+        mystery = [(text.replace("conscripted", "transferred"), x, y) for text, x, y in visible]
+        self.assertIsNone(conscript_discard(mystery))
+        self.assertIsNone(conscript_discard(visible + [("another action", 729, 430)]))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_conscript_discard_remains_exact_while_the_background_repaints(self):
+        from zipfile import ZipFile
+
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        with ZipFile(root / "shire-overnight-6978724/barracks-exit-0559/navigation-refused.zip") as evidence:
+            manifest = json.loads(evidence.read("manifest.json"))
+            views = []
+            for row in manifest["frames"]:
+                raw = np.frombuffer(evidence.read(row["file"]), np.uint8)
+                frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
+                views.append(reader.navigation_view(frame, lambda: reader.screen(frame)))
+        self.assertEqual([view.screen for view in views], ["conscript", "conscript exit", "conscript exit"])
+        for view in views[1:]:
+            self.assertAlmostEqual(view.point[0], s.pt(860, 575)[0], delta=.01)
+            self.assertAlmostEqual(view.point[1], s.pt(860, 575)[1], delta=.02)
+
     def test_native_settlement_anchors_remain_readable_during_map_exit(self):
         reader = s.Reader.__new__(s.Reader)
         reader.overworld_modal = Mock(return_value=None)

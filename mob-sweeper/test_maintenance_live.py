@@ -1121,6 +1121,29 @@ class CapturedGuardianCalibration(unittest.TestCase):
                     self.assertIsNone(reader.conscript_status(frame, slider_anchor=(550, 456))["draft"])
                     self.assertIsNone(training_quote(reader.read(frame, 510, 631, 1225, 776), frame, pt))
 
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_new_guardian_quote_keeps_exact_resources_and_rejects_a_wrong_icon(self):
+        from zipfile import ZipFile
+
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(root / "shire-overnight-6978724/barracks-exit-0559/training-refused.zip") as evidence:
+            manifest = json.loads(evidence.read("manifest.json"))
+            raw = np.frombuffer(evidence.read(manifest["frames"][-1]["file"]), np.uint8)
+        frame = recognition_frame(cv2.imdecode(raw, cv2.IMREAD_COLOR), 1920)
+        reader = Reader(inference_threads=2)
+        tokens = reader.read(frame, 510, 631, 1225, 776)
+        self.assertTrue(GameMaintenance.gold_confirm(frame))
+        self.assertEqual(conscript_queue_troop(frame, "upper_left"), "guardian")
+        self.assertEqual(training_quote(tokens, frame, pt, read_line=reader.read_fixed_line), (
+            {"wood": 900, "ore": 1_800, "grain": 2_000}, {"wood": 2_300_000, "ore": 2_400_000, "grain": 2_200_000},
+        ))
+        exchanged = frame.copy()
+        left, top = pt(566 - 14, 698 - 14)
+        right, bottom = pt(566 + 14, 698 + 14)
+        height, width = frame.shape[:2]
+        exchanged[round(top * height):round(bottom * height), round(left * width):round(right * width)] = 0
+        self.assertIsNone(training_quote(tokens, exchanged, pt, read_line=reader.read_fixed_line))
+
     @unittest.skipUnless(os.getenv("RTW_GUARDIAN_EXACT_FIXTURES") and os.getenv("RTW_MAINTENANCE_FIXTURES"),
                          "saved exact Guardian draft and named comparison portraits were not supplied")
     def test_exact_guardian_quote_refuses_a_same_stock_herald_and_accepts_the_matching_receipt(self):

@@ -39,9 +39,11 @@ PARENT_SCREENS = {
 
 def conscript_discard(tokens):
     """Find the one button that explicitly discards an unsubmitted Conscript draft."""
-    title = [text.strip() for text, _, y in tokens if 220 <= y <= 265]
-    body = " ".join(text.strip() for text, _, y in sorted(tokens, key=lambda token: token[2])
-                    if 348 <= y <= 445)
+    title = [text.strip() for text, x, y in tokens if 630 <= x <= 810 and 220 <= y <= 265]
+    # The translucent modal can leave labels at the sides readable from the
+    # underlying troop cards. Only centered text belongs to its prompt.
+    body = " ".join(text.strip() for text, x, y in sorted(tokens, key=lambda token: token[2])
+                    if 630 <= x <= 810 and 348 <= y <= 445)
     cancel = [y for text, x, y in tokens if text.strip() == "Cancel" and 500 <= x <= 690 and 540 <= y <= 600]
     buttons = [(x, y) for text, x, y in tokens if text.strip() == "OK" and 785 <= x <= 945 and 540 <= y <= 600]
     if (title == ["Tip"] and " ".join(body.split()) == "There are units about to be conscripted, exit anyway?"

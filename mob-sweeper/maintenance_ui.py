@@ -277,21 +277,34 @@ def cost_icon(frame, x, y, point):
     return int.from_bytes(bits.tobytes(), "big"), image.mean((0, 1))
 
 
-def training_quote(tokens, frame, point, *, read_line=None):
-    if not any(text.strip() == "Requires" and 540 <= x <= 635 and 627 <= y <= 665
-               for text, x, y in tokens):
-        return None
-    costs, reserves = {}, {}
-    for resource, (box, center, signature, color) in TRAINING_COSTS.items():
-        left, right, top, bottom = box
+def training_resource_icons(frame, point):
+    for resource, (_, center, signature, color) in TRAINING_COSTS.items():
         icon = cost_icon(frame, *center, point)
         if icon is None:
-            return None
+            return False
         alternatives = (TRAINING_COMPACT_ICONS[resource], TRAINING_NATIVE_ICONS[resource])
         if not ((icon[0] ^ signature).bit_count() <= 10 and max(abs(icon[1] - color)) <= 23
                 or any((icon[0] ^ shape).bit_count() <= 6 and max(abs(icon[1] - tint)) <= 12
                        for shape, tint in alternatives)):
+            return False
+    return True
+
+
+def training_quote(tokens, frame, point, *, read_line=None):
+    if not any(text.strip() == "Requires" and 540 <= x <= 635 and 627 <= y <= 665
+               for text, x, y in tokens):
+        return None
+    if not training_resource_icons(frame, point):
+        # Verify the same icons at the standard game scale when resampling shifts a native hash.
+        height, width = frame.shape[:2]
+        if width <= 1280:
             return None
+        standard = cv2.resize(frame, (1280, round(height * 1280 / width)), interpolation=cv2.INTER_AREA)
+        if not training_resource_icons(standard, point):
+            return None
+    costs, reserves = {}, {}
+    for resource, (box, center, _, _) in TRAINING_COSTS.items():
+        left, right, top, bottom = box
         text_in_slot = [text for text, x, y in tokens if left <= x <= right and top <= y <= bottom and "/" in text]
         if len(text_in_slot) > 1:
             return None
@@ -313,6 +326,18 @@ def training_quote(tokens, frame, point, *, read_line=None):
         if value[0]:
             costs[resource], reserves[resource] = value
     return (costs, reserves) if costs else None
+
+
+def conscript_reserve_rows(tokens):
+    rows = []
+    for text, x, y in tokens:
+        if text.strip() != "Reserves":
+            continue
+        amount = unique([count(value) for value, tx, ty in tokens if 44 <= tx - x <= 155 and abs(ty - y) <= 11
+                         and re.fullmatch(NUMBER, value.strip())])
+        if amount is not None:
+            rows.append(((x, y), amount))
+    return rows
 
 
 def reserve_near(tokens, position, expected, *, read_label=None):
