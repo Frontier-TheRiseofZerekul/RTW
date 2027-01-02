@@ -519,25 +519,34 @@ class Reader:
             return int(match[1].replace(",", "")), match[2]
 
     def sweep_location(self, im):
+        coordinates = self.sweep_locations(im)
+        return coordinates[0] if len(coordinates) == 1 else None
+
+    def sweep_locations(self, im):
         location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
-        coordinates = re.findall(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)
-        if len(coordinates) == 1:
-            return tuple(map(int, coordinates[0]))
-        return None
+        return [tuple(map(int, match)) for match in re.findall(r"\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)", location)]
 
     def order_text(self, im):
         top = 473 if self.shared_order_ocr else 500
         return self.read(im, 470, top, 1438, 805)
 
     def encounter_difficulty(self, im):
+        label, _ = self.difficulty_evidence(im)
+        return label
+
+    def difficulty_evidence(self, im):
+        """Keep contradictory or unsupported labels distinct from missing text."""
+        broad = None
         if self.shared_order_ocr:
-            label, conflict = self.classify_order_banner(self.order_text(im))
+            broad, conflict = self.classify_order_banner(self.order_text(im))
             if conflict:
-                return None
-            if label is not None:
-                narrow, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
-                return label if not conflict and narrow in (None, label) else None
-        return self.order_banner(im)
+                return None, True
+        narrow, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
+        if conflict or (broad is not None and narrow not in (None, broad)):
+            return None, True
+        if broad is not None or narrow is not None:
+            return broad or narrow, False
+        return (self.faded_order_banner(im) if isinstance(im, np.ndarray) else None), False
 
     def order_banner(self, im):
         """Read only the transient difficulty banner on the supplied frame."""
@@ -2591,6 +2600,8 @@ class Sweeper:
         level, coordinates, _ = mob
         read_location = getattr(self.r, "sweep_location", None)
         fast_location = getattr(self.r, "fast_sweep_location", None)
+        read_locations = getattr(self.r, "sweep_locations", None)
+        read_difficulty = getattr(self.r, "difficulty_evidence", None)
 
         def observe(im, *, authoritative=False):
             nonlocal reason, names
@@ -2598,11 +2609,19 @@ class Sweeper:
                 reason = "army screen unreadable"
                 return "other"
             point = fast_location(im) if fast_location else None
-            if point != tuple(coordinates) and read_location is not None:
-                point = read_location(im) or point
-            if point is not None and point != tuple(coordinates):
+            if point is None and read_location is not None:
+                point = read_location(im)
+            locations = read_locations(im) if authoritative and read_locations else []
+            if (point not in (None, tuple(coordinates)) or len(locations) > 1
+                    or (locations and locations[0] != tuple(coordinates))):
                 reason = "target coordinates changed"
                 return "target_changed"
+            difficulty = None
+            if authoritative and read_difficulty:
+                difficulty, conflict = read_difficulty(im)
+                if conflict:
+                    reason = "difficulty readers disagree on the displayed quote"
+                    return "difficulty_conflict"
             selected = [row for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
             names = [plain(row["name"]) for row in selected]
             if names != [plain(commander)]:
@@ -2623,15 +2642,16 @@ class Sweeper:
                 return "pending"
             if authoritative:
                 row = selected[0]
-                if not can_send or row["stamina"] is None or row["power"] is None:
+                if row["stamina"] is None or row["power"] is None:
                     reason = "selected order is still unreadable"
                     return "pending"
-                if not 0 < cost <= row["stamina"] or row["power"] <= 0:
-                    reason = "selected army cannot afford the order"
+                if not can_send or not 0 < cost <= row["stamina"] or row["power"] <= 0:
+                    reason = "selected army cannot send the order"
                     return "unavailable"
             if can_send:
                 # All fields, including the transient banner, come from this one capture.
-                difficulty = self.r.encounter_difficulty(im)
+                if not authoritative or not read_difficulty:
+                    difficulty = self.r.encounter_difficulty(im)
                 banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
                 if authoritative and banner is not None and banner != difficulty:
                     reason = "difficulty readers disagree on the displayed quote"

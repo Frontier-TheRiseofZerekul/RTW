@@ -1023,6 +1023,41 @@ class SweepTests(unittest.TestCase):
                 self.assertNotIn(s.SEND, self.device.taps)
                 self.assertNotIn("pending", self.journal())
 
+    def test_conflicting_jpeg_banner_tokens_do_not_become_unreadable_fallback(self):
+        first, jpeg, _, request, routes = self.prepare_jpeg_order_capture()
+        reader = object.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        label = ("Evenly matched", 940, 529)
+        reader.order_text = lambda frame: [label, ("Overwhelming", 1011, 518)] if frame is jpeg else [label]
+        reader.read = lambda *_: [label]
+        self.reader.difficulty_evidence = reader.difficulty_evidence
+        self.reader.encounter_difficulty = reader.encounter_difficulty
+        self.reader.order.side_effect = lambda frame: (True, 279, None) if frame is jpeg else (True, 279, 20)
+
+        self.assertEqual(reader.difficulty_evidence(jpeg), (None, True))
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            self.assertIsNone(self.bot.select_order(first, ROW["name"], MOB))
+        request.assert_called_once()
+        self.device.shot.assert_called_once()
+        self.assertNotIn(s.SEND, self.device.taps)
+        self.assertNotIn("pending", self.journal())
+
+    def test_conflicting_jpeg_coordinate_readings_have_no_fallback_or_send(self):
+        expected, wrong = MOB[1], (121, 340)
+        for narrow, broad in ((wrong, [expected]), (expected, [wrong]), (expected, [expected, wrong])):
+            with self.subTest(narrow=narrow, broad=broad):
+                first, jpeg, _, request, routes = self.prepare_jpeg_order_capture()
+                self.reader.fast_sweep_location = lambda frame: narrow if frame is jpeg else expected
+                self.reader.sweep_locations = lambda frame: broad if frame is jpeg else [expected]
+                self.reader.sweep_location = lambda frame: expected
+
+                with patch("capture_transport.live_screenshot_routes", return_value=routes):
+                    self.assertIsNone(self.bot.select_order(first, ROW["name"], MOB))
+                request.assert_called_once()
+                self.device.shot.assert_called_once()
+                self.assertNotIn(s.SEND, self.device.taps)
+                self.assertNotIn("pending", self.journal())
+
     def test_jpeg_generation_change_cannot_fall_back_to_raw(self):
         first, _, _, request, routes = self.prepare_jpeg_order_capture()
 
