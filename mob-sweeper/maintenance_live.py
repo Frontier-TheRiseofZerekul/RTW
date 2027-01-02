@@ -8,8 +8,9 @@ import numpy as np
 from control import ControlChanged
 from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
-    APOTHECARY, POSITIONS, barracks_card, barracks_scroll_position, gold_slider_thumb, reserve_near,
-    training_progress, training_quote, treatment_rows, treatment_slider,
+    APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
+    gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
+    treatment_rows, treatment_slider,
 )
 from policy import troop_key
 
@@ -245,23 +246,27 @@ class GameMaintenance:
         visited_pages = set()
         toward_bottom = True
         for page in range(6):
-            rows = self.read_treatment_rows(frame, draft=draft)
-            if not rows:
+            geometry = treatment_row_geometry(self.treatment_tokens(frame), draft=draft, clipped_bottom=True)
+            if not geometry:
                 return None
             if desired is not None:
+                rows = {name: counts for name, (counts, _) in geometry.items()}
                 frame = self.select_treatment_rows(frame, rows, desired)
-                rows = self.read_treatment_rows(frame, draft=True) if frame is not None else None
-                if not rows:
+                if frame is None:
                     return None
-            if seen and (not seen.keys() & rows.keys() or any(
-                    seen[troop] != rows[troop] for troop in seen.keys() & rows.keys())):
+                geometry = treatment_row_geometry(self.treatment_tokens(frame), draft=True, clipped_bottom=True)
+                if not geometry:
+                    return None
+            aligned = align_treatment_page(seen, geometry)
+            if aligned is None:
                 return None
-            seen.update(rows)
-            if complete(seen):
-                return frame, seen
+            seen = aligned
+            roster = {name: counts for name, (counts, _) in seen.items()}
+            if complete(roster):
+                return frame, roster
             if page == 5 or not self.title(frame, "Apothecary"):
                 return None
-            signature = tuple(rows)
+            signature = tuple(sorted(geometry))
             if signature in visited_pages:
                 if not toward_bottom:
                     return None
@@ -274,7 +279,7 @@ class GameMaintenance:
             self.bot.swipe((.54, start), (.54, end), 350)
             changed = self.bot.wait_for(
                 lambda im: (observed := self.read_treatment_rows(im, draft=draft))
-                and tuple(observed) != signature, limit=2.5)
+                and tuple(sorted(observed)) != signature, limit=2.5)
             frame = changed if changed is not None else self.frame()
         return None
 

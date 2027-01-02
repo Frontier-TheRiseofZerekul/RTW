@@ -49,8 +49,8 @@ def troop_label(text):
     return troop_key(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
 
 
-def treatment_rows(tokens, *, draft, clipped_bottom=False):
-    """Pair data with the name at the corresponding displayed row, including truncated names."""
+def treatment_row_geometry(tokens, *, draft, clipped_bottom=False):
+    """Pair each visible row's name and counts with its vertical position."""
     names = [(name, y) for text, x, y in tokens if 570 <= x <= 765
              and (name := troop_label(text)) is not None]
     amounts = []
@@ -74,10 +74,37 @@ def treatment_rows(tokens, *, draft, clipped_bottom=False):
                                 and (match := re.fullmatch(rf"Wounded ({NUMBER})", t.strip()))])
             if remaining is None:
                 return None
-            paired[label] = (total, remaining)
+            paired[label] = ((total, remaining), y)
         else:
-            paired[label] = (chosen, total)
+            paired[label] = ((chosen, total), y)
     return paired or None
+
+
+def treatment_rows(tokens, *, draft, clipped_bottom=False):
+    positions = treatment_row_geometry(tokens, draft=draft, clipped_bottom=clipped_bottom)
+    return {name: counts for name, (counts, _) in positions.items()} if positions else None
+
+
+def align_treatment_page(known, visible):
+    """Align a scrolling roster to observed rows and refuse aliases at the same position."""
+    shared = known.keys() & visible.keys()
+    if known and not shared:
+        return None
+    shifts = [known[name][1] - visible[name][1] for name in shared]
+    shift = sum(shifts) / len(shifts) if shifts else 0
+    if any(abs(delta - shift) > 10 for delta in shifts):
+        return None
+    aligned = dict(known)
+    for name, (counts, y) in visible.items():
+        if name in known:
+            if known[name][0] != counts:
+                return None
+            continue
+        position = y + shift
+        if any(abs(position - known_y) < 40 for _, known_y in aligned.values()):
+            return None
+        aligned[name] = (counts, position)
+    return aligned
 
 
 def treatment_quote(tokens):

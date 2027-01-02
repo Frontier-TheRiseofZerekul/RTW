@@ -199,7 +199,7 @@ class MaintenanceReplay(unittest.TestCase):
             "middle": guard + shared + end,
             "bottom": shared + end + knight,
             "bounce": guard + shared + end + knight,
-            "earlier": earlier + guard[1:] + shared + end,
+            "earlier": earlier + [(text, x, y + 75) for text, x, y in guard + shared + end],
         }[frame]
         screens = iter(("bottom", "bounce", "bottom", "earlier"))
         self.bot.swipe.side_effect = lambda *_: self.scene(next(screens))
@@ -209,6 +209,19 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(result[1]["knight"], (9, 9))
         self.assertNotIn("l knight", result[1])
         self.assertEqual(self.bot.swipe.call_args.args, ((.54, .36), (.54, .64), 350))
+
+    def test_heal_scan_refuses_a_second_name_at_the_same_scrolled_position(self):
+        self.scene("draft")
+        self.driver.title = Mock(return_value=True)
+        first = HEAL_DRAFT + [("Treat wounded soldiers 9/9", 975, 473), ("Knight", 648, 518)]
+        renamed = [(text.replace("Knight", "Knlght"), x, y - 20) for text, x, y in first]
+        self.reader.read.side_effect = lambda frame, *box: first if frame == "draft" else renamed
+        self.bot.swipe.side_effect = lambda *_: self.scene("renamed")
+        result = self.driver.scan_treatment("draft", draft=True,
+                                             complete=lambda rows: sum(total for _, total in rows.values()) == 39)
+        self.assertIsNone(result)
+        self.bot.swipe.assert_called_once()
+        self.bot.tap.assert_not_called()
 
     def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
         self.simulate_heal("receipt", occupancy=0)
