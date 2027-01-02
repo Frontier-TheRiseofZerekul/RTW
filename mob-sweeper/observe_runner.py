@@ -197,8 +197,8 @@ class EligibleIdle:
                 self.progress_ids.append(identity)
                 if self.start is not None:
                     self.idle_since = at
-        elif kind == "input" and event.get("mutation") is True:
-            # A state-changing input makes the previous readiness proof stale.
+        elif kind == "observer_gap" or (kind == "input" and event.get("mutation") is True):
+            # Readiness proof ends when coverage or the current game state changes.
             self.advance(at)
             self.last_at = at
             self.start = self.idle_since = None
@@ -352,6 +352,35 @@ def traced_frame(directory, event):
     return raw if hashlib.sha256(raw).hexdigest() == digest else None
 
 
+class FeedCoverage:
+    def __init__(self):
+        self.run_id = None
+        self.sequence = None
+        self.gap = None
+
+    def observe(self, event):
+        run_id, sequence = event.get("observer_run"), event.get("feed_sequence")
+        if not isinstance(run_id, str) or type(sequence) is not int:
+            return
+        if run_id != self.run_id:
+            self.run_id, self.sequence, self.gap = run_id, None, None
+        if event.get("kind") == "observer_gap":
+            self.gap = event
+        elif self.sequence is not None and sequence != self.sequence + 1 and self.gap is None:
+            self.gap = {"kind": "observer_gap", "time": event.get("time"), "reason": "trace sequence discontinuity",
+                        "previous_sequence": self.sequence, "observed_sequence": sequence}
+            if sequence > self.sequence + 1:
+                self.gap.update(first_missing=self.sequence + 1, last_missing=sequence - 1)
+        self.sequence = max(sequence, self.sequence or 0)
+
+    def status(self, report):
+        report_run = report.get("run_id")
+        if self.gap is None and report.get("gap") and report_run != self.run_id:
+            return {"run_id": report_run, "last_sequence": None, "gap": report["gap"]}
+        return {"run_id": self.run_id or report_run, "last_sequence": self.sequence,
+                "gap": self.gap or report.get("gap")}
+
+
 def monitor(root, output, duration, poll):
     report_path, snapshot = root / "report.json", root / "latest.jpg"
     feed_dir = root / ".tmp" / "observer-feed"
@@ -365,6 +394,8 @@ def monitor(root, output, duration, poll):
     scanner, direct_scanner = TraceReview(), InputTraceReview()
     eligible_idle = EligibleIdle()
     idle_snapshot = None
+    coverage = FeedCoverage()
+    reported_observer = {}
     detailed_timing = {}
     capture_index = OrderedDict()
     deadline = time.monotonic() + duration
@@ -379,6 +410,7 @@ def monitor(root, output, duration, poll):
             else:
                 summary_stamp = stamp
                 scheduler, timing = data.get("scheduler") or {}, data.get("timings") or {}
+                reported_observer = data.get("observer") or {}
                 report = {"updated": data.get("updated"), "state": data.get("state"),
                           "phase": scheduler.get("phase"), "watchdog": scheduler.get("last_watchdog"),
                           "pending": bool(data.get("pending_dispatch")), "active": data.get("confirmed_concurrency"),
@@ -426,6 +458,11 @@ def monitor(root, output, duration, poll):
                 continue
             if not isinstance(event, dict):
                 continue
+            previous_run = coverage.run_id
+            coverage.observe(event)
+            if previous_run != coverage.run_id:
+                scanner = TraceReview()
+                capture_index.clear()
             if event.get("kind") == "frame" and isinstance(event.get("time"), (int, float)):
                 image = traced_frame(feed_dir, event)
                 sequence = event.get("seq")
@@ -465,12 +502,19 @@ def monitor(root, output, duration, poll):
                 print("FINDING", json.dumps(issue), flush=True)
             changed = True
 
+        observer_status = coverage.status(reported_observer)
+        gap = observer_status["gap"]
+        if gap:
+            eligible_idle.observation(gap)
         next_idle_snapshot = eligible_idle.snapshot(time.time())
         if changed or next_idle_snapshot != idle_snapshot:
             idle_snapshot = next_idle_snapshot
             last_input = direct_scanner.last
             if scanner.last_action and (not last_input or scanner.last_action["time"] > last_input["at"]):
                 last_input = scanner.last_action
+            previous_input = last_input if gap else None
+            if gap:
+                last_input = None
             frame_id = last_input.get("frame_id", last_input.get("frame")) if last_input else None
             input_at = last_input.get("at", last_input.get("time")) if last_input else None
             input_id = last_input.get("input_id") if last_input else None
@@ -487,6 +531,7 @@ def monitor(root, output, duration, poll):
                                                    "recent_log": list(activity), "findings": list(findings),
                                                    "action_trace_available": trace.identity is not None or direct.identity is not None,
                                                    "scene_trace_available": trace.identity is not None,
+                                                   "observer_coverage": observer_status,
                                                    "performance": {"runner": stage_times, "trace_run_started": direct_scanner.run_started,
                                                                    "traced_inter_input": summarize_times(direct_scanner.input_gaps),
                                                                    "traced_dispatch_ms": {action: summarize_times(times)
@@ -494,7 +539,8 @@ def monitor(root, output, duration, poll):
                                                                    "verified_eligible_idle": idle_snapshot,
                                                                    "traced_stages": {stage: summarize_times(times)
                                                                                      for stage, times in detailed_timing.items()}},
-                                                   "last_input": last_input, "input_capture": before_input,
+                                                   "last_input": last_input, "last_recorded_input": previous_input,
+                                                   "input_capture": before_input,
                                                    "first_capture_after_input": after_input})
         time.sleep(poll)
 

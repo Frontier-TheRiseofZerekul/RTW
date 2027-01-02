@@ -3,12 +3,13 @@
 import json
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-from observe_runner import EligibleIdle, InputTraceReview, LineTail, TraceReview, atomic_json, monitor, traced_frame
+from observe_runner import EligibleIdle, FeedCoverage, InputTraceReview, LineTail, TraceReview, atomic_json, monitor, traced_frame
 from observer_feed import ObserverFeed
 
 
@@ -118,6 +119,76 @@ class ObservationTests(unittest.TestCase):
             self.assertTrue(current["first_capture_after_input"]["thumbnail"]["sha256"])
             self.assertEqual(current["performance"]["verified_eligible_idle"],
                              {"seconds": 1.25, "eligible_now": False, "continuous_without_progress_seconds": None})
+
+    def test_full_observer_queue_reports_lost_send_frame_and_receipt_without_showing_old_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feed = ObserverFeed(root / ".tmp" / "observer-feed")
+            output = root / "watcher"
+            output.mkdir()
+            entered, release = Event(), Event()
+            capture = feed._capture
+
+            def slow_capture(*args):
+                entered.set()
+                if not release.wait(5):
+                    raise ValueError("test gate did not release")
+                return capture(*args)
+
+            with patch.object(feed, "_capture", side_effect=slow_capture):
+                try:
+                    self.assertTrue(feed.event("input", at=100, input_id="prior", operation="tap"))
+                    self.assertTrue(feed.capture(17, np.zeros((60, 90, 3), dtype=np.uint8), at=101))
+                    self.assertTrue(entered.wait(5))
+                    for _ in range(feed.queue.maxsize):
+                        self.assertTrue(feed.event("timing", at=102, stage="capture", elapsed_ms=1))
+                    self.assertFalse(feed.event("input", at=103, input_id="send", frame=17, mutation=True,
+                                                operation="tap", phase="army order", result="sent"))
+                    self.assertFalse(feed.capture(18, np.zeros((60, 90, 3), dtype=np.uint8), at=104,
+                                                  after_input="send", phase="army order"))
+                    self.assertFalse(feed.event("progress", at=105, id="outbound:send", verified=True))
+                finally:
+                    release.set()
+                    self.assertTrue(feed.close())
+
+            with patch("observe_runner.time.monotonic", side_effect=[10, 10, 12]), patch("observe_runner.time.sleep"):
+                monitor(root, output, duration=1, poll=0.1)
+            current = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            gap = current["observer_coverage"]["gap"]
+            self.assertEqual(gap["dropped_total"], 3)
+            self.assertEqual(gap["counts"], {"input": 1, "frame": 1, "progress": 1})
+            self.assertEqual(gap["last_missing"] - gap["first_missing"], 2)
+            self.assertEqual(gap["latest_by_kind"]["input"]["input_id"], "send")
+            self.assertEqual(gap["latest_by_kind"]["input"]["phase"], "army order")
+            self.assertEqual(gap["latest_by_kind"]["frame"]["after_input"], "send")
+            self.assertEqual(gap["latest_by_kind"]["frame"]["frame"], 18)
+            self.assertEqual(gap["latest_by_kind"]["progress"]["id"], "outbound:send")
+            self.assertIsNone(current["last_input"])
+            self.assertIsNone(current["first_capture_after_input"])
+            self.assertEqual(current["last_recorded_input"]["input_id"], "prior")
+
+    def test_sequence_loss_and_runner_report_fallback_both_mark_incomplete_coverage(self):
+        coverage = FeedCoverage()
+        coverage.observe({"observer_run": "replay", "feed_sequence": 1})
+        coverage.observe({"observer_run": "replay", "feed_sequence": 3, "time": 10})
+        gap = coverage.status({})["gap"]
+        self.assertEqual((gap["first_missing"], gap["last_missing"]), (2, 2))
+        coverage.observe({"observer_run": "new-run", "feed_sequence": 1})
+        self.assertIsNone(coverage.status({})["gap"])
+        report = {"run_id": "writer-failed", "gap": {"kind": "observer_gap", "reason": "PermissionError"}}
+        self.assertEqual(coverage.status(report)["gap"], report["gap"])
+
+    def test_writer_failure_remains_visible_through_runner_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            feed = ObserverFeed(directory)
+            with patch.object(feed, "_append", side_effect=PermissionError("fixture denied writes")):
+                self.assertTrue(feed.event("progress", id="receipt-1", verified=True))
+                self.assertTrue(feed.close())
+            self.assertFalse(feed.events.exists())
+            gap = feed.status()["gap"]
+            self.assertEqual(gap["reason"], "PermissionError")
+            self.assertEqual(gap["counts"], {"progress": 1})
+            self.assertEqual(gap["latest_by_kind"]["progress"]["id"], "receipt-1")
 
     def test_tail_waits_for_complete_line_and_resets_on_rotation(self):
         with tempfile.TemporaryDirectory() as directory:
