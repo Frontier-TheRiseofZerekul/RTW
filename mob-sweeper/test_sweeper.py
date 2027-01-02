@@ -2373,9 +2373,9 @@ class SweepTests(unittest.TestCase):
         self.bot.select_order.assert_called_once_with("settled", "Isildur", MOB, travel_limit=300)
         self.bot.commit_dispatch.assert_called_once_with("settled", MOB, "Isildur", 279)
 
-    def test_repeated_coordinates_end_scope_instead_of_looping(self):
+    def test_repeated_coordinates_scan_each_native_index_once(self):
         origin = (1059, 1217)
-        frames = iter([(40, origin, 2, 4), (40, origin, 3, 4)])
+        frames = iter([(40, origin, index, 4) for index in (2, 3, 4)])
         self.reader.card = lambda frame: MOB
         self.reader.panel = lambda frame: frame
         self.reader.screen = lambda frame: "search"
@@ -2387,7 +2387,8 @@ class SweepTests(unittest.TestCase):
 
         self.bot.search_once = advance
         self.assertEqual(list(self.bot.search_candidates("home", (40, origin, 1, 4), set())), [MOB])
-        self.assertEqual(self.device.taps, [s.MOB, s.MOB])
+        self.assertEqual(self.device.taps, [s.MOB] * 4)
+        self.assertEqual(self.bot.reused_search_skips, 3)
 
     def test_repeated_draw_target_advances_to_a_distinct_candidate_without_focusing_the_army(self):
         origin, busy = FIXTURE_HOME, [121, 340]
