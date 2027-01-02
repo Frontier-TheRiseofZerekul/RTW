@@ -4,7 +4,7 @@ from math import isfinite
 
 from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
-    allocate_troops, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
+    allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
     eligible_treatment, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
@@ -214,6 +214,27 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
     if kind == "heal" and exact_job(job, "free"):
         selected, wounded = observed.get("selection"), observed.get("wounded")
         costs, resources = observed.get("heal_cost"), observed.get("resources")
+        mode = observed.get("native_treatment")
+        if mode in ("all", "affordable"):
+            if (settings.get("include") or settings.get("exclude") or observed.get("verified_ui") is not True
+                    or job["id"] != "apothecary" or (settings["threshold_percent"] and not apothecary_due(
+                        settings, observed.get("used"), observed.get("capacity")))
+                    or not count_map(costs) or set(costs) != {"grain"} or not count_map(resources)):
+                return None
+            budget = treatment_grain_budget(settings, resources.get("grain"), totals["heal_spend"])
+            duration = observed.get("duration_seconds")
+            if budget is None or not 0 < costs["grain"] <= budget or type(duration) is not int or duration <= 0:
+                return None
+            full = observed.get("unaffordable_full_grain")
+            if mode == "affordable" and (type(full) is not int or not budget < full):
+                return None
+            known = selected if count_map(selected) and all(selected.values()) else {}
+            details = {"queue_id": job["id"], "previous_job_id": job.get("job_id"), "selection": known,
+                       "units": sum(known.values()) if known else None, "spend": costs, "duration_seconds": duration,
+                       "verified_ui": True, "native_treatment": mode}
+            if mode == "affordable":
+                details["unaffordable_full_grain"] = full
+            return details
         if not all(count_map(data) for data in (selected, wounded, costs, resources)) or not selected or not any(costs.values()):
             return None
         if any(units <= 0 or wounded.get(troop, 0) < units for troop, units in selected.items()):
@@ -358,7 +379,16 @@ def confirmation(intent, observed):
         duration = intent["training_duration_seconds" if kind == "training" else "duration_seconds"]
         if (observed.get("accepted_quote") is not True or not exact_job(job, "busy")
                 or not name(job.get("job_id")) or job["job_id"] == intent["previous_job_id"]
-                or type(remaining) is not int or not 0 <= remaining <= duration + 5):
+                or type(remaining) is not int or remaining < 0):
+            return None
+        if kind == "heal" and intent.get("native_treatment"):
+            displayed = job.get("treatment_display_count")
+            if type(displayed) is not int or displayed <= 0:
+                return None
+            return {"job_id": job["job_id"], "remaining_seconds": remaining,
+                    "treatment_display_count": displayed, "troop_count_verified": intent["units"],
+                    "spend_source": "exact accepted draft", "wallet_delta_verified": False}
+        if remaining > duration + 5:
             return None
         if kind == "training" and (type(job.get("quantity")) is not int
                                    or (job.get("troop"), job["quantity"]) != (intent["troop"], intent["quantity"])):
@@ -412,7 +442,8 @@ def confirmation(intent, observed):
 
 
 def empty_totals():
-    return {"refill_units": 0, "heal_units": 0, "speedups": 0, "recall_speedups": 0, "recall_gems": 0,
+    return {"refill_units": 0, "heal_units": 0, "heal_jobs_unknown_headcount": 0,
+            "speedups": 0, "recall_speedups": 0, "recall_gems": 0,
             "trained": {}, "training_spend": {}, "heal_spend": {},
             "levy_claims": 0, "levy_gold": 0, "levy_gems": 0}
 
@@ -443,6 +474,15 @@ def valid_intent(value):
                 and all(type(value[field]) is int and value[field] > 0 for field in required - {"commander"})
                 and value["command_before"] < value["capacity"]
                 and value["troops_before"] + value["max_gain"] <= value["capacity"] * 100)
+    if kind == "heal" and "native_treatment" in value:
+        mode = value["native_treatment"]
+        return (mode in ("all", "affordable") and value.get("verified_ui") is True
+                and value["queue_id"] == "apothecary" and type(value["duration_seconds"]) is int
+                and value["duration_seconds"] > 0 and count_map(value["spend"]) and set(value["spend"]) == {"grain"}
+                and value["spend"]["grain"] > 0 and count_map(value["selection"])
+                and value["units"] == (sum(value["selection"].values()) if value["selection"] else None)
+                and (mode == "all" or type(value.get("unaffordable_full_grain")) is int
+                     and value["unaffordable_full_grain"] > value["spend"]["grain"]))
     if value.get("verified_ui") is True and kind == "training":
         duration, stock, position = (value.get(key) for key in
                                       ("training_duration_seconds", "training_stock_before", "training_position"))
@@ -487,7 +527,7 @@ def valid_session(value):
     totals = value.get("totals")
     defaults = empty_totals()
     levy_counts = {"levy_claims", "levy_gold", "levy_gems"}
-    required = defaults.keys() - levy_counts - {"recall_speedups", "recall_gems"}
+    required = defaults.keys() - levy_counts - {"recall_speedups", "recall_gems", "heal_jobs_unknown_headcount"}
     if not isinstance(totals, dict) or not required <= totals.keys() <= defaults.keys():
         return False
     if levy_counts & totals.keys() and not levy_counts <= totals.keys():
@@ -743,7 +783,10 @@ class MaintenanceFlow:
             add_counts(totals["trained"], {intent["troop"]: intent["quantity"]})
             add_counts(totals["training_spend"], intent["spend"])
         elif kind == "heal":
-            totals["heal_units"] += intent["units"]
+            if intent["units"] is None:
+                totals["heal_jobs_unknown_headcount"] += 1
+            else:
+                totals["heal_units"] += intent["units"]
             add_counts(totals["heal_spend"], intent["spend"])
         elif kind == "recall_speedup":
             if intent.get("payment") == "gems":

@@ -1178,6 +1178,17 @@ class Reader:
         quote = treatment_quote(tokens) if draft is not None else None
         return {"active": active, "draft": draft, "quote": quote, "buttons": buttons}
 
+    @staticmethod
+    def treatment_action_enabled(im, point):
+        x, y = point
+        height, width = im.shape[:2]
+        control = im[round(fy(y - 12) * height):round(fy(y + 12) * height),
+                     round(fx(x - 65) * width):round(fx(x + 65) * width)]
+        if not control.size:
+            return False
+        gold = cv2.inRange(cv2.cvtColor(control, cv2.COLOR_BGR2HSV), (11, 62, 110), (42, 255, 255))
+        return np.count_nonzero(gold) >= gold.size / 4
+
     def treatment_rows(self, im):
         """Pair complete, visible troop labels with their own draft quantity row."""
         tokens = self.read(im, 520, 95, 1210, 598)
@@ -2091,6 +2102,8 @@ class Sweeper:
                                 "scheduled_checks": maintenance_schedule,
                                 "recent_visits": list(self.maintenance_visits),
                                 "healed_troops_submitted": maintenance_totals.get("heal_units"),
+                                "treatments_started_without_verified_headcount": maintenance_totals.get(
+                                    "heal_jobs_unknown_headcount", 0),
                                 "healing_spend": maintenance_totals.get("heal_spend"),
                                 "refilled_troops": maintenance_totals.get("refill_units"),
                                 "speedups_used": maintenance_totals.get("speedups"),

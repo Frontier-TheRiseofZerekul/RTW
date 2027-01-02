@@ -566,21 +566,25 @@ class GameMaintenance:
                 return self.defer("treatment still marked active at zero", 45)
             return self.observation(job=self.busy_job(APOTHECARY, active["remaining_seconds"]))
         settings = self.bot.plan["apothecary"]
+        restricted = bool(settings.get("include") or settings.get("exclude"))
+        if ("Select all" not in footer["buttons"]
+                and self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474))):
+            return self.defer("no wounded troops displayed", 180)
+        if not restricted and settings["threshold_percent"] == 0:
+            return self.observe_native_heal(frame, footer, {}, settings)
         capacity = self.reader.apothecary_capacity(frame)
         occupancy_frame = frame
-        if ((capacity and capacity["used"] == 0) or ("Select all" not in footer["buttons"]
-                and self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474)))):
+        if capacity and capacity["used"] == 0:
             return self.defer("no wounded troops displayed", 180)
         if not capacity:
             return self.defer("Apothecary occupancy unreadable")
         if not apothecary_due(settings, capacity["used"], capacity["capacity"]):
             return self.defer("wounds below treatment threshold", 180)
-        select = footer["buttons"].get("Select all")
-        restricted = bool(settings.get("include") or settings.get("exclude"))
+        if not restricted:
+            return self.observe_native_heal(frame, footer, capacity, settings)
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
         observed_weight = None
-        accepted_by_selection = False
 
         def complete(rows):
             nonlocal observed_weight
@@ -590,39 +594,8 @@ class GameMaintenance:
                                              roster_command_units=observed_weight)
             return observed_weight == displayed_weight
 
-        if not restricted:
-            visible = self.read_treatment_rows(frame, draft=True)
-            draft = footer["draft"]
-            already_selected = visible and draft and draft["grain_cost"] > 0 and all(
-                chosen == total for chosen, total in visible.values())
-            if not already_selected or (select is not None and not complete(visible)):
-                if select is None:
-                    return self.defer("treatment draft controls unreadable")
-                self.bot.tap(self.point(*select))
-                frame, quote_seen = self.wait_for_selected_treatment()
-                if frame is None:
-                    missing = "named wounded rows" if quote_seen else "exact treatment quote"
-                    return self.defer(f"Select all {missing} unreadable", 180)
-        start_frame = frame
-        start_draft = self.reader.treatment_footer(frame)["draft"] if not restricted else None
-        start_command = self.reader.treatment_selector_capacity(start_frame) if not restricted else None
-
-        def native_select_all(end_frame, rows):
-            nonlocal accepted_by_selection
-            if not rows or not all(chosen == available for chosen, available in rows.values()):
-                return False
-            after = self.reader.treatment_selector_capacity(end_frame)
-            if not isinstance(after, dict) or start_command != after:
-                return False
-            if Decimal(after["selected"]) != Decimal(str(capacity["used"])):
-                return False
-            accepted_by_selection = True
-            return True
-
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
-        result = self.scan_treatment(
-            frame, draft=True, complete=complete, desired=desired if restricted else None,
-            complete_at_end=None if restricted else native_select_all)
+        result = self.scan_treatment(frame, draft=True, complete=complete, desired=desired)
         if result is None:
             if observed_weight is not None and observed_weight != displayed_weight:
                 observed_points = Decimal(observed_weight) / COMMAND_UNITS_PER_POINT
@@ -640,13 +613,8 @@ class GameMaintenance:
         draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
         if not draft or price is None or price[0] != draft["grain_cost"]:
             return self.defer("exact treatment price, duration or Treat button unreadable")
-        if not restricted and draft != start_draft:
-            return self.defer("Select all quote changed while checking the roster")
         if frame is not occupancy_frame and self.reader.apothecary_capacity(frame) != capacity:
             return self.defer("Apothecary occupancy changed or became unreadable while checking the roster")
-        if accepted_by_selection:
-            self.bot.observe_event("treatment_native_select_all_verified",
-                                   named_command_units=observed_weight, displayed_command_points=capacity["used"])
         unaffordable = {}
         spent = self.bot.maintenance.totals(self.bot.plan["session_id"])["heal_spend"]
         budget = treatment_grain_budget(settings, price[1], spent)
@@ -673,6 +641,89 @@ class GameMaintenance:
                                 heal_cost=spend,
                                 duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
                                 verified_ui=True, **unaffordable)
+
+    def native_treatment_quote(self, frame):
+        footer = self.reader.treatment_footer(frame)
+        draft, price = footer["draft"], footer["quote"]
+        if draft and price and not footer["active"] and 0 < price[0] == draft["grain_cost"]:
+            candidate = footer["buttons"].get("Treat")
+            action = candidate if candidate and self.reader.treatment_action_enabled(frame, candidate) else None
+            return draft, price, action
+        return None
+
+    def observe_native_heal(self, frame, footer, capacity, settings):
+        select = footer["buttons"].get("Select all")
+        if select is None:
+            return self.defer("native Select all control unreadable")
+        spent = self.bot.maintenance.totals(self.bot.plan["session_id"])["heal_spend"]
+        quote = budget = None
+
+        def selection_ready(image):
+            nonlocal quote, budget
+            quote = self.native_treatment_quote(image)
+            if quote is None:
+                return False
+            budget = treatment_grain_budget(settings, quote[1][1], spent)
+            return quote[2] is not None or budget is not None and quote[1][0] > budget
+
+        self.bot.tap(self.point(*select), verified_frame=frame)
+        frame = self.bot.wait_for(selection_ready, limit=3)
+        if frame is None:
+            if quote is not None:
+                return self.defer("verified Treat action unavailable")
+            return self.defer("native Select all quote unreadable")
+        draft, price, action = quote
+        if not budget:
+            return self.defer("no grain available for treatment within the reserve and session limits", 180)
+        mode, extra = "all", {}
+        if price[0] > budget:
+            extra["unaffordable_full_grain"] = price[0]
+            adjusted = self.fit_native_affordable(frame, quote, budget)
+            if adjusted is None:
+                return self.defer("no verified affordable native treatment draft available", 180)
+            frame, (draft, price, action) = adjusted
+            mode = "affordable"
+        if action is None:
+            return self.defer("verified Treat action unavailable")
+        spend = {"grain": price[0]}
+        proof = {"native_treatment": mode, "selection": {}, "units": None, "spend": spend,
+                 "duration_seconds": draft["duration_seconds"], "queue_id": APOTHECARY, **extra}
+        self.prepared = "heal", proof, self.point(*action), frame
+        return self.observation(ready=True, job={"id": APOTHECARY, "state": "free"}, **capacity,
+                                native_treatment=mode, selection={}, heal_cost=spend,
+                                duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
+                                verified_ui=True, **extra)
+
+    def fit_native_affordable(self, frame, quote, budget):
+        """Trim the visible tail of the native selection and verify each new total."""
+        pages = set()
+        while quote[1][0] > budget:
+            geometry = self.treatment_geometry(frame, draft=True)
+            if not geometry:
+                return None
+            selected = [(troop, count, y) for troop, ((count, _), y) in geometry.items() if count]
+            if not selected:
+                signature = frozenset(geometry)
+                if signature in pages:
+                    return None
+                pages.add(signature)
+                self.bot.swipe((.54, .64), (.54, .36), 350, verified_frame=frame)
+                next_frame = self.bot.wait_for(
+                    lambda im: (page := self.treatment_geometry(im, draft=True))
+                    and not same_treatment_page(geometry, page), limit=2)
+                if next_frame is None:
+                    return None
+                frame = next_frame
+                continue
+            troop, count, y = max(selected, key=lambda row: row[2])
+            price = quote[1][0]
+            visible = sum(quantity for _, quantity, _ in selected)
+            cut = min(count, ((price - budget) * visible + price - 1) // price)
+            frame = self.adjust_treatment_quantity(frame, geometry, troop, count - cut, y)
+            quote = self.native_treatment_quote(frame) if frame is not None else None
+            if quote is None or quote[1][0] >= price:
+                return None
+        return (frame, quote) if quote[2] is not None else None
 
     def fit_affordable_treatment(self, frame, rows, selected, budget, full_grain):
         wounded = {name: total for name, (_, total) in rows.items()}
@@ -1206,6 +1257,13 @@ class GameMaintenance:
         if active is None:
             frame = self.bot.wait_for(self.reader.active_treatment, limit=4)
             active = self.reader.active_treatment(frame) if frame is not None else None
+        if intent.get("native_treatment"):
+            if not active:
+                return None
+            job = self.busy_job(APOTHECARY, active["remaining_seconds"])
+            job.update(job_id=f"apothecary:{intent['at']:.6f}",
+                       treatment_display_count=active.get("displayed_numerator") or active["units"])
+            return self.observation(job=job, accepted_quote=True)
         expected_counts = {intent["units"], treatment_command_units(intent["selection"])} - {None}
         if (not active or expected_counts.isdisjoint((active["units"], active.get("displayed_numerator")))
                 or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):

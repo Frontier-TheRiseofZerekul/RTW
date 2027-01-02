@@ -53,6 +53,7 @@ class MaintenanceReplay(unittest.TestCase):
         })
         self.flow = self.journal()
         self.reader = Mock(spec=Reader)
+        self.reader.treatment_action_enabled.return_value = True
         self.bot = Mock(r=self.reader, plan=self.plan, maintenance=self.flow, frame_current=True)
         self.bot.now.side_effect = lambda: self.clock
         self.bot.last_frame_at = self.clock
@@ -241,12 +242,12 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertIsNone(self.driver.inspect_outfit("Balin"))
         self.bot.tap.assert_not_called()
 
-    def simulate_heal(self, next_frame, occupancy=0.21):
+    def simulate_heal(self, next_frame, occupancy=0.21, grain=218, seconds=54):
         self.scene("idle")
         self.driver.open = Mock(side_effect=lambda _: self.bot.last_im)
 
         def active(frame):
-            if frame in ("receipt", "wrong receipt"):
+            if frame == "receipt":
                 return {"units": 21, "remaining_seconds": 0}
             return None
 
@@ -254,7 +255,7 @@ class MaintenanceReplay(unittest.TestCase):
             if frame == "idle":
                 return {"grain_cost": 0, "duration_seconds": 0}
             if frame == "draft":
-                return {"grain_cost": 218, "duration_seconds": 54}
+                return {"grain_cost": grain, "duration_seconds": seconds}
             return None
 
         def read(frame, *box):
@@ -282,15 +283,16 @@ class MaintenanceReplay(unittest.TestCase):
             else:
                 self.assertEqual(point, (1130, 740))
                 pending = read_object(self.path, {})["pending"]
-                self.assertEqual(pending["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
-                self.assertEqual(pending["spend"], {"grain": 218})
+                self.assertEqual(pending["native_treatment"], "all")
+                self.assertEqual(pending["selection"], {})
+                self.assertEqual(pending["spend"], {"grain": grain})
                 self.scene(next_frame)
 
         self.reader.active_treatment.side_effect = active
         self.reader.treatment_draft.side_effect = draft
         self.reader.treatment_footer.side_effect = lambda frame: {
             "active": active(frame), "draft": draft(frame),
-            "quote": (218, 1_700_000) if frame == "draft" else None,
+            "quote": (grain, 1_700_000) if frame == "draft" else None,
             "buttons": {"Select all": (820, 740), "Treat": (1130, 740)} if frame in ("idle", "draft") else {},
         }
         self.reader.apothecary_capacity.return_value = {"used": occupancy, "capacity": 200}
@@ -304,7 +306,9 @@ class MaintenanceReplay(unittest.TestCase):
         receipt = self.flow.data["receipts"][0]
         self.assertEqual(receipt["proof"]["remaining_seconds"], 0)
         self.assertFalse(receipt["proof"]["wallet_delta_verified"])
-        self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
+        self.assertEqual(receipt["proof"]["treatment_display_count"], 21)
+        self.assertIsNone(receipt["proof"]["troop_count_verified"])
+        self.assertEqual(self.flow.totals("fixture")["heal_jobs_unknown_headcount"], 1)
         self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 15)
         self.assertEqual(self.bot.tap.call_count, 2)
 
@@ -316,25 +320,39 @@ class MaintenanceReplay(unittest.TestCase):
             if frame == "receipt" else previous(frame))
         self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
                          "maintenance verified")
-        self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
+        self.assertEqual(self.flow.data["receipts"][0]["proof"]["treatment_display_count"], 21)
 
-    def test_select_all_waits_for_roster_when_quote_appears_first(self):
+    def test_select_all_accepts_native_quote_without_reading_roster_rows(self):
         self.simulate_heal("receipt")
         footer = self.reader.treatment_footer.side_effect
         self.reader.treatment_footer.side_effect = lambda frame: footer(
             "draft" if frame == "quote without rows" else frame)
-        self.bot.tap.side_effect = lambda *_: self.scene("quote without rows")
-
-        def wait_for(predicate, limit):
-            if predicate(self.bot.last_im):
-                self.fail("Quote was accepted before the initial roster was readable")
-            self.scene("draft")
-            return self.bot.last_im if predicate(self.bot.last_im) else None
-
-        self.bot.wait_for.side_effect = wait_for
+        self.bot.tap.side_effect = lambda *_, **__: self.scene("quote without rows")
+        self.driver.read_treatment_rows = Mock(side_effect=AssertionError("native draft scanned the roster"))
         observed = self.driver.observe("heal", None)
-        self.assertEqual(observed["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
-        self.bot.tap.assert_called_once_with((820, 740))
+        self.assertEqual((observed["native_treatment"], observed["heal_cost"]), ("all", {"grain": 218}))
+        self.bot.tap.assert_called_once_with((820, 740), verified_frame="idle")
+        self.bot.swipe.assert_not_called()
+
+    def test_native_quote_11092_grain_4613_submits_without_reading_rounded_tallies(self):
+        self.simulate_heal("receipt", occupancy=10.05, grain=11_092, seconds=46 * 60 + 13)
+        self.plan["apothecary"]["max_resource_spend"]["grain"] = 12_000
+        self.reader.apothecary_capacity.side_effect = AssertionError("unrequested occupancy gate")
+        self.driver.read_treatment_rows = Mock(side_effect=AssertionError("unrequested roster tally"))
+        self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None), "maintenance verified")
+        receipt = self.flow.data["receipts"][0]
+        self.assertEqual((receipt["spend"], receipt["duration_seconds"], receipt["units"]),
+                         ({"grain": 11_092}, 2773, None))
+        self.assertEqual(self.bot.tap.call_count, 2)
+        self.bot.swipe.assert_not_called()
+
+    def test_native_treat_requires_the_game_to_enable_the_button(self):
+        self.simulate_heal("receipt")
+        self.reader.treatment_action_enabled.return_value = False
+        self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
+                         "verified Treat action unavailable")
+        self.assertIsNone(self.flow.pending)
+        self.bot.tap.assert_called_once_with((820, 740), verified_frame="idle")
 
     def test_restricted_healing_selects_only_allowed_rows(self):
         self.simulate_heal("receipt")
@@ -375,9 +393,11 @@ class MaintenanceReplay(unittest.TestCase):
                 "draft" if frame == "draft tail" else frame, label, box))
         self.reader.read.side_effect = rows
         self.bot.swipe.side_effect = lambda *args, **kwargs: self.scene("draft tail")
-        observed = self.driver.observe("heal", None)
-        self.assertEqual(observed["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
-        self.bot.tap.assert_called_once_with((820, 740))
+        self.scene("draft")
+        _, observed = self.driver.scan_treatment(
+            "draft", draft=True, complete=lambda rows: sum(total for _, total in rows.values()) == 21)
+        self.assertEqual(observed, {"guard of the tower": (1, 1), "herald": (16, 16), "dunedain": (4, 4)})
+        self.bot.tap.assert_not_called()
         self.bot.swipe.assert_called_once()
 
     def test_heal_scan_reverses_once_at_repeated_bottom_and_does_not_double_count_knight(self):
@@ -417,7 +437,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.swipe.assert_called_once()
         self.bot.tap.assert_not_called()
 
-    def test_select_all_reconciles_weighted_occupancy_and_records_actual_troop_count(self):
+    def test_select_all_ignores_weighted_occupancy_disagreement(self):
         self.simulate_heal("receipt")
         self.plan["apothecary"]["max_resource_spend"]["grain"] = 3000
         self.scene("first page")
@@ -442,16 +462,15 @@ class MaintenanceReplay(unittest.TestCase):
 
         observed = self.driver.observe("heal", None)
 
-        self.assertIn("selection", observed, observed)
-        self.assertEqual(observed["selection"], {"guard of the tower": 9, "guardian": 126, "herald": 57,
-                                                 "dunedain": 13, "knight": 9})
-        self.assertEqual(self.driver.prepared[1]["units"], 214)
+        self.assertTrue(observed["ready"], observed)
+        self.assertIsNone(self.driver.prepared[1]["units"])
         self.assertEqual(observed["heal_cost"], {"grain": 2292})
-        self.bot.swipe.assert_called_once()
+        self.bot.swipe.assert_not_called()
 
         self.reader.apothecary_capacity.return_value = {"used": 2.24, "capacity": 200}
         self.scene("first page")
-        self.assertNotIn("selection", self.driver.observe("heal", None))
+        self.assertTrue(self.driver.observe("heal", None)["ready"])
+        self.bot.swipe.assert_not_called()
 
     def test_affordable_healing_uses_exact_live_quotes_and_preserves_troop_rules(self):
         types = ("guard of the tower", "herald", "dunedain")
@@ -460,9 +479,9 @@ class MaintenanceReplay(unittest.TestCase):
         total_cost = lambda units: sum(count * price for count, price in zip(units, prices))
         for cap, allowed, broken_quote, expected, reason in (
             (100, (), None, {"guard of the tower": 1, "herald": 9}, "maintenance verified"),
-            (9, (), None, None, "no wounded troops affordable within the reserve and session limits"),
-            (100, (), "calibration", None, "could not verify individual treatment prices and the empty draft"),
-            (100, (), "final", None, "affordable treatment quote changed or could not be verified"),
+            (9, (), None, None, "no verified affordable native treatment draft available"),
+            (100, (), "calibration", {"guard of the tower": 1, "herald": 9}, "maintenance verified"),
+            (100, (), "final", None, "no verified affordable native treatment draft available"),
             (50, ("Herald",), None, {"herald": 5}, "maintenance verified"),
             (0, (), None, None, "no grain available for treatment within the reserve and session limits"),
         ):
@@ -484,10 +503,9 @@ class MaintenanceReplay(unittest.TestCase):
                     buttons = {"Select all": (820, 740)}
                     if 0 < grain <= cap:
                         buttons["Treat"] = (1130, 740)
-                    if broken_quote == "final" and selected == (1, 9, 0):
-                        grain += 1
+                    quoted = grain + 1 if broken_quote == "final" and selected == (1, 9, 0) else grain
                     return {"active": None, "draft": {"grain_cost": grain, "duration_seconds": grain // 4}
-                            if grain else None, "quote": (grain, 100_000) if grain else None, "buttons": buttons}
+                            if grain else None, "quote": (quoted, 100_000) if grain else None, "buttons": buttons}
 
                 def read(frame, *box):
                     if box != ROSTER_BOX:
@@ -513,15 +531,15 @@ class MaintenanceReplay(unittest.TestCase):
                         self.assertIsNotNone(expected)
                         self.assertEqual(point, (1130, 740))
                         self.assertTrue(kwargs["mutation"])
-                        self.assertEqual(self.flow.pending["selection"], expected)
+                        self.assertEqual(self.flow.pending["selection"], expected if allowed else {})
                         self.assertEqual(total_cost(states[self.bot.last_im]), cap)
 
                 show((0, 0, 0))
                 self.reader.apothecary_capacity.return_value = {"used": .21, "capacity": 200}
                 self.reader.treatment_footer.side_effect = footer
-                self.reader.treatment_preview_grain.side_effect = lambda frame: (
-                    None if broken_quote == "calibration" and states[frame] == (0, 16, 4)
-                    else total_cost(states[frame]))
+                self.reader.treatment_preview_grain.side_effect = (
+                    AssertionError("empty draft calibration invoked") if broken_quote == "calibration"
+                    else lambda frame: total_cost(states[frame]))
                 self.reader.find_text.side_effect = lambda frame, label, box: (
                     (250, 48) if label == "^Apothecary$" else None)
                 self.reader.read.side_effect = read
@@ -531,7 +549,8 @@ class MaintenanceReplay(unittest.TestCase):
                 def verified_receipt(intent):
                     return self.driver.observation(
                         job={"id": "apothecary", "state": "busy", "job_id": "fixture",
-                             "remaining_seconds": intent["duration_seconds"], "selection": expected},
+                             "remaining_seconds": intent["duration_seconds"], "selection": expected,
+                             "treatment_display_count": sum(expected.values())},
                         accepted_quote=True)
 
                 with patch("maintenance_live.gold_slider_thumb", return_value=(900, 300)), patch.object(
@@ -543,7 +562,9 @@ class MaintenanceReplay(unittest.TestCase):
                 paid = [call for call in self.bot.tap.call_args_list if call.kwargs.get("mutation")]
                 self.assertEqual(len(paid), int(expected is not None))
                 if expected:
-                    self.assertEqual(self.flow.totals("fixture")["heal_units"], sum(expected.values()))
+                    totals = self.flow.totals("fixture")
+                    self.assertEqual(totals["heal_units"], sum(expected.values()) if allowed else 0)
+                    self.assertEqual(totals["heal_jobs_unknown_headcount"], int(not allowed))
                     self.assertEqual(self.flow.totals("fixture")["heal_spend"], {"grain": cap})
 
     def test_partial_quantity_nudges_only_the_verified_plus_control(self):
@@ -575,7 +596,7 @@ class MaintenanceReplay(unittest.TestCase):
                 self.assertEqual(result, "row-3" if accepted else None)
                 self.assertEqual(self.bot.tap.call_count, 3 if accepted else 1)
 
-    def test_heal_checks_the_current_occupancy_after_select_all(self):
+    def test_native_heal_does_not_gate_the_quote_on_occupancy_reread(self):
         self.simulate_heal("receipt")
         self.reader.apothecary_capacity.side_effect = lambda frame: {
             "used": 0.21 if frame == "idle" else 0.22, "capacity": 200,
@@ -583,35 +604,33 @@ class MaintenanceReplay(unittest.TestCase):
 
         observed = self.driver.observe("heal", None)
 
-        self.assertEqual(observed["reason"], "Apothecary occupancy changed or became unreadable while checking the roster")
-        self.assertIsNone(self.driver.prepared)
-        self.bot.tap.assert_called_once_with((820, 740))
+        self.assertTrue(observed["ready"])
+        self.reader.apothecary_capacity.assert_not_called()
+        self.bot.tap.assert_called_once_with((820, 740), verified_frame="idle")
 
     def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
         self.simulate_heal("receipt", occupancy=0)
+        self.plan["apothecary"]["threshold_percent"] = 5
         reason = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
         self.assertEqual(reason, "no wounded troops displayed")
         self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 180)
         self.bot.tap.assert_not_called()
 
-    def test_select_all_refuses_a_changed_quote_after_verifying_the_roster(self):
+    def test_select_all_refuses_a_disputed_native_quote(self):
         self.simulate_heal("receipt")
         original = self.reader.treatment_footer.side_effect
 
         def footer(frame):
-            current = original("draft" if frame == "changed quote" else frame)
-            if frame == "changed quote":
+            current = original(frame)
+            if frame == "draft":
                 current["draft"] = {"grain_cost": 219, "duration_seconds": 54}
-                current["quote"] = (219, 1_700_000)
             return current
 
         self.reader.treatment_footer.side_effect = footer
-        self.driver.scan_treatment = Mock(return_value=("changed quote", {"guard of the tower": (1, 1),
-                                                    "herald": (16, 16), "dunedain": (4, 4)}))
         self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
-                         "Select all quote changed while checking the roster")
+                         "native Select all quote unreadable")
         self.assertIsNone(self.flow.pending)
-        self.bot.tap.assert_called_once_with((820, 740))
+        self.bot.tap.assert_called_once_with((820, 740), verified_frame="idle")
 
     def test_ambiguous_heal_recovers_after_restart_without_resubmitting(self):
         self.simulate_heal("wrong receipt")
@@ -1185,282 +1204,49 @@ class CapturedScreens(unittest.TestCase):
                     self.assertEqual(combined["quote"], treatment_quote(self.reader.read(image, 570, 605, 1380, 779)))
         self.assertEqual(self.reader.treatment_footer(self.frame("qualification_overlap_heal_receipt"))["active"]["units"], 72)
 
-    def test_real_drafts_replay_select_all_and_keep_exact_receipt_basis(self):
+    def test_saved_native_select_all_replays_without_scrolling(self):
         evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
         if not evidence:
             self.skipTest("saved Select All sequences were not supplied")
-        source = Path(evidence)
-        trials = [
-            ("shire-heal-qualification-1", (1, 2, 3), 1.19, 1230, 307,
-             {"guard of the tower": 2, "guardian": 48, "herald": 49, "dunedain": 2, "knight": 9}),
-            ("shire-full-roster-1", (9, 10, 11), 2.23, 2292, 573,
-             {"guard of the tower": 9, "guardian": 126, "herald": 57, "dunedain": 13, "knight": 9}),
-        ]
-        plan = {"apothecary": {"enabled": True, "threshold_percent": 0}}
-        for directory, frames, used, price, duration, selection in trials:
-            with self.subTest(directory=directory):
-                images = [cv2.imread(str(source / directory / f"frame-{number:02d}.jpg")) for number in frames]
-                self.assertTrue(all(frame is not None for frame in images))
-                idle, draft, scrolled = images
-                bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100, plan=plan)
-                bot.tap.side_effect = lambda *args: setattr(bot, "last_im", draft)
-                bot.swipe.side_effect = lambda *args, verified_frame: setattr(bot, "last_im", scrolled)
-                bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
-                driver = GameMaintenance(bot, pt, (0, 0))
-
-                observed = driver.observe("heal", None)
-
-                self.assertTrue(observed.get("ready"), observed)
-                self.assertAlmostEqual(observed["used"], used)
-                self.assertEqual(observed["selection"], selection)
-                self.assertEqual(observed["heal_cost"], {"grain": price})
-                self.assertEqual(observed["duration_seconds"], duration)
-                self.assertEqual(driver.prepared[1]["units"], sum(selection.values()))
-                bot.tap.assert_called_once()
-                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
-                bot.swipe.assert_called_once()
-                self.assertIs(driver.prepared[3], scrolled)
-
-    def test_real_full_draft_recovers_scoped_gauge_and_herald_without_inputs(self):
-        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
-        if not evidence:
-            self.skipTest("saved Select All sequences were not supplied")
-        frame = cv2.imread(str(Path(evidence) / "shire-full-roster-1" / "healing-selected-223-gauge.jpg"))
-        self.assertIsNotNone(frame)
-        bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100,
-                   plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
-        driver = GameMaintenance(bot, pt, (0, 0))
-
-        observed = driver.observe("heal", None)
-
-        self.assertTrue(observed.get("ready"), observed)
-        self.assertEqual((observed["used"], observed["selection"]["herald"]), (2.23, 57))
-        self.assertEqual(driver.prepared[1]["units"], 214)
-        bot.tap.assert_not_called()
-        bot.swipe.assert_not_called()
-
-    def test_integrated_select_all_replay_recovers_price_and_heading_before_scanning(self):
-        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
-        if not evidence:
-            self.skipTest("saved integrated treatment frames were not supplied")
-        directory = Path(evidence) / "rtw4-heal-quote-refusal-fe360a0"
-        if not directory.is_dir():
-            self.skipTest("archived integrated treatment replay was not supplied")
-
-        def capture(index, width):
-            image = cv2.imread(str(directory / f"frame-{index:02d}.jpg"))
-            self.assertIsNotNone(image)
-            return cv2.resize(image, (width, round(width * 9 / 16)), interpolation=cv2.INTER_CUBIC)
-
-        idle = capture(6, 1456)
-        rows = {"guard of the tower": (9, 9), "guardian": (126, 126), "herald": (57, 57),
-                "dunedain": (13, 13), "knight": (9, 9)}
-        for index, width in ((8, 1456), (9, 1280)):
-            with self.subTest(index=index, width=width):
-                draft = capture(index, width)
-                self.assertIsNone(self.reader.treatment_draft_tokens(self.reader.read(draft, 570, 601, 1380, 779)))
-                bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100,
-                           plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
-                bot.tap.side_effect = lambda *args, **kwargs: setattr(bot, "last_im", draft)
-                bot.wait_for.side_effect = lambda check, limit: draft if check(draft) else None
-                driver = GameMaintenance(bot, pt, (0, 0))
-                self.assertTrue(driver.title(draft, "Apothecary"))
-                self.assertEqual(self.reader.maintenance_status(draft)["draft"]["grain_cost"], 2292)
-
-                def read_full_roster(frame, *, draft, complete, desired, complete_at_end):
-                    self.assertTrue(draft)
-                    self.assertIsNone(desired)
-                    self.assertTrue(callable(complete_at_end))
-                    self.assertEqual(len(driver.read_treatment_rows(frame, draft=True)), 4)
-                    self.assertFalse(complete({name: counts for name, counts in rows.items() if name != "knight"}))
-                    self.assertTrue(complete(rows))
-                    return frame, rows
-
-                with patch.object(driver, "scan_treatment", side_effect=read_full_roster) as scan:
-                    result = driver.observe("heal", None)
-                self.assertTrue(result.get("ready"), result)
-                scan.assert_called_once()
-                self.assertEqual((result["heal_cost"], result["duration_seconds"]), ({"grain": 2292}, 573))
-                self.assertEqual(driver.prepared[1]["units"], 214)
-                bot.tap.assert_called_once()
-                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
-
-    def test_integrated_select_all_replays_named_row_rejection_at_second_scale(self):
-        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
-        if not evidence:
-            self.skipTest("saved integrated treatment frames were not supplied")
         root = Path(evidence)
-        previous = root / "rtw4-heal-quote-refusal-fe360a0"
-        latest = root / "shire-integrated-fe360a0" / "heal-all-0209"
-        if not previous.is_dir() or not latest.is_dir():
-            self.skipTest("both archived integrated treatment replays were not supplied")
-
-        def capture(directory, index, *, width=1920):
-            image = cv2.imread(str(directory / f"frame-{index:02d}.jpg"))
-            self.assertIsNotNone(image)
-            return cv2.resize(image, (width, round(width * 9 / 16)), interpolation=cv2.INTER_CUBIC)
-
-        selection = {"guard of the tower": 9, "guardian": 126, "herald": 57, "dunedain": 13, "knight": 9}
-        # The refused visit never scrolled. Use a prior page of the same named
-        # roster and exact quote to exercise the remainder of the real path.
-        scrolled = capture(root / "shire-full-roster-1", 11, width=640)
-        for directory, idle_index, draft_index, second_read_works in (
-            (previous, 6, 8, True), (latest, 15, 16, True), (latest, 15, 17, True),
-            (latest, 15, 18, True), (latest, 15, 18, False),
-        ):
-            with self.subTest(directory=directory.name, frame=draft_index, second_read_works=second_read_works):
-                idle, draft = capture(directory, idle_index), capture(directory, draft_index)
+        trials = [
+            ("shire-heal-qualification-1", "frame-01.jpg", "frame-02.jpg", 640, 1230, 307),
+            ("shire-full-roster-1", "frame-09.jpg", "frame-10.jpg", 640, 2292, 573),
+            ("rtw4-heal-quote-refusal-fe360a0", "frame-06.jpg", "frame-08.jpg", 1456, 2292, 573),
+            ("rtw4-heal-quote-refusal-fe360a0", "frame-06.jpg", "frame-09.jpg", 1280, 2292, 573),
+            ("shire-integrated-fe360a0/heal-all-0209", "frame-15.jpg", "frame-18.jpg", 1920, 2292, 573),
+            ("shire-recover-b292311/heal-roster-0237", "trace-frame-09.jpg", "trace-frame-09.jpg", 640, 3118, 779),
+        ]
+        replayed = 0
+        for folder, initial, selected, width, cost, duration in trials:
+            with self.subTest(folder=folder, selected=selected, width=width):
+                before, after = (root / folder / filename for filename in (initial, selected))
+                if not (before.is_file() and after.is_file()):
+                    continue
+                images = [cv2.imread(str(source)) for source in (before, after)]
+                self.assertTrue(all(image is not None for image in images))
+                idle, draft = [cv2.resize(image, (width, round(width * 9 / 16)), interpolation=cv2.INTER_CUBIC)
+                               if image.shape[1] != width else image for image in images]
                 bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100,
-                           plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
-                bot.tap.side_effect = lambda *args: setattr(bot, "last_im", draft)
-                bot.swipe.side_effect = lambda *args, verified_frame: setattr(bot, "last_im", scrolled)
+                           plan={"session_id": "fixture", "apothecary": {"enabled": True, "threshold_percent": 0}})
+                bot.now.return_value = 100
+                bot.maintenance.totals.return_value = {"heal_spend": {}}
+                bot.tap.side_effect = lambda *args, **kwargs: setattr(bot, "last_im", draft)
                 bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
                 driver = GameMaintenance(bot, pt, (0, 0))
-                recognize, fixed_line = self.reader.read, self.reader.read_fixed_line
-                row_attempts = []
-
-                def read(image, *area, **kwargs):
-                    tokens = recognize(image, *area, **kwargs)
-                    if area != (520, 90, 1380, 597) or image is idle or image is scrolled:
-                        return tokens
-                    row_attempts.append(image.shape[1])
-                    if image is draft or not second_read_works:
-                        # Live events prove the missing-name path ran. The
-                        # observer JPEG does not retain the native OCR tokens.
-                        return [(text if not (570 <= x <= 765) else "Unreadable", x, y)
-                                for text, x, y in tokens]
-                    return tokens
-
-                def recover_name(image, box, **kwargs):
-                    is_row_name = box[0] == 617 and box[2] == 727
-                    if is_row_name and (image is draft or not second_read_works):
-                        return None
-                    return fixed_line(image, box, **kwargs)
-
-                with patch.object(self.reader, "read", side_effect=read), patch.object(
-                    self.reader, "read_fixed_line", side_effect=recover_name,
-                ):
-                    result = driver.observe("heal", None)
-
-                self.assertEqual(row_attempts, [1920, 640])
-                bot.observe_event.assert_called_once_with("treatment_row_retry", draft=True, readable=second_read_works)
+                with patch.object(driver, "scan_treatment", side_effect=AssertionError("native draft scanned")):
+                    observed = driver.observe("heal", None)
+                self.assertTrue(observed.get("ready"), observed)
+                self.assertEqual((observed["native_treatment"], observed["heal_cost"], observed["duration_seconds"]),
+                                 ("all", {"grain": cost}, duration))
+                self.assertIsNone(driver.prepared[1]["units"])
+                self.assertIs(driver.prepared[3], draft)
                 bot.tap.assert_called_once()
                 self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
-                if not second_read_works:
-                    self.assertEqual(result["reason"], "Select all named wounded rows unreadable")
-                    self.assertIsNone(driver.prepared)
-                    bot.swipe.assert_not_called()
-                    continue
-                self.assertTrue(result.get("ready"), result)
-                self.assertEqual(result["selection"], selection)
-                self.assertEqual((result["used"], result["heal_cost"], result["duration_seconds"]),
-                                 (2.23, {"grain": 2292}, 573))
-                self.assertEqual(driver.prepared[1]["units"], 214)
-                self.assertIs(driver.prepared[3], scrolled)
-                bot.swipe.assert_called_once()
-
-    def test_real_0237_select_all_uses_the_verified_native_draft_at_both_endpoints(self):
-        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
-        if not evidence:
-            self.skipTest("saved integrated treatment frames were not supplied")
-        folder = Path(evidence) / "shire-recover-b292311" / "heal-roster-0237"
-        if not (folder / "trace-frame-12.jpg").is_file():
-            self.skipTest("checksummed scroll frames were not supplied")
-        frames = [cv2.imread(str(folder / f"trace-frame-{i:02d}.jpg")) for i in range(9, 13)]
-        self.assertTrue(all(frame is not None for frame in frames))
-        all_rows, bottom, bottom_repeat, faded = frames
-        knobs = self.reader.read(all_rows, *ROSTER_BOX)
-        for token, _, y in knobs:
-            if token.startswith("Treat wounded soldiers"):
-                self.assertIsNotNone(treatment_plus_button(all_rows, pt, y + 32))
-        bot = Mock(r=self.reader, last_im=all_rows, frame_current=True, last_frame_at=100,
-                   plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
-        # The recorded visit ended after its first reverse scroll. Repeat the
-        # last captured page to exercise the no-progress stop without inventing rows.
-        settled_top = faded.copy()
-        after_swipe = iter((bottom, bottom_repeat, faded, settled_top))
-        moves = []
-        def swipe(start, end, duration, *, verified_frame):
-            self.assertIs(verified_frame, bot.last_im)
-            moves.append((start[1], end[1]))
-            bot.last_im = next(after_swipe)
-        bot.swipe.side_effect = swipe
-        bot.wait_for.side_effect = lambda condition, limit: bot.last_im if condition(bot.last_im) else None
-        bot.now.return_value = 100
-        driver = GameMaintenance(bot, pt, (0, 0))
-
-        result = driver.observe("heal", None)
-
-        self.assertTrue(result.get("ready"), result)
-        self.assertEqual(result["heal_cost"], {"grain": 3118})
-        self.assertEqual(result["duration_seconds"], 779)
-        self.assertEqual(driver.prepared[1]["units"], 293)
-        self.assertIs(driver.prepared[3], settled_top)
-        bot.observe_event.assert_any_call("treatment_native_select_all_verified",
-                                          named_command_units=302, displayed_command_points=3.03)
-        self.assertEqual(moves, [(.64, .36), (.64, .36), (.36, .64), (.36, .64)])
-        bot.tap.assert_called_once()
-        self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
-        pages = [event.kwargs for event in bot.annotate_decision_frame.call_args_list
-                 if event.args[1] == "treatment_scroll"]
-        self.assertEqual({name: total for name, ((_, total), _) in pages[0]["visible_rows"].items()},
-                         {"guard of the tower": 9, "guardian": 177, "herald": 67, "dunedain": 31, "knight": 9})
-        self.assertFalse(pages[3]["toward_bottom"])
-        self.assertEqual({name: total for name, ((_, total), _) in pages[3]["visible_rows"].items()},
-                         {"guard of the tower": 9, "guardian": 177, "herald": 67})
-        faded_ocr = next(event.kwargs for event in bot.annotate_decision_frame.call_args_list
-                         if event.args[0] is faded and event.args[1] == "treatment_rows_primary_draft")
-        self.assertTrue(any("31/31" in token for token, _, _ in faded_ocr["tokens"]))
-        self.assertTrue(faded_ocr["resolved_names"])
-
-        after_swipe = iter((bottom, bottom_repeat, faded, faded.copy()))
-        bot.reset_mock()
-        bot.last_im = all_rows
-        survey = driver.survey_heal()
-        self.assertEqual(survey["occupancy"], {"used": 3.03, "capacity": 200})
-        self.assertEqual(survey["initial_selection_capacity"],
-                         {"used": "714.36", "selected": "3.03", "capacity": 1000})
-        self.assertEqual(survey["last_selection_capacity"], survey["initial_selection_capacity"])
-        self.assertEqual(survey["initial_quote"], {"grain_cost": 3118, "duration_seconds": 779})
-        self.assertEqual(survey["last_quote"], survey["initial_quote"])
-        self.assertEqual(sum(row["selected"] for row in survey["named_roster"].values()), 293)
-        self.assertEqual((survey["named_command_units"], survey["displayed_command_units"]), (302, "303"))
-        self.assertFalse(survey["roster_matches_occupancy"])
-        self.assertIsNone(driver.prepared)
-        bot.tap.assert_called_once()
-        self.assertIs(bot.tap.call_args.kwargs["verified_frame"], all_rows)
-        self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
-
-        original_read = self.reader.read
-        original_footer = self.reader.treatment_footer
-
-        def partial_guardians(image, *area, **options):
-            tokens = original_read(image, *area, **options)
-            if area == ROSTER_BOX:
-                return [(text.replace("177/177", "176/177"), x, y) for text, x, y in tokens]
-            return tokens
-
-        def increased_quote(image):
-            result = original_footer(image)
-            if image is settled_top:
-                result["draft"] = {**result["draft"], "grain_cost": 3119}
-                result["quote"] = (3119, result["quote"][1])
-            return result
-
-        for method, fake, reason in (
-            ("read", partial_guardians, "wounded roster uses 3.02 of the 3.03 displayed command points"),
-            ("treatment_footer", increased_quote, "Select all quote changed while checking the roster"),
-        ):
-            with self.subTest(reason=reason):
-                after_swipe = iter((bottom, bottom_repeat, faded, settled_top))
-                bot.reset_mock()
-                bot.last_im = all_rows
-                with patch.object(self.reader, method, side_effect=fake):
-                    rejected = driver.observe("heal", None)
-                self.assertEqual(rejected["reason"], reason)
-                self.assertIsNone(driver.prepared)
-                bot.tap.assert_called_once()
-                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
+                bot.swipe.assert_not_called()
+                replayed += 1
+        if not replayed:
+            self.skipTest("none of the archived Select All sequences were supplied")
 
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")

@@ -457,7 +457,8 @@ class FlowTests(unittest.TestCase):
                 if kind != "heal":
                     self.assertIn("outside plan limits", self.step(kind, driver))
                     self.assertEqual(driver.inputs, [kind])
-        self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2, "speedups": 1, "recall_speedups": 0,
+        self.assertEqual(self.journal().totals("test"), {"refill_units": 3, "heal_units": 2,
+                         "heal_jobs_unknown_headcount": 0, "speedups": 1, "recall_speedups": 0,
                          "levy_claims": 0, "levy_gold": 0, "levy_gems": 0, "recall_gems": 0,
                          "trained": {"Militia": 4}, "training_spend": {"grain": 12}, "heal_spend": {"grain": 8}})
 
