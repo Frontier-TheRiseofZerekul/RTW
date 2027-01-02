@@ -22,6 +22,8 @@ One local JSON plan controls the sweeper. OCR and decisions run locally. The gam
 
 The monitored checks used the background BlueStacks Desktop connection and ordinary game actions. Exact account data and action evidence stay local.
 
+For the next supervised maintenance run, enable healing alone at a zero occupancy threshold with an explicit grain cap and reserve. Leave troop restrictions empty to use Select All. Check the named wounded rows and exact quote from the current draft, then match the active treatment to that selection. A newly verified positive wound count brings forward a previously empty Apothecary check and leaves active treatment timers intact. The battle total alone does not identify the current wounded rows or the price.
+
 | Capability | Live evidence | Remaining gate |
 | --- | --- | --- |
 | Sweep and parallel marches | A serialized sweep produced an exact battle receipt. A second monitored run confirmed two different outbound commanders, destinations and countdowns, with both reports matched. The game can display a sweep under a power-land list label. | Qualify longer unattended operation and recovery across reconnects. The outcome only counts when the report matches the saved order. |

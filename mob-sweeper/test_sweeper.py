@@ -189,9 +189,18 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.session()["totals"]["dead"]["known_total"], 7)
 
     def test_quick_report_defers_the_chart_and_blocks_only_that_commander(self):
-        plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]}}
+        plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]},
+                "apothecary": {"enabled": True, "threshold_percent": 0, "max_resource_spend": {"grain": 1000}}}
         s.write_json("plan.json", plan)
         self.bot.reload()
+        class HealAdapter:
+            kinds = {"heal"}
+
+        self.bot.maintenance_driver = HealAdapter()
+        flow = self.bot.maintenance
+        schedule = flow.updated_schedule("quick", self.bot.revision, "heal", None,
+                                         self.now + 180, "no wounded troops displayed")
+        flow.save({**flow.data, "schedule": schedule})
 
         def read_evidence(frame):
             self.assertEqual(self.device.taps[-1], s.BACK)
@@ -210,9 +219,12 @@ class SweepTests(unittest.TestCase):
         receipt, = self.journal()["receipts"]
         self.assertTrue(receipt["loss_review_pending"])
         self.assertIsNone(receipt["losses"])
+        self.assertGreater(flow.next_check("quick", self.bot.revision, "heal", None)["at"], self.now)
         self.assertEqual(self.bot.check_row(ROW)[1], "previous battle losses awaiting verification")
         self.assertEqual(self.bot.check_row({**ROW, "name": "Balin"})[1], "")
         self.assertTrue(self.bot.add_casualties(receipt, {"wounded": 4, "dead": 2, "removed_from_army": 6}))
+        self.assertEqual(flow.next_check("quick", self.bot.revision, "heal", None)["at"], self.now)
+        self.assertEqual(self.device.taps, [s.SEND, s.BACK])
         self.assertEqual(self.bot.check_row(ROW)[1], "")
         totals = self.bot.session()["totals"]
         self.assertEqual(totals["losses"], {"known_total": 6, "unreadable_receipts": 0, "verified_receipts": 1})

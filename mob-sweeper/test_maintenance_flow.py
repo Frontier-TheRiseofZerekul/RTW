@@ -85,6 +85,24 @@ class FlowTests(unittest.TestCase):
     def step(self, kind, driver, control=lambda: None):
         return self.journal().step(kind, PLAN, "revision-a", driver, control)
 
+    def test_verified_wounds_wake_an_empty_apothecary_once_and_preserve_other_delays(self):
+        flow = self.journal()
+        revision = "revision-a"
+        for reason in ("verified job active", "pending receipt", "no wounded troops displayed"):
+            with self.subTest(reason=reason):
+                schedule = flow.updated_schedule("test", revision, "heal", None, 280, reason)
+                flow.save({**flow.data, "schedule": schedule})
+                flow.note_wounds("test", revision, 0)
+                self.assertEqual(flow.next_check("test", revision, "heal", None)["at"], 280)
+                flow.note_wounds("test", revision, 48)
+                check = flow.next_check("test", revision, "heal", None)
+                expected = 100 if reason == "no wounded troops displayed" else 280
+                self.assertEqual(check["at"], expected)
+                with patch.object(flow, "save") as save:
+                    flow.note_wounds("test", revision, 48)
+                    save.assert_not_called()
+        self.assertEqual(self.journal().next_check("test", revision, "heal", None)["at"], 100)
+
     def test_observer_refusal_does_not_leave_a_phantom_training_job(self):
         driver = FixtureDriver(self, "training", TRAINING, TRAINING_PROOF)
         with patch.object(driver, "submit", side_effect=ObserverUnavailable("queue full")):

@@ -2990,7 +2990,14 @@ class Sweeper:
                         entry["known_total"] += count
         receipts = [updated if current == receipt else current for current in self.journal["receipts"]]
         self.save_journal(self.journal["pending"], receipts, sessions)
+        self.note_wounds(updated)
         return True
+
+    def note_wounds(self, receipt):
+        session = self.plan.get("session_id")
+        if (session and receipt.get("session_id") == session and self.plan.get("apothecary", {}).get("enabled")
+                and self.maintenance_driver and "heal" in self.maintenance_driver.kinds):
+            self.maintenance.note_wounds(session, self.revision, (receipt.get("casualties") or {}).get("wounded"))
 
     def review_deferred_losses(self, commanders=None):
         if self.now() < self.next_loss_review:
@@ -3052,6 +3059,7 @@ class Sweeper:
         unresolved = self.journal["pending"]
         self.save_journal(None if unresolved == pending else unresolved,
                           [*self.journal["receipts"], receipt], sessions, remaining)
+        self.note_wounds(receipt)
         self.observe_event("progress", verified=True, id=f"battle:{pending['attempted_at']}",
                            reason="matched battle receipt")
         where = tuple(receipt["coordinates"])

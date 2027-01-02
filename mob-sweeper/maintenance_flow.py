@@ -409,6 +409,15 @@ class MaintenanceFlow:
             schedule = self.updated_schedule(session, revision, "refill", commander, self.now(), "refill check required after sweep")
             self.save({**self.data, "schedule": schedule})
 
+    def note_wounds(self, session, revision, wounded):
+        if type(wounded) is not int or wounded <= 0:
+            return
+        entry = self.next_check(session, revision, "heal", None)
+        now = self.now()
+        if entry.get("reason") == "no wounded troops displayed" and entry["at"] > now:
+            schedule = self.updated_schedule(session, revision, "heal", None, now, "new wounds verified in battle")
+            self.save({**self.data, "schedule": schedule})
+
     def deferred_check(self, kind, subject, observed, *, fallback=15):
         now = self.now()
         if not fresh(observed, now):
