@@ -5,7 +5,7 @@ from math import isfinite
 from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
-    eligible_treatment, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
+    eligible_treatment, levy_limit, recall_rules, reconcile_training, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -682,7 +682,7 @@ class MaintenanceFlow:
         if kind == "levy":
             if not levy.get("enabled"):
                 return "Gold Levy disabled"
-            if totals["levy_claims"] >= levy["max_claims_per_session"]:
+            if totals["levy_claims"] >= levy_limit(levy, "max_claims_per_session"):
                 reason = "Gold Levy session claim limit reached"
                 schedule = self.updated_schedule(session, revision, kind, subject, self.now() + 3600, reason)
                 self.save({**self.data, "schedule": schedule})

@@ -138,24 +138,46 @@ def validate_maintenance(plan):
 
     levy = plan.get("levy", {})
     budgets = ("max_gems_per_claim", "max_gems_per_session", "gem_reserve")
-    fields(levy, {"enabled", "double_with_gems", "max_claims_per_session", *budgets}, "levy")
-    enabled(levy.get("enabled", False), "levy.enabled")
-    enabled(levy.get("double_with_gems", False), "levy.double_with_gems")
+    fields(levy, {"enabled", "double_with_gems", "claim_sequence", "require_double",
+                  "max_claims_per_session", *budgets}, "levy")
+    for key in ("enabled", "double_with_gems", "require_double"):
+        enabled(levy.get(key, False), f"levy.{key}")
+    sequence = levy.get("claim_sequence", [])
+    if not isinstance(sequence, list) or any(mode not in ("free", "double") for mode in sequence):
+        raise ValueError("levy.claim_sequence must be an array of free or double modes")
+    if sequence and not levy.get("enabled"):
+        raise ValueError("a levy claim sequence requires automatic levying")
+    if (levy.get("require_double") or "double" in sequence) and not levy.get("double_with_gems"):
+        raise ValueError("required doubled levies need levy.double_with_gems")
     for key in budgets:
-        if key in levy:
+        if levy.get(key) is not None:
             integer(levy[key], 0, 1_000_000_000, f"levy.{key}")
-    if levy.get("enabled") or "max_claims_per_session" in levy:
-        integer(levy.get("max_claims_per_session"), 1, 1_000_000, "levy.max_claims_per_session")
+    if levy.get("max_claims_per_session") is not None:
+        integer(levy["max_claims_per_session"], 1, 1_000_000, "levy.max_claims_per_session")
     if levy.get("enabled"):
         text(plan.get("session_id"), "automatic levying requires a session_id")
-    if levy.get("double_with_gems") and (not levy.get("enabled") or not set(budgets) <= levy.keys()):
-        raise ValueError("levy doubling requires automatic levying, gem caps and a protected gem reserve")
+    if levy.get("double_with_gems") and not levy.get("enabled"):
+        raise ValueError("levy doubling requires automatic levying")
+
+
+def levy_limit(settings, key):
+    cap = settings.get(key)
+    return float("inf") if cap is None else cap
+
+
+def required_levy_mode(settings, verified_claims):
+    sequence = settings.get("claim_sequence", [])
+    if verified_claims < len(sequence):
+        return sequence[verified_claims]
+    return "double" if settings.get("require_double") else None
 
 
 def choose_levy(settings, observed, totals):
     """Choose a confirmed gold levy offer within the session's authorized limits."""
-    if not settings.get("enabled") or totals["levy_claims"] >= settings["max_claims_per_session"]:
+    claims = totals["levy_claims"]
+    if not settings.get("enabled") or claims >= levy_limit(settings, "max_claims_per_session"):
         return None
+    required_mode = required_levy_mode(settings, claims)
     free = observed.get("free_gold")
     available = observed.get("claims_remaining")
     offer = observed.get("offer_id")
@@ -166,13 +188,15 @@ def choose_levy(settings, observed, totals):
     cost, owned, gold = (observed.get(key) for key in ("double_cost_gems", "gems_owned", "double_gold"))
     if type(owned) is not int or owned < 0:
         return None
-    if (settings.get("double_with_gems") and type(cost) is int and cost > 0
-            and type(gold) is int and gold == 2 * free
-            and cost <= settings["max_gems_per_claim"]
-            and totals["levy_gems"] + cost <= settings["max_gems_per_session"]
-            and owned - cost >= settings["gem_reserve"]):
+    if (required_mode != "free" and settings.get("double_with_gems") and type(cost) is int and cost > 0
+            and type(gold) is int and gold > 0
+            and cost <= levy_limit(settings, "max_gems_per_claim")
+            and totals["levy_gems"] + cost <= levy_limit(settings, "max_gems_per_session")
+            and owned - cost >= (settings.get("gem_reserve") or 0)):
         return {"offer_id": offer, "claims_before": available, "mode": "double",
                 "gold": gold, "gem_cost": cost, "gems_before": owned}
+    if required_mode == "double":
+        return None
     return {"offer_id": offer, "claims_before": available, "mode": "free",
             "gold": free, "gem_cost": 0, "gems_before": owned}
 

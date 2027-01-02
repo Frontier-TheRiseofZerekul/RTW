@@ -494,6 +494,8 @@ class Form(ttk.Frame):
                 variable.set(bool(values.get(key, key == "difficulty_filter_enabled")))
             elif kind == "ratio_basis":
                 variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
+            elif kind == "levy_sequence":
+                variable.set(", ".join(value or []))
             elif kind == "commander_limit" and value is None:
                 variable.set(LIMIT_UNLIMITED if key in values else LIMIT_DEFAULT)
             elif kind == "session_limit" and value is None:
@@ -519,6 +521,8 @@ class Form(ttk.Frame):
                 continue
             if kind == "ratio_basis":
                 value = next((basis for basis, label in RATIO_LABELS.items() if label == value), value)
+            if kind == "levy_sequence":
+                value = [mode.strip().casefold() for mode in value.split(",")]
             if kind == "session_limit":
                 value = value.strip()
                 if value.casefold() == LIMIT_UNLIMITED.casefold():

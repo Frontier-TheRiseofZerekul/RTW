@@ -261,13 +261,56 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(proposal("levy", plan, {**LEVY, "offer_id": None}, total))
         plan["levy"] = LEVY_POLICY
         self.assertEqual(proposal("levy", plan, LEVY, total)["mode"], "double")
-        for changed in ({"double_cost_gems": None}, {"gems_owned": 39}, {"double_gold": 2501}):
+        for changed in ({"double_cost_gems": None}, {"gems_owned": 39}, {"double_gold": 0}):
             with self.subTest(changed=changed):
                 self.assertEqual(proposal("levy", plan, {**LEVY, **changed}, total)["mode"], "free")
         self.assertIsNone(proposal("levy", plan, LEVY, {**total, "levy_claims": 1}))
         self.assertEqual(proposal("levy", plan, LEVY, {**total, "levy_gems": 1})["mode"], "free")
-        with self.assertRaisesRegex(ValueError, "gem caps"):
-            validate_plan({**PLAN, "levy": {"enabled": True, "max_claims_per_session": 1, "double_with_gems": True}})
+        free_plan = validate_plan({**PLAN, "levy": {"enabled": True}})
+        self.assertEqual(proposal("levy", free_plan, LEVY, total)["mode"], "free")
+        unbounded = validate_plan({**PLAN, "levy": {"enabled": True, "double_with_gems": True,
+                                                  "max_claims_per_session": None}})
+        quoted = {**LEVY, "double_gold": 2501}
+        self.assertEqual(proposal("levy", unbounded, quoted, {**total, "levy_claims": 4})["gold"], 2501)
+        self.assertEqual(proposal("levy", unbounded, {**quoted, "gems_owned": 9}, total)["mode"], "free")
+
+    def test_gold_levy_follows_verified_sequence_after_each_restart_then_requires_double(self):
+        sequence = ["double", "free", "double", "free", "double"]
+        plan = validate_plan({**PLAN, "levy": {"enabled": True, "double_with_gems": True,
+                                              "claim_sequence": sequence, "require_double": True}})
+        modes = [*sequence, "double", "double"]
+        gems = 100
+        for index, mode in enumerate(modes):
+            with self.subTest(index=index, mode=mode):
+                journal = self.journal()
+                totals = journal.totals("test")
+                self.assertEqual(totals["levy_claims"], index)
+                offer = {**LEVY, "gems_owned": gems, "offer_id": f"offer-{index}", "double_gold": 2499}
+                if mode == "double":
+                    denied = {**offer, "gems_owned": 9}
+                    self.assertIsNone(proposal("levy", plan, denied, totals))
+                gold, cost = (2499, 10) if mode == "double" else (1250, 0)
+                retry_at = self.clock + 240
+                receipt = {
+                    "levy_receipt": {"id": f"claim-{index}", "offer_id": offer["offer_id"],
+                                     "gold": gold, "gem_cost": cost},
+                    "claims_remaining": 3, "gems_owned": gems - cost, "next_available_at": retry_at,
+                }
+                driver = FixtureDriver(self, "levy", offer, receipt)
+                self.assertEqual(journal.step("levy", plan, "revision", driver, lambda: None),
+                                 "maintenance verified")
+                self.assertEqual(driver.inputs, ["levy"])
+                self.assertEqual(self.journal().data["receipts"][-1]["mode"], mode)
+                self.assertEqual(self.journal().next_check("test", "revision", "levy", None)["at"], retry_at)
+                self.clock = retry_at
+                gems -= cost
+        self.assertEqual(self.journal().totals("test")["levy_gems"], 50)
+
+    def test_levy_sequence_rejects_unknown_modes_or_unapproved_doubling(self):
+        for policy in ({"claim_sequence": "free"}, {"claim_sequence": ["paid"]},
+                       {"claim_sequence": ["double"]}, {"require_double": True}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                validate_plan({**PLAN, "levy": {"enabled": True, **policy}})
 
     def test_gold_levy_reconciles_exactly_after_restart_without_retrying_the_claim(self):
         plan = validate_plan({**PLAN, "levy": LEVY_POLICY})

@@ -157,7 +157,7 @@ The maintenance status lists requested actions without a qualified adapter in `u
 
 ### Gold Levy
 
-Gold Levy has its own settings tab and JSON policy. Set `levy.enabled` and `levy.max_claims_per_session` to request automatic claims. Gem doubling is off by default. To allow it, set `double_with_gems`, `max_gems_per_claim`, `max_gems_per_session`, and `gem_reserve`. The planner selects a verified free offer if the paid option is outside the limits. Claims, gold and gems spent appear separately from sweep rewards.
+Gold Levy has its own settings tab and JSON policy. Set `levy.enabled` to request automatic claims. Gem doubling is off by default. Enable `double_with_gems` to prefer a doubled offer when it fits the wallet and any configured limits. Use `claim_sequence` for an ordered list of free or double claims. Only verified receipts advance the list, including across restarts of the same session. Enable `require_double` to require a doubled offer after that list is complete. A required doubled claim waits when the paid offer is unavailable or unaffordable. Claim and gem caps are optional. Claims, gold, and gems spent appear separately from sweep rewards.
 
 The settlement's **Gold Levy** entry is visible in the saved game screens. The claim and double-offer controls still need live UI evidence before the adapter can send a claim. The receipt requires the observed claim count change and exact gem balance change. For a free levy, the observed gem balance must stay the same. The policy, disabled-by-default gem option, scheduling and receipt checks are covered by offline tests.
 

@@ -214,7 +214,7 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(config["keep_items"], 4)
         self.assertFalse(self.gui.runner.running)
 
-    def test_gold_levy_form_preserves_default_and_requires_gem_limits(self):
+    def test_gold_levy_form_preserves_default_and_allows_optional_gem_limits(self):
         path = self.path / "plan.json"
         form = self.gui.forms["Gold Levy", "levy"].controls
         self.assertFalse(form["double_with_gems"][1].get())
@@ -223,8 +223,8 @@ class WidgetTests(unittest.TestCase):
         self.assertTrue(self.gui.save())
         self.assertFalse(read_object(path, {})["levy"].get("double_with_gems", False))
         form["double_with_gems"][1].set(True)
-        self.assertFalse(self.gui.save())
-        self.assertIn("gem caps", self.gui.message.cget("text"))
+        self.assertTrue(self.gui.save())
+        self.assertIs(read_object(path, {})["levy"]["double_with_gems"], True)
         form["max_gems_per_claim"][1].set("5")
         form["max_gems_per_session"][1].set("10")
         form["gem_reserve"][1].set("100")
@@ -232,6 +232,14 @@ class WidgetTests(unittest.TestCase):
         saved = read_object(path, {})["levy"]
         self.assertIs(saved["double_with_gems"], True)
         self.assertEqual(saved["gem_reserve"], 100)
+        form["max_claims_per_session"][1].set("Unlimited")
+        form["claim_sequence"][1].set("double, free, double, free, double")
+        form["require_double"][1].set(True)
+        self.assertTrue(self.gui.save())
+        saved = read_object(path, {})["levy"]
+        self.assertEqual(saved["claim_sequence"], ["double", "free", "double", "free", "double"])
+        self.assertIs(saved["require_double"], True)
+        self.assertIsNone(saved["max_claims_per_session"])
         self.assertFalse(self.gui.runner.running)
 
     def test_controls_sync_pause_and_resume_without_starting_the_runner(self):
