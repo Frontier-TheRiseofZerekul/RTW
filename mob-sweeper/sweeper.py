@@ -4203,7 +4203,7 @@ def main(argv=None):
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
             return bot.run(bot.heal_once if args.heal_once else None)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
         return 1
 
