@@ -759,6 +759,52 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.navigation_edge)
         self.assertEqual(self.device.taps, [close])
 
+    def test_blocked_navigation_archives_the_examined_parent_without_extra_inputs(self):
+        from decision_evidence import DecisionEvidence
+
+        directory = Path(s.P(".tmp/decision-evidence"))
+        evidence = self.bot.decision_evidence = DecisionEvidence(directory)
+        self.addCleanup(evidence.close)
+        self.bot.cfg = {**self.bot.cfg, "ocr_width": 320}
+        close = (.95, .12)
+        fort = np.zeros((360, 640, 3), dtype=np.uint8)
+        blocked = np.full_like(fort, 20)
+        self.reader.navigation_view = lambda frame, scene: (
+            s.NavigationView("land overview", "close native map panel", close)
+            if frame[0, 0, 0] == 0 else s.NavigationView("blocked modal"))
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+
+        @contextlib.contextmanager
+        def regions():
+            yield {("Fixed OCR", 10, 10, 40, 24): None}
+
+        self.reader.collect_examined_regions = regions
+        frames = iter((fort, blocked, blocked, blocked))
+
+        def capture():
+            self.now += 4
+            return next(frames)
+
+        self.device.shot = capture
+        with self.assertRaisesRegex(s.ScreenStalled, "recover native map"):
+            self.bot.recover_native_map(self.bot.shot())
+        self.assertEqual(self.device.taps, [close])
+        self.assertEqual(self.bot.capture_count, 4)
+        self.assertIsNotNone(self.bot.navigation_edge)
+        evidence.close()
+        with ZipFile(directory / "navigation-refused.zip") as bundle:
+            details = json.loads(bundle.read("manifest.json"))
+            marked = [row for row in details["frames"] if row.get("annotated_file")]
+            self.assertTrue(marked, "the archive should identify the unverified navigation parent")
+            frame = marked[0]
+            self.assertEqual(frame["first_unmet_gate"], "native_navigation_parent")
+            gate = frame["gates"]["native_navigation_parent"]
+            self.assertFalse(gate["matched"])
+            self.assertEqual(gate["interpretation"], "land overview parent verification observed blocked modal")
+            self.assertEqual(gate["regions"], [["Fixed OCR", 10, 10, 40, 24]])
+            self.assertEqual(frame["viewport"], {"recognition_px": [0, 0, 320, 180], "native_px": [0, 0, 640, 360]})
+            self.assertIn(frame["annotated_file"], bundle.namelist())
+
     def test_native_recovery_accepts_map_arriving_while_a_control_is_absent(self):
         from navigation import NavigationView
 
@@ -5803,6 +5849,16 @@ class OcrTests(unittest.TestCase):
                 frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
                 self.assertTrue(reader.world_map_menu_visible(frame))
             read.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_army_order_reuses_the_exact_page_title_after_modal_checks(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        frame = s.recognition_frame(s.cv2.imread(str(
+            root / "shire-qualification-5-280c146/army-dain-selected.jpg")), 1920)
+        reader = s.Reader(2)
+        broad_scene = Mock(side_effect=AssertionError("the complete Choose Army title already identifies the screen"))
+        view = reader.navigation_view(frame, broad_scene)
+        self.assertEqual(view, s.NavigationView("armies", "back", reader.visible_back_control(frame)))
 
     def test_pending_navigation_skips_only_a_matching_heading_without_live_controls(self):
         reader = s.Reader.__new__(s.Reader)

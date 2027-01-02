@@ -290,12 +290,11 @@ class Reader:
 
     def local_page_title(self, im):
         """Read the entire left-hand page title, including the longer building names."""
-        title = self.read_fixed_line(im, (115, 23, 365, 92))
-        return title if title in LOCAL_TITLES else None
+        return self.read_fixed_line(im, (115, 23, 365, 92))
 
     def local_navigation_heading(self, im):
         local = self.local_page_title(im)
-        if local in LOCAL_TITLES:
+        if local == "Choose Army" or local in LOCAL_TITLES:
             return local
         if (self.read_fixed_line(im, (665, 207, 822, 241), minimum_score=.95) == "Main Hall"
                 and self.read_fixed_line(im, (884, 190, 1053, 231), minimum_score=.95) == "Apothecary"):
@@ -324,6 +323,8 @@ class Reader:
             return NavigationView(title, action, self.overworld_modal_close(im))
         back = self.visible_back_control(im)
         if local := self.local_navigation_heading(im):
+            if local == "Choose Army":
+                return NavigationView("armies", "back", back)
             return self.local_navigation_view(im, back, local)
         scene = scene() if callable(scene) else scene
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
@@ -2951,12 +2952,19 @@ class Sweeper:
                             self.navigation_edge = None
                 arrived = None
 
+                def read_parent(image):
+                    view = observe(image)
+                    return view, matches_parent(image, view, current.screen, header)
+
                 def observed(image):
                     nonlocal arrived
-                    view = observe(image)
                     if header is not None:
-                        ready = matches_parent(image, view, current.screen, header)
+                        view, ready = self.read_decision_gate(
+                            image, "native_navigation_parent", lambda: read_parent(image),
+                            lambda result: (result[1], f"{current.screen} parent verification observed {result[0].screen}"),
+                        )
                     else:
+                        view = observe(image)
                         ready = view.screen in accepted or view.point is not None
                     if not ready:
                         return False
