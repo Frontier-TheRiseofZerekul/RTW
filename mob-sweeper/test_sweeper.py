@@ -3844,6 +3844,31 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.report_return_shortcut(frame, order), 527)
         self.assertEqual(self.device.taps, [])
 
+    def test_verified_draw_rail_schedules_next_round_and_leaves_other_army_ready(self):
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 100,
+                 "report_badge_before": 5, "shortcut_portrait": [50] * 75}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = TIME + 110
+        self.device.frame = "map"
+        frame = self.bot.shot()
+        self.reader.report_badge = Mock(return_value=6)
+        self.reader.matching_return_shortcut = Mock(return_value=527)
+        self.reader.march_rail_matches = Mock(return_value={order["attempted_at"]: (527, 90)})
+        self.reader.march_rail_activity = Mock(return_value=((527, 90, "draw"),))
+        self.assertIsNone(self.bot.report_return_shortcut(frame, order))
+        self.bot.can_inspect_sweeps = lambda: True
+        self.bot.restore_search = lambda: None
+        self.bot.candidates = lambda rules: iter([MOB])
+        self.bot.try_send = Mock(return_value="pending")
+        self.bot.cycle()
+        retained = self.journal()["marches"][0]
+        self.assertEqual(retained["engaged_until"], TIME + 200)
+        self.assertEqual(self.bot.next_report_at(), TIME + 198)
+        self.assertEqual(self.journal()["receipts"], [])
+        self.bot.try_send.assert_called_once_with(MOB)
+        self.assertEqual(self.device.taps, [s.SEND])
+
     def test_rail_timer_does_not_postpone_unmatched_completion(self):
         self.device.frame = "map"
         self.bot.shot()

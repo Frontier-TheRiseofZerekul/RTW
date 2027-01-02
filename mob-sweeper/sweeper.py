@@ -3171,17 +3171,20 @@ class Sweeper:
                     and order.get("report_checked_at") is None and eta is not None
                     and eta <= now and busy_until <= now <= max(eta, busy_until) + 300
                     and (seconds := read_timer(frame, row)) is not None):
-                order = {**order, "engaged_until": now + seconds, "engaged_observed_at": now}
-                key = order["attempted_at"]
-                self.early_return_focus.discard(key)
-                self.focused_return_orders.discard(key)
-                self.completion_polls.pop(key, None)
-                self.march_rail_due.pop(key, None)
-                self.log(f"{order['commander']} still fighting at {tuple(order['coordinates'])}; next round in {seconds}s")
+                order = self.record_next_battle_round(order, now, seconds)
                 changed = True
             updated.append(order)
         if changed:
             self.save_journal(self.journal["pending"], self.journal["receipts"], marches=updated)
+
+    def record_next_battle_round(self, order, observed_at, seconds):
+        key = order["attempted_at"]
+        self.early_return_focus.discard(key)
+        self.focused_return_orders.discard(key)
+        self.completion_polls.pop(key, None)
+        self.march_rail_due.pop(key, None)
+        self.log(f"{order['commander']} still fighting at {tuple(order['coordinates'])}; next round in {seconds}s")
+        return {**order, "engaged_until": observed_at + seconds, "engaged_observed_at": observed_at}
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
@@ -4932,14 +4935,25 @@ class Sweeper:
         matches = read(self.last_im, {key: order["shortcut_portrait"] for key, order in orders.items()})
         activity = getattr(self.r, "march_rail_activity", None)
         states = {y: state for y, _, state in activity(self.last_im)} if activity is not None else {}
+        next_rounds = {}
         for key, (row, seconds) in matches.items():
-            if states.get(row) in ("returning_victory", "returning_defeat"):
+            status = states.get(row)
+            if status in ("returning_victory", "returning_defeat"):
                 self.march_rail_due.pop(key, None)
                 continue
-            expected = self.sweep_completion_eta(orders[key])
+            order = orders[key]
+            expected = self.sweep_completion_eta(order)
+            if (status == "draw" and expected is not None and expected <= self.last_frame_at
+                    and order.get("session_id") == self.plan.get("session_id")):
+                next_rounds[key] = self.record_next_battle_round(order, self.last_frame_at, seconds)
+                self.march_rail_due[key] = self.frame_received_at + max(0, seconds - 2)
+                continue
             if expected is None or abs(expected - self.last_frame_at - seconds) > MARCH_SHORTCUT_TIMER_TOLERANCE:
                 continue
             self.march_rail_due[key] = self.frame_received_at + max(0, seconds - 2)
+        if next_rounds:
+            updated = [next_rounds.get(order["attempted_at"], order) for order in self.journal["marches"]]
+            self.save_journal(self.journal["pending"], self.journal["receipts"], marches=updated)
 
     def report_due_at(self, order):
         if order.get("report_checked_at") is not None:
@@ -4982,11 +4996,12 @@ class Sweeper:
         if badge is None or badge <= before or self.search_scene(frame) != "map":
             return None
         row = self.r.matching_return_shortcut(frame, portrait)
-        if row is not None and now < eta - 2:
-            activity = getattr(self.r, "march_rail_activity", None)
-            if activity is None or not any(y == row and state in ("returning_victory", "returning_defeat")
-                                           for y, _, state in activity(frame)):
-                return None
+        if row is None:
+            return None
+        activity = getattr(self.r, "march_rail_activity", None)
+        status = next((state for y, _, state in activity(frame) if y == row), None) if activity else None
+        if status in ("marching", "draw") or (status is None and now < eta - 2):
+            return None
         return row
 
     def focus_due_return(self, frame, order):
@@ -5183,6 +5198,7 @@ class Sweeper:
             return
         if marches:
             self.observe_march_rail_due()
+            marches = self.journal["marches"]
             next_order = min(marches, key=self.report_due_at)
             quick = not self.once and self.concurrency() != 1
             if self.check_observed_reports(marches, quick=quick, focus_due=True) or self.check_due_report(next_order, quick=quick):
