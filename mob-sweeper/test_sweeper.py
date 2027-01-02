@@ -1095,15 +1095,26 @@ class SweepTests(unittest.TestCase):
         self.bot.shot()
         self.reader.panel = lambda frame: (40, FIXTURE_HOME, None, None)
         self.reader.world_map_menu_visible = lambda frame: True
-        self.reader.centered_land_details = lambda frame: ((316, 480), (834, 392)) if frame == "land card" else None
+        self.bot.search_scene = lambda frame: "search" if frame == "search" else "map"
+        land_states = {"opening land card": (None, None), "land card": ((316, 480), (834, 392))}
+        self.reader.centered_land_details = land_states.get
         self.device.swipe = Mock(side_effect=lambda *args: self.assertEqual(self.device.taps, [s.pt(834, 392)]))
 
         def capture(frame):
             self.device.frame = frame
             return self.bot.shot()
 
-        self.bot.leave_known_screen = lambda frame: capture("land card")
-        self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := capture("map")) else None
+        frames = iter(("opening land card", "land card", "map"))
+
+        def wait(predicate, limit):
+            for name in frames:
+                frame = capture(name)
+                if predicate(frame):
+                    return frame
+            return None
+
+        self.bot.leave_known_screen = lambda frame: capture("opening land card")
+        self.bot.wait_for = wait
         self.bot.wait_for_search_surface = lambda: capture("map")
         self.bot.open_search = Mock(return_value=None)
 
@@ -2128,6 +2139,41 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertEqual(read_object(s.P("plan.json"), {}), PLAN)
 
+    def test_local_restart_prioritizes_a_same_session_maintenance_receipt(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        plan = {**PLAN, "session_id": "local-restart", "training": MAINTENANCE_PLAN["training"]}
+        s.write_json("plan.json", plan)
+        slot = ("training", "upper_left")
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: None})
+        self.bot.maintenance_driver = driver
+        self.bot.cycle()
+        pending = self.bot.maintenance.pending
+        self.assertIsNotNone(pending)
+        self.assertEqual(driver.inputs, [slot])
+
+        restarted = self.make_bot()
+        restarted.maintenance_driver = driver
+        restarted.open_local_search = Mock(side_effect=AssertionError("searched before reconciling maintenance"))
+        def candidates(_):
+            self.assertIsNone(restarted.maintenance.pending)
+            return ()
+
+        restarted.candidates = candidates
+        self.assertEqual(restarted.maintenance.pending, pending)
+        driver.previews[slot] = TRAINING_PROOF
+        self.now = pending["receipt_retry_at"]
+
+        def resume():
+            restarted.cycle()
+            return 0
+
+        restarted.run_continuous = resume
+        self.assertEqual(restarted.run_local("owner", FIXTURE_HOME), 0)
+        self.assertIsNone(restarted.maintenance.pending)
+        self.assertEqual(driver.inputs, [slot])
+        restarted.open_local_search.assert_not_called()
+
     def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
 
@@ -2851,6 +2897,9 @@ class OcrTests(unittest.TestCase):
         self.assertIsNotNone(frame)
         reader = s.Reader(inference_threads=2, shared_order_ocr=True)
         coordinates, (x, y) = reader.centered_land_details(frame)
+        transitioning = s.cv2.imread(str(Path(os.environ["RTW_CENTERED_LAND_FIXTURE"]).with_name("frame-01.jpg")))
+        self.assertIsNotNone(transitioning)
+        self.assertEqual(reader.centered_land_details(transitioning), (None, None))
         self.assertEqual(coordinates, (568, 930))
         self.assertAlmostEqual(x, 834, delta=4)
         self.assertAlmostEqual(y, 392, delta=4)

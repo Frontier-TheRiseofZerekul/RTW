@@ -383,7 +383,9 @@ class Reader:
         """Identify the map's centered Power Land card and its close affordance."""
         tokens = self.read(im, 520, 310, 915, 740)
         if not any(re.fullmatch(r"(?:\d+\s+)?Power Land", text.strip()) for text, _, _ in tokens):
-            return None
+            # The Move action appears before the selected land card has finished opening.
+            move = self.find_text(im, r"^Move$", (1235, 505, 1438, 648))
+            return (None, None) if move else None
         points = [(x, y) for text, x, y in tokens if text.strip() in {"X", "×"}
                   and 785 <= x <= 900 and 345 <= y <= 435]
         coordinates = [tuple(map(int, match.groups())) for text, _, y in tokens if 625 <= y <= 735
@@ -2155,6 +2157,13 @@ class Sweeper:
         if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
             return None
         land = self.r.centered_land_details(frame)
+        if land == (None, None):
+            frame = self.wait_for(lambda image: self.search_scene(image) == "map"
+                                  and self.r.world_map_menu_visible(image)
+                                  and self.r.centered_land_details(image) != (None, None), limit=4)
+            if frame is None:
+                return None
+            land = self.r.centered_land_details(frame)
         if land is not None:
             coordinates, close = land
             if close is None or not self.local_scope_allows(coordinates):
@@ -3808,7 +3817,6 @@ class Sweeper:
             self.finished_once, self.exit_code = True, 1
             return
         if marches:
-            oldest = min(marches, key=lambda march: march["eta_at"])
             next_order = min(marches, key=self.report_due_at)
             quick = not self.once and self.concurrency() != 1
             if self.check_due_report(next_order, quick=quick):
@@ -3831,7 +3839,7 @@ class Sweeper:
             state = limit or "waiting for confirmed marches"
             self.report(f"{state}; next completion observation in {wait_seconds:.0f}s" if next_check is not None else
                         f"{state}; exact battle receipt unavailable")
-            if next_check is None or ((self.once or limit) and self.now() > oldest["eta_at"] + 120):
+            if next_check is None or ((self.once or limit) and self.now() > next_order["eta_at"] + 120):
                 self.finished_once, self.exit_code = True, 1
             else:
                 self.nap_until_work(max(1, min(30, wait_seconds)))
@@ -3864,10 +3872,16 @@ class Sweeper:
             return
 
         if self.home_coordinates is None:
+            upper = max(rule["max_level"] for rule in rules)
             with self.watch_screen("home search origin", 14):
-                if self.open_home_search(max(rule["max_level"] for rule in rules)) is None:
-                    reason = self.home_search_issue or "home search origin could not be verified"
-                    self.report(reason)
+                if self.local_home is None:
+                    opened = self.open_home_search(upper)
+                    issue = self.home_search_issue
+                else:
+                    opened = self.open_local_search(upper, home=self.local_home, owner=self.local_owner)
+                    issue = self.local_search_issue
+                if opened is None:
+                    self.report(issue or "home search origin could not be verified")
                     self.nap_until_work(15)
                     return
         self.search_issue = None
@@ -4289,8 +4303,15 @@ class Sweeper:
     def run_local(self, owner, home):
         self.reload()
         self.action_allowed()
-        if not self.rules() or self.maintenance.pending:
-            self.report("local sweep start requires configured commanders and no unresolved maintenance")
+        if not self.rules():
+            self.report("local sweep start requires configured commanders")
+            return 1
+        pending_maintenance = self.maintenance.pending
+        if pending_maintenance and (
+                not self.maintenance_driver or self.once or pending_maintenance["binding"] != self.binding
+                or pending_maintenance["kind"] not in self.maintenance_driver.kinds
+                or pending_maintenance["session_id"] != self.plan.get("session_id")):
+            self.report("local startup requires the original maintenance session, adapter and emulator")
             return 1
         self.local_owner = owner
         orders = [order for order in [self.journal["pending"], *self.journal["marches"]] if order]
@@ -4301,7 +4322,7 @@ class Sweeper:
                     or (pending and pending.get("session_id") != session_id)):
                 self.report("existing sweeps belong to a different settlement or have an unresolved dispatch")
                 return 1
-            if any(order.get("session_id") != session_id for order in orders):
+            if not pending_maintenance and any(order.get("session_id") != session_id for order in orders):
                 with self.watch_screen("verify settlement before a new session", 15):
                     resumed = any(receipt.get("session_id") == session_id and receipt.get("home") == list(home)
                                   and receipt["binding"] == self.binding for receipt in self.journal["receipts"])
@@ -4321,6 +4342,9 @@ class Sweeper:
                         self.report("could not verify the settlement for a fresh sweep session")
                         return 1
             self.local_home = self.home_coordinates = home
+            return self.run_continuous()
+        if pending_maintenance:
+            self.local_home = home
             return self.run_continuous()
         upper = max(rule["max_level"] for rule in self.rules())
         with self.watch_screen("local Mobs search startup", 16):

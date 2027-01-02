@@ -115,7 +115,7 @@ class MaintenanceReplay(unittest.TestCase):
             else:
                 self.assertEqual(point, (1130, 740))
                 pending = read_object(self.path, {})["pending"]
-                self.assertEqual(pending["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+                self.assertEqual(pending["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
                 self.assertEqual(pending["spend"], {"grain": 218})
                 self.scene(next_frame)
 
@@ -166,7 +166,7 @@ class MaintenanceReplay(unittest.TestCase):
 
         self.bot.wait_for.side_effect = wait_for
         observed = self.driver.observe("heal", None)
-        self.assertEqual(observed["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.assertEqual(observed["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
         self.bot.tap.assert_called_once_with((820, 740))
 
     def test_restricted_healing_selects_only_allowed_rows(self):
@@ -180,7 +180,7 @@ class MaintenanceReplay(unittest.TestCase):
         with patch("maintenance_live.gold_slider_thumb", return_value=(853, 282)):
             observed = self.driver.observe("heal", None)
         self.assertEqual(observed["selection"], {"herald": 16})
-        self.assertEqual(observed["wounded"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.assertEqual(observed["wounded"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
         self.bot.swipe.assert_called_once()
         self.bot.tap.assert_not_called()
 
@@ -209,7 +209,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.read.side_effect = rows
         self.bot.swipe.side_effect = lambda *args: self.scene("draft tail")
         observed = self.driver.observe("heal", None)
-        self.assertEqual(observed["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.assertEqual(observed["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
         self.bot.tap.assert_called_once_with((820, 740))
         self.bot.swipe.assert_called_once()
 
@@ -275,7 +275,7 @@ class MaintenanceReplay(unittest.TestCase):
         observed = self.driver.observe("heal", None)
 
         self.assertIn("selection", observed, observed)
-        self.assertEqual(observed["selection"], {"guard of...": 9, "guardian": 126, "herald": 57,
+        self.assertEqual(observed["selection"], {"guard of the tower": 9, "guardian": 126, "herald": 57,
                                                  "dunedain": 13, "knight": 9})
         self.assertEqual(self.driver.prepared[1]["units"], 214)
         self.assertEqual(observed["heal_cost"], {"grain": 2292})
@@ -304,7 +304,7 @@ class MaintenanceReplay(unittest.TestCase):
             return current
 
         self.reader.treatment_footer.side_effect = footer
-        self.driver.scan_treatment = Mock(return_value=("changed quote", {"guard of...": (1, 1),
+        self.driver.scan_treatment = Mock(return_value=("changed quote", {"guard of the tower": (1, 1),
                                                     "herald": (16, 16), "dunedain": (4, 4)}))
         self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None),
                          "Select all quote changed while checking the roster")

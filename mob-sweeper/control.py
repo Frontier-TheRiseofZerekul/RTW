@@ -9,14 +9,15 @@ import sys
 import tempfile
 
 
-RUNNER_MODULES = ("capture_transport.py", "control.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
+RUNNER_FILES = ("capture_transport.py", "control.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
                   "maintenance_live.py", "maintenance_ui.py", "observer_feed.py", "policy.py", "sweeper.py",
-                  "troop_ratios.py", "troop_roster.py", "window_capture.py")
+                  "troop_catalog.py", "troop_catalog.test5.json", "troop_ratios.py", "troop_roster.py",
+                  "window_capture.py")
 
 
 def runner_source_times(folder):
     stamps = []
-    for filename in RUNNER_MODULES:
+    for filename in RUNNER_FILES:
         stat = (folder / filename).stat()
         stamps.append((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
     return stamps
@@ -34,7 +35,7 @@ def runner_source(folder, expected_revision=None):
     """Identify the loaded source and reject a dirty or superseded tracked checkout."""
     folder = Path(folder).resolve()
     source = hashlib.sha256()
-    for filename in RUNNER_MODULES:
+    for filename in RUNNER_FILES:
         source.update(filename.encode() + b"\0" + hashlib.sha256((folder / filename).read_bytes()).digest())
     revision = upstream = None
     if (folder / ".git").exists() or (folder.parent / ".git").exists():

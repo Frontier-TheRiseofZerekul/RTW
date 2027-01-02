@@ -48,7 +48,7 @@ def unique(rows):
 def troop_label(text):
     text = re.sub(r"^(?:IL\s+|(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*)(?=[A-ZÀ-Ö])", "", text.strip())
     if re.fullmatch(r"Guard of(?:\.{2,3}|…)", text, re.IGNORECASE):
-        return "guard of..."
+        return "guard of the tower"
     return troop_key(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
 
 
@@ -57,7 +57,7 @@ def treatment_command_units(troops):
     catalog = load_test5_catalog()
     total = 0
     for name, amount in troops.items():
-        key = "guard of the tower" if name == "guard of..." else troop_key(name)
+        key = troop_label(name)
         if (troop := catalog.get(key)) is None:
             return None
         total += amount * troop.command_units

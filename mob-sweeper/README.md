@@ -122,7 +122,7 @@ Troop policy supports manual allocation with `manual`, automatic fill with `auto
 
 Refill uses the same planner with verified current composition and stock and a per-session unit cap. Named and automatically selected commanders use the same rules. An automatic candidate must pass the dispatch checks to reserve a slot for refill. The apothecary planner requires known occupancy above its threshold, known costs, reserves, and spend caps. Owned speedups are optional and capped, with an inventory floor. The barracks planner uses designated queues and prioritised troop types, protects units and resources, and caps total training and resource spend. Each verified timer schedules a fresh observation of that queue. A new batch requires a fresh free-queue observation.
 
-The default is one march. A larger requested concurrency opens another slot only after the previous commander, destination and live countdown match a saved dispatch. A monitored run verified two distinct outbound marches. A lost response stays pending and blocks further sends. Training, treatment, owned treatment speedups and refill were exercised in earlier monitored tests. See [verification status](REQUIREMENTS.md).
+The default is one march. A larger requested concurrency opens another slot only after the previous commander, destination and live countdown match a saved dispatch. A monitored run verified two distinct outbound marches. A lost response stays pending and blocks further sends. A monitored run also verified one accepted treatment. Select All with the corrected weighted roster check, automatic training, refill, Gold Levy and return speedups still need live receipts. See [verification status](REQUIREMENTS.md).
 
 ### Supervised maintenance qualification
 

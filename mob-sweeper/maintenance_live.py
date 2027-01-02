@@ -10,7 +10,7 @@ from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, align_treatment_page, barracks_card, barracks_scroll_position,
     gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
-    treatment_command_units, treatment_rows, treatment_slider,
+    treatment_command_units, treatment_rows, treatment_slider, troop_label,
 )
 from policy import troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT
@@ -543,8 +543,11 @@ class GameMaintenance:
         if (not active or expected_counts.isdisjoint((active["units"], active.get("displayed_numerator")))
                 or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):
             return None
+        selection = {troop_label(troop): total for troop, total in intent["selection"].items()}
+        if None in selection or len(selection) != len(intent["selection"]):
+            return None
         result = self.scan_treatment(frame, draft=False, complete=lambda rows: {
-            troop: total for troop, (total, _) in rows.items() if total} == intent["selection"])
+            troop: total for troop, (total, _) in rows.items() if total} == selection)
         if result is None:
             return None
         job = self.busy_job(APOTHECARY, active["remaining_seconds"])
