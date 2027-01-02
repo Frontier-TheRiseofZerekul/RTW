@@ -855,6 +855,35 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.SEND])
         self.assertEqual(self.journal()["pending"]["coordinates"], [120, 340])
 
+    @unittest.skipUnless(os.getenv("RTW_COUNTDOWN_PREVIEW_FIXTURE"), "saved countdown preview was not supplied")
+    def test_saved_countdown_preview_can_commit_exactly_once(self):
+        image = s.cv2.imread(os.environ["RTW_COUNTDOWN_PREVIEW_FIXTURE"])
+        self.assertIsNotNone(image)
+        commander = "Dáin Ironfoot"
+        mob = (40, (571, 934), "Swan Knight")
+        s.write_json("plan.json", {**PLAN, "sweep": [{**PLAN["sweep"][0], "commander": commander}]})
+        self.bot.reload()
+        self.bot.r = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.bot.highlighted = s.Sweeper.highlighted
+        self.device.frame = image
+        frame = self.bot.shot()
+        self.assertEqual(self.bot.r.order_banner(frame), "evenly matched")
+        self.assertEqual(self.bot.r.encounter_difficulty(frame), "evenly matched")
+        self.assertEqual(self.bot.commit_dispatch(frame, mob, commander, 194), "pending")
+        self.assertEqual(self.bot.commit_dispatch(frame, mob, commander, 194), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(self.journal()["pending"]["coordinates"], [571, 934])
+
+    def test_preview_refusal_closes_army_order_so_the_search_cursor_can_resume(self):
+        self.device.frame = "map"
+        self.bot.select_order = lambda frame, commander, mob: frame
+        self.bot.commit_dispatch = Mock(return_value="error")
+        self.bot.leave_army_search = Mock()
+        self.assertEqual(self.bot.try_send(MOB), "error")
+        self.bot.leave_army_search.assert_called_once_with("armies")
+        self.assertEqual(self.device.taps, [s.SWEEP])
+        self.assertNotIn("pending", self.journal())
+
     def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
         before = np.zeros((360, 640, 3), dtype=np.uint8)
         moving = before.copy()
@@ -2260,7 +2289,7 @@ class OcrTests(unittest.TestCase):
 
         reader.read = read
         self.assertEqual(reader.encounter_difficulty(None), "evenly matched")
-        self.assertEqual(reads, [(470, 473, 1438, 805)])
+        self.assertEqual(reads, [(470, 473, 1438, 805), (690, 473, 1185, 542)])
         reads.clear()
         footer[0] = ("matched", 1002, 521)
         self.assertEqual(reader.encounter_difficulty(None), "evenly matched")
@@ -2268,6 +2297,32 @@ class OcrTests(unittest.TestCase):
         footer[:] = [("Not", 790, 498), ("Evenly matched", 939, 519)]
         narrow[:] = footer
         self.assertIsNone(reader.encounter_difficulty(None))
+
+    def test_countdown_does_not_mask_a_label_or_hide_a_competing_difficulty(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        timer = [("Mobkdisappears", 867, 478), ("in:02:53:141", 1033, 480)]
+        complete = [("Evenly matched", 939, 530)]
+        shared = [*timer, *complete]
+        narrow = [*timer, ("matched", 1004, 530)]
+        reader.read = lambda frame, *box: shared if box[0] == 470 else narrow
+        reader.faded_order_banner = Mock(return_value="evenly matched")
+        self.assertEqual(reader.encounter_difficulty(image), "evenly matched")
+        self.assertEqual(reader.order_banner(image), "evenly matched")
+        reader.faded_order_banner.assert_called_once_with(image)
+        for conflicting in ([("Not", 790, 498), *complete], [("Overwhelming", 931, 529)],
+                            [*complete, ("Hard", 1020, 532)], [*complete, *complete]):
+            with self.subTest(conflicting=conflicting):
+                narrow[:] = [*timer, *conflicting]
+                reader.faded_order_banner.reset_mock()
+                self.assertIsNone(reader.encounter_difficulty(image))
+                self.assertIsNone(reader.order_banner(image))
+                reader.faded_order_banner.assert_not_called()
+        shared[:] = timer
+        narrow[:] = timer
+        reader.faded_order_banner.return_value = None
+        self.assertIsNone(reader.encounter_difficulty(image))
 
     def test_focused_march_binds_destination_and_named_countdown(self):
         reader = s.Reader.__new__(s.Reader)

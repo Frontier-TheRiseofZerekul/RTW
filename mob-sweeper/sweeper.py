@@ -525,31 +525,45 @@ class Reader:
 
     def encounter_difficulty(self, im):
         if self.shared_order_ocr:
-            # Reuse the footer OCR only when it has one complete label in the banner.
-            banner = [(text, y) for text, x, y in self.order_text(im) if 690 <= x <= 1185 and 473 <= y <= 542]
-            if len(banner) == 1 and 508 <= banner[0][1] <= 531:
-                label = normalized(banner[0][0])
-                if label in VERIFIED_DIFFICULTIES:
-                    return label
+            label, conflict = self.classify_order_banner(self.order_text(im))
+            if conflict:
+                return None
+            if label is not None:
+                narrow, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
+                return label if not conflict and narrow in (None, label) else None
         return self.order_banner(im)
 
     def order_banner(self, im):
         """Read only the transient difficulty banner on the supplied frame."""
-        words = sorted(self.read(im, 690, 473, 1185, 542), key=lambda token: token[1])
-        fragment = normalized(words[0][0]) if len(words) == 1 else ""
-        incomplete = not words or (1 <= len(fragment) <= 3 and fragment not in {"no", "not", "too"})
-        if incomplete and isinstance(im, np.ndarray):
-            return self.faded_order_banner(im)
+        label, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
+        if label is not None or conflict:
+            return label
+        return self.faded_order_banner(im) if isinstance(im, np.ndarray) else None
+
+    @staticmethod
+    def classify_order_banner(tokens):
+        # The mob's countdown sits above the difficulty label in the same OCR crop.
+        words = sorted(((normalized(text), x, y) for text, x, y in tokens
+                        if 690 <= x <= 1185 and 473 <= y <= 542
+                        and not (y < 492 and re.search(r"mob\S*sapp|disapp|[0-9]{2}:[0-9]{2}:[0-9]{2}", text, re.I))),
+                       key=lambda token: token[1])
+        if not words:
+            return None, False
         if len(words) == 1:
-            label = normalized(words[0][0])
-        elif len(words) == 2:
+            label, _, y = words[0]
+            if 508 <= y <= 542:
+                if label in VERIFIED_DIFFICULTIES:
+                    return label, False
+                if (label in {"evenly", "matched"}
+                        or (1 <= len(label) <= 3 and label not in {"no", "not", "too"})):
+                    return None, False
+        if len(words) == 2:
             (left, x1, y1), (right, x2, y2) = words
-            if not (110 <= x2 - x1 <= 185 and abs(y2 - y1) <= 8):
-                return None
-            label = normalized(f"{left} {right}")
-        else:
-            return None
-        return label if label in VERIFIED_DIFFICULTIES else None
+            if 508 <= min(y1, y2) and 110 <= x2 - x1 <= 185 and abs(y2 - y1) <= 8:
+                label = f"{left} {right}"
+                if label in VERIFIED_DIFFICULTIES:
+                    return label, False
+        return None, True
 
     def faded_order_banner(self, im):
         """Recover exact text lost to the banner's transparency over the map."""
@@ -2355,9 +2369,10 @@ class Sweeper:
                         if result == "pending" and self.journal["pending"] is not None:
                             self.order_captures.append(self.capture_count - first_capture)
                             self.order_ocr_calls.append(getattr(self.r, "ocr_calls", 0) - first_ocr)
-                        if result in ("pending", "maintenance", "skip"):
+                        if result in ("pending", "maintenance"):
                             return result
-                        return "error"
+                        self.leave_army_search(im)
+                        return "skip" if result == "skip" else "error"
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
@@ -2386,7 +2401,12 @@ class Sweeper:
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
         im = self.select_order(im, name, mob)
-        return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
+        if im is None:
+            return "error"
+        result = self.commit_dispatch(im, mob, who, secs)
+        if result in ("skip", "error"):
+            self.leave_army_search(im)
+        return result
 
     def scroll_armies(self, previous_names, *, up=False):
         high, low = pt(243, 270), pt(243, 565)
