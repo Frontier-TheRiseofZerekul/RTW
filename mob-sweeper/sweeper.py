@@ -3333,7 +3333,7 @@ class Sweeper:
                 return "maintenance"
             self.leave_army_search(im)
             if blocked:
-                return "unreadable"
+                return "error"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
