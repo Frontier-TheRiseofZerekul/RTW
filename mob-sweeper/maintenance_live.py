@@ -8,7 +8,7 @@ import numpy as np
 
 from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment, treatment_grain_budget
-from maintenance_flow import LEVY_QUEUE, native_refill_enabled, proposal
+from maintenance_flow import LEVY_QUEUE, native_refill_enabled, proposal, return_job_identity
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
@@ -35,6 +35,7 @@ class GameMaintenance:
         self.treatment_frame = None
         self.treatment_pages = {}
         self.recall_intent = None
+        self.recall_receipt_is_transient = False
         self.refill_read = None
 
     def text(self, frame, label, box):
@@ -596,7 +597,7 @@ class GameMaintenance:
         offer = self.reader.recall_owned_offer(frame)
         if offer is None or offer["point"] is None or offer["remaining_seconds"] <= 0:
             return self.defer("native Recall Speed+ Use is unavailable")
-        job = {"id": f"return:{subject}", "job_id": f"return:{order['attempted_at']:.6f}",
+        job = {"id": f"return:{subject}", "job_id": return_job_identity(order),
                "state": "returning", "remaining_seconds": offer["remaining_seconds"], **expected}
         observed = self.observation(ready=True, commander=order["commander"], job=job, item=offer["item"],
                                     owned_speedups=offer["count"], item_seconds=offer["seconds"],
@@ -614,6 +615,7 @@ class GameMaintenance:
         return observed
 
     def owned_recall_receipt(self, intent):
+        self.recall_receipt_is_transient = False
         # The journal can add a receipt backoff while the original offer remains open.
         action = {key: value for key, value in intent.items() if key not in ("receipt_misses", "receipt_retry_at")}
         if self.recall_intent != action or intent.get("payment") is not None:
@@ -636,6 +638,10 @@ class GameMaintenance:
         if not adjusted(frame):
             frame = self.bot.wait_for(adjusted, limit=3)
         if accepted is None or not self.bot.is_current_frame(frame):
+            last = self.bot.last_im
+            self.recall_receipt_is_transient = (self.bot.is_current_frame(last) and self.bot.search_scene(last) == "map"
+                                                and self.reader.world_map_menu_visible(last) is True
+                                                and self.reader.overworld_modal(last) is None)
             self.bot.retain_decision_evidence("recall-survey", "owned recall item has no exact post-use receipt")
             return None
         remaining = accepted["remaining_seconds"]

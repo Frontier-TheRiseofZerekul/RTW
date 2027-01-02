@@ -42,6 +42,10 @@ def exact_job(job, state):
     return isinstance(job, dict) and name(job.get("id")) and job.get("state") == state
 
 
+def return_job_identity(order):
+    return f"return:{order['attempted_at']:.6f}"
+
+
 def fresh(observed, now):
     stamp = observed.get("observed_at") if isinstance(observed, dict) else None
     return type(stamp) in (int, float) and isfinite(stamp) and now - 5 <= stamp <= now
@@ -706,11 +710,12 @@ class MaintenanceFlow:
         atomic_json(self.path, data)
         self.data = data
 
-    def unresolved_for(self, kind, subject):
+    def unresolved_for(self, kind, subject, *, return_job=None):
         for intent in self.data["unresolved"]:
             pending_kind = intent["kind"]
-            if kind in ("refill", "recall_speedup") and pending_kind in ("refill", "recall_speedup"):
-                if normalized(intent["commander"]) == normalized(subject or ""):
+            if kind in ("refill", "recall_speedup") and kind == pending_kind:
+                if (normalized(intent["commander"]) == normalized(subject or "")
+                        and (return_job is None or intent.get("job_id") == return_job)):
                     return intent
             elif kind in ("heal", "owned_speedup") and pending_kind in ("heal", "owned_speedup"):
                 return intent
@@ -760,10 +765,10 @@ class MaintenanceFlow:
         self.save({**self.data, "unresolved": [row for row in self.data["unresolved"] if row != entry]})
         return True
 
-    def isolate_pending(self):
+    def isolate_pending(self, *, minimum_misses=2):
         """Reserve the affected action while permitting independent maintenance."""
         intent = self.pending
-        if (intent is None or intent["binding"] != self.binding or intent.get("receipt_misses", 0) < 2):
+        if (intent is None or intent["binding"] != self.binding or intent.get("receipt_misses", 0) < minimum_misses):
             return False
         self.save({**self.data, "pending": None, "unresolved": [*self.data["unresolved"], intent]})
         return True
@@ -857,7 +862,8 @@ class MaintenanceFlow:
         session = plan.get("session_id")
         if driver is None or kind not in driver.kinds or not name(session):
             return "adapter or session unavailable"
-        if self.unresolved_for(kind, subject) is not None:
+        return_job = (roster or {}).get("return_jobs", {}).get(subject) if kind == "recall_speedup" else None
+        if self.unresolved_for(kind, subject, return_job=return_job) is not None:
             return "earlier submission for this action still needs an exact receipt"
         totals = self.budget_totals(session)
         levy = plan.get("levy", {})
@@ -872,6 +878,8 @@ class MaintenanceFlow:
         observed = driver.observe(kind, subject)
         details = (proposal(kind, plan, observed, totals, subject=subject, roster=roster)
                    if fresh(observed, self.now()) else None)
+        if details is not None and return_job is not None and details["job_id"] != return_job:
+            details = None
         if details is None:
             if kind != "refill" or subject is not None:
                 fallback = getattr(driver, "unreadable_retry_seconds", 15)
@@ -934,6 +942,8 @@ class MaintenanceFlow:
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
             self.defer_pending_receipt()
+            if kind == "recall_speedup" and getattr(driver, "recall_receipt_is_transient", False) is True:
+                self.isolate_pending(minimum_misses=1)
             return "pending maintenance has no exact receipt"
         at, _ = self.deferred_check(kind, subject, observed)
         post_speedup = None

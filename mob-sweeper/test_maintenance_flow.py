@@ -113,6 +113,26 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(healer.inputs, ["heal"])
         self.assertEqual(self.journal().data["unresolved"], [attempted])
 
+    def test_an_unverified_item_use_reserves_only_its_exact_return_job(self):
+        plan = {**PLAN, "selection": {"include": ["Isildur"]}, "recall_speedups": {"enabled": True}}
+        job = {"id": "return:isildur", "job_id": "return:old", "state": "returning", "remaining_seconds": 180,
+               "origin": [120, 340], "destination": [500, 600]}
+        item = "Recall Speed+ (5 minutes)"
+        preview = {"ready": True, "job": job, "item": item, "commander": "Isildur", "owned_speedups": 9,
+                   "item_seconds": 300, "eligible_items": {item: {"count": 9, "seconds": 300}},
+                   "gem_cost": 0, "uses_owned_item": True}
+        old = FixtureDriver(self, "recall_speedup", preview, None)
+        flow = self.journal()
+        flow.step("recall_speedup", plan, "rev", old, lambda: None, subject="isildur")
+        self.clock += 45
+        flow.reconcile(old)
+        self.assertTrue(flow.isolate_pending())
+        restarted = self.journal()
+        self.assertIsNotNone(restarted.unresolved_for("recall_speedup", "isildur", return_job="return:old"))
+        self.assertIsNone(restarted.unresolved_for("recall_speedup", "isildur", return_job="return:new"))
+        self.assertIsNone(restarted.unresolved_for("refill", "isildur"))
+        self.assertEqual(restarted.budget_totals("test")["recall_speedups"], 1)
+
     def test_guardian_alias_cannot_bypass_refill_floors_or_split_stock(self):
         config = {"session_id": "test", "selection": {"include": ["Dáin Ironfoot"]},
                   "troops": {"manual": {"Guardians": 6600}},

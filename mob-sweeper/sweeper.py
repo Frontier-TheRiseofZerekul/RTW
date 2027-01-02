@@ -31,7 +31,7 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 
 import cv2, numpy as np
 from emulator import Device
-from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled
+from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
 from navigation import NavigationView, conscript_discard, modal_title, recognized_recovery_transition
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
@@ -4873,9 +4873,11 @@ class Sweeper:
                 return True
         return False
 
-    def current_return_routes(self):
+    def current_return_routes(self, orders=None):
+        if orders is None:
+            orders = self.current_return_orders()
         return {name: {"origin": order["coordinates"], "destination": order["home"]}
-                for name, order in self.current_return_orders().items()}
+                for name, order in orders.items()}
 
     def current_return_orders(self):
         """Look for recent completion evidence, then require the adapter to read the live return."""
@@ -5040,8 +5042,10 @@ class Sweeper:
         if self.status_tasks is None:
             return "Awaiting observation", "Waiting for the scheduler to check this action", {}
         subjects = [subject or "" for action, subject in self.status_tasks if action == kind]
+        return_jobs = ({name: return_job_identity(order) for name, order in self.current_return_orders().items()}
+                       if kind == "recall_speedup" else {})
         blocked = {subject or "Last check": "Earlier submission has no exact receipt"
-                   for subject in subjects if self.maintenance.unresolved_for(kind, subject)}
+                   for subject in subjects if self.maintenance.unresolved_for(kind, subject, return_job=return_jobs.get(subject))}
         if subjects and len(blocked) == len(subjects):
             return "Pending verification", "Earlier submission reserved this action", blocked
         subjects = [subject for subject in subjects if (subject or "Last check") not in blocked]
@@ -5106,13 +5110,16 @@ class Sweeper:
             return True
 
         roster = self.maintenance_roster()
-        roster["return_routes"] = self.current_return_routes() if "recall_speedup" in kinds else {}
+        returns = self.current_return_orders() if "recall_speedup" in kinds else {}
+        roster["return_routes"] = self.current_return_routes(returns)
+        roster["return_jobs"] = {name: return_job_identity(order) for name, order in returns.items()}
         subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
                     "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
                     "recall_speedup": sorted(roster["return_routes"]), "levy": (None,)}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
         self.status_tasks = tasks
-        tasks = [task for task in tasks if self.maintenance.unresolved_for(*task) is None]
+        tasks = [(kind, subject) for kind, subject in tasks if self.maintenance.unresolved_for(
+            kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None]
 
         def due(task):
             return self.maintenance.next_check(session_id, self.revision, *task).get("at", 0)
@@ -5620,7 +5627,7 @@ class Sweeper:
 
             session_id = self.plan.get("session_id")
             if any(recall_rules(recall, order["commander"])["instant"]
-                   and not self.maintenance.unresolved_for("recall_speedup", subject)
+                   and not self.maintenance.unresolved_for("recall_speedup", subject, return_job=return_job_identity(order))
                    and self.now() >= self.maintenance.next_check(session_id, self.revision, "recall_speedup", subject).get("at", 0)
                    for subject, order in self.current_return_orders().items()):
                 if self.idle_maintenance(only="recall_speedup"):
