@@ -1318,6 +1318,8 @@ class GameMaintenance:
                     "queue_snapshot": snapshot}
         quantity = quantities[troop] if remaining is None else min(quantities[troop], remaining)
         anchor = reserve_near(self.reader.read(panel, 95, 100, 1395, 573), card["position"], card["stock"])
+        self.bot.annotate_decision_frame(panel, "conscript_selector", troop=troop, reserve=card["stock"],
+                                         roster_position=card["position"], selector_position=anchor)
         if card["training"] is not None:
             return self.defer(f"{troop} already has a training batch", 180)
         if anchor is None:

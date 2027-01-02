@@ -316,16 +316,18 @@ def training_quote(tokens, frame, point, *, read_line=None):
 
 
 def reserve_near(tokens, position, expected):
-    """Bind a Conscript slider to the named Barracks card's position and exact reserve."""
+    """Locate the exact reserve when switching views shifts the troop carousel."""
     matches = []
     for text, x, y in tokens:
-        if text.strip() != "Reserves" or abs(x - position[0]) > 100:
+        if text.strip() != "Reserves":
             continue
         amount = unique([count(value) for value, tx, ty in tokens if 44 <= tx - x <= 155 and abs(ty - y) <= 11
                          and re.fullmatch(NUMBER, value.strip())])
         if amount == expected:
             matches.append((x, y))
-    return unique(matches)
+    if len(matches) <= 1:
+        return unique(matches)
+    return unique([point for point in matches if abs(point[0] - position[0]) <= 100])
 
 
 def barracks_card(tokens, troop):

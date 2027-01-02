@@ -819,9 +819,10 @@ class MaintenanceReplay(unittest.TestCase):
                 amount = "5,482 +0/300" if frame == "barracks receipt" else "5,482"
                 return [("Guardian", 347, 444), (amount, 391, 474)]
             if frame in ("ready", "training") and box == (95, 100, 1395, 573):
-                return [("Reserves", 393, 456), ("5,482", 519, 455)]
+                return [("Reserves", 535, 392), ("5,482", 661, 391),
+                        ("Reserves", 279, 221), ("2", 421, 221)]
             if frame == "training":
-                return [("+0/300", 472, 400), ("00:06:55", 425, 422)]
+                return [("+0/300", 615, 340), ("00:06:55", 568, 359)]
             return []
 
         states = {"ready": IDLE, "draft": {**IDLE, "empty_draft": None, "draft": {
@@ -833,7 +834,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.driver.title = Mock(side_effect=lambda frame, title: frame == "barracks receipt" and title == "Barracks")
 
         def select_batch(*args):
-            self.assertEqual(args, ("ready", "upper_left", (393, 456), 300))
+            self.assertEqual(args, ("ready", "upper_left", (535, 392), 300))
             self.scene("draft")
             return "draft"
 
