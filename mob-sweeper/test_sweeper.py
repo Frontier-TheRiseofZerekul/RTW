@@ -1354,9 +1354,18 @@ class SweepTests(unittest.TestCase):
 
         self.now, self.device.frame = TIME + 102, "search return"
         self.bot.shot()
+        with patch.object(self.bot, "workflow_checkpoint", side_effect=s.WorkflowRecheck("verify after idle")):
+            with self.assertRaises(s.WorkflowRecheck):
+                self.bot.check_due_report(order, quick=True)
+        self.assertNotIn(order["attempted_at"], self.bot.return_rail_reveals)
+        self.assertEqual(self.device.taps, [s.SEND])
+
+        self.now += 3
+        self.bot.shot()
         self.assertTrue(self.bot.check_due_report(order, quick=True))
         exact = self.bot.check_reports.call_args.args[0]
         self.assertEqual((exact["commander"], exact["coordinates"]), (order["commander"], order["coordinates"]))
+        self.assertIn(order["attempted_at"], self.bot.return_rail_reveals)
         self.assertEqual(self.device.taps, [s.SEND, s.pt(900, 560), s.pt(58, 445)])
 
         self.now, self.device.frame = TIME + 108, "search return"
@@ -5322,6 +5331,33 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.report_return_shortcut("previous map", order))
         self.assertEqual(self.bot.report_return_shortcut(frame, order), 527)
         self.assertEqual(self.device.taps, [])
+
+    def test_workflow_recheck_before_return_focus_does_not_consume_the_only_tap(self):
+        self.device.frame = "map"
+        frame = self.bot.shot()
+        order = {"commander": "Balin", "binding": self.bot.binding, "attempted_at": TIME - 110,
+                 "eta_at": TIME - 1, "shortcut_portrait": [50] * 75, "report_badge_before": 5}
+        self.reader.report_badge = Mock(return_value=6)
+        self.reader.matching_return_shortcut = Mock(return_value=527)
+        self.reader.march_rail_activity = Mock(return_value=((527, 30, "returning_victory"),))
+        self.reader.current_sweep_finished = lambda image, _: image == "bound return"
+        self.bot.search_scene = Mock(return_value="map")
+
+        with patch.object(self.bot, "workflow_checkpoint", side_effect=s.WorkflowRecheck("verify after idle")):
+            with self.assertRaises(s.WorkflowRecheck):
+                self.bot.focus_due_return(frame, order)
+        self.assertEqual(self.device.taps, [])
+        self.assertNotIn(order["attempted_at"], self.bot.focused_return_orders)
+
+        def select(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "bound return"
+
+        self.device.tap = select
+        self.assertEqual(self.bot.focus_due_return(self.bot.shot(), order), "bound return")
+        self.assertIn(order["attempted_at"], self.bot.focused_return_orders)
+        self.assertIsNone(self.bot.focus_due_return(self.bot.shot(), order))
+        self.assertEqual(self.device.taps, [s.pt(58, 527)])
 
     def test_verified_draw_rail_schedules_next_round_and_leaves_other_army_ready(self):
         self.assertEqual(self.commit(), "pending")

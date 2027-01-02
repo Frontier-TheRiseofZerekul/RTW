@@ -5786,13 +5786,16 @@ class Sweeper:
         if row is None:
             return None
         focused = self.early_return_focus if self.now() < self.sweep_completion_eta(order) else self.focused_return_orders
-        focused.add(order["attempted_at"])
+        previous_input = self.previous_input
         try:
             with self.watch_screen("check current sweep return", 6):
                 self.tap(pt(58, row), verified_frame=frame)
                 return self.wait_for(lambda image: self.r.current_sweep_finished(image, order), limit=3)
         except ScreenStalled:
             return None
+        finally:
+            if self.previous_input != previous_input:
+                focused.add(order["attempted_at"])
 
     def observed_return(self, frame, order):
         read_completion = getattr(self.r, "current_sweep_finished", None)
@@ -5830,12 +5833,15 @@ class Sweeper:
                     badge = self.r.report_badge(frame)
                     if badge is not None and badge > baseline:
                         # Mobs covers the rail. Reveal it once for this due order, then verify the same return.
-                        self.return_rail_reveals.add(key)
+                        previous_input = self.previous_input
                         try:
                             with self.watch_screen("reveal rail for due sweep return", 5):
                                 frame = self.leave_known_screen(frame)
                         except ScreenStalled:
                             frame = None
+                        finally:
+                            if self.previous_input != previous_input:
+                                self.return_rail_reveals.add(key)
                         if frame is None:
                             return False
                         if self.observed_return(frame, order):
