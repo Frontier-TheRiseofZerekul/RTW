@@ -1131,6 +1131,9 @@ class ScreenStalled(RuntimeError):
 
 
 class Sweeper:
+    jpeg_first_order = False
+    order_frame_binding = None
+
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
                  monotonic=time.monotonic, maintenance_driver=None):
         self.d, self.r, self.cfg, self.now, self._sleep = dev, reader, cfg, clock, sleep
@@ -1273,7 +1276,12 @@ class Sweeper:
         raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
 
     def is_current_frame(self, frame):
-        return frame is not None and self.frame_current and frame is self.last_im
+        if frame is None or not self.frame_current or frame is not self.last_im:
+            return False
+        if self.order_frame_binding is None:
+            return True
+        binding, received_at = self.order_frame_binding
+        return self.d.raw_supported and binding == self.order_device_binding() and self.monotonic() - received_at <= 1.5
 
     def input(self, operation, *args, ready=None, mutation=False, verified_frame=None):
         if ready is None:
@@ -1380,14 +1388,20 @@ class Sweeper:
     def shot(self):
         self.check_dwell()
         start = self.monotonic()
-        self.last_im = recognition_frame(self.d.shot(), self.cfg.get("ocr_width"))
+        self.order_frame_binding = None
+        image = self.d.shot()
+        return self.record_frame(image, start, getattr(self.d, "capture_transport_ms", None),
+                                 getattr(self.d, "capture_decode_ms", None))
+
+    def record_frame(self, image, start, transport_ms, decode_ms):
+        self.last_im = recognition_frame(image, self.cfg.get("ocr_width"))
         self.last_frame_at = self.now()
         self.frame_current = True
         self.capture_seconds += self.monotonic() - start
         self.capture_count += 1
-        if hasattr(self.d, "capture_transport_ms"):
-            self.capture_transport_ms.append(self.d.capture_transport_ms)
-            self.capture_decode_ms.append(self.d.capture_decode_ms)
+        if transport_ms is not None:
+            self.capture_transport_ms.append(transport_ms)
+            self.capture_decode_ms.append(decode_ms)
         if self.observer:
             self.observer.capture(self.trace_epoch + self.capture_count, self.last_im,
                                   at=self.last_frame_at, after_input=self.input_awaiting_capture,
@@ -2362,7 +2376,13 @@ class Sweeper:
                     im = self.last_im
                     continue
                 im = selected
-                preview = self.fast_preview_for(im, mob, row)
+                if self.order_frame_binding is not None:
+                    current_rows = [current for current in self.visible_army_rows(im)
+                                    if self.highlighted(im, current["y"])]
+                    if len(current_rows) != 1 or normalized(current_rows[0]["name"]) != name:
+                        return "unreadable"
+                    row = current_rows[0]
+                preview = None if self.order_frame_binding is not None else self.fast_preview_for(im, mob, row)
                 if preview:
                     ok, secs, cost = True, preview["seconds"], preview["cost"]
                 else:
@@ -2493,6 +2513,60 @@ class Sweeper:
             return preview
         return None
 
+    def order_device_binding(self):
+        device = self.d
+        return (device.serial, device.package, device.display, device.capture_id, device.w, device.h,
+                device.input_generation)
+
+    def first_order_frame(self, binding, observe):
+        from capture_transport import live_screenshot_routes
+        from subprocess import TimeoutExpired
+
+        def check_binding():
+            self.action_allowed()
+            self.check_dwell()
+            if not self.d.raw_supported or self.order_device_binding() != binding:
+                raise ControlChanged("Army selection capture source or input generation changed")
+
+        check_binding()
+        start = self.monotonic()
+        request, decode = live_screenshot_routes(self.d)["jpeg"]
+        try:
+            payload = request(1.5)
+            received = self.monotonic()
+            image = decode(payload)
+        except (TimeoutExpired, OSError, cv2.error):
+            image = None
+        check_binding()
+        if image is not None and image.shape == (binding[5], binding[4], 3):
+            decoded = self.monotonic()
+            self.order_frame_binding = (binding, decoded)
+            frame = self.record_frame(image, start, (received - start) * 1000, (decoded - received) * 1000)
+            state = observe(frame, authoritative=True)
+            self.observe_event("order_capture", format="jpeg", state=state, input_generation=binding[-1])
+            if state == "ready":
+                if self.is_current_frame(frame):
+                    return frame
+                self.observe_event("order_capture", format="jpeg", state="expired", input_generation=binding[-1])
+            elif state not in ("unreadable", "identity_unreadable", "pending", "difficulty_unreadable"):
+                self.frame_current = False
+                return None
+        else:
+            self.observe_event("order_capture", format="jpeg", state="unavailable", input_generation=binding[-1],
+                               elapsed_ms=(self.monotonic() - start) * 1000)
+
+        # Raw gets its own full validation. Fields from the first image are never carried forward.
+        check_binding()
+        frame = self.shot()
+        check_binding()
+        self.order_frame_binding = (binding, self.monotonic())
+        state = observe(frame, authoritative=True)
+        self.observe_event("order_capture", format="raw", state=state, input_generation=binding[-1])
+        if state != "ready" or not self.is_current_frame(frame):
+            self.frame_current = False
+            return None
+        return frame
+
     def select_order(self, frame, commander, mob):
         if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
@@ -2503,7 +2577,7 @@ class Sweeper:
         read_location = getattr(self.r, "sweep_location", None)
         fast_location = getattr(self.r, "fast_sweep_location", None)
 
-        def observe(im):
+        def observe(im, *, authoritative=False):
             nonlocal reason, names
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
@@ -2519,7 +2593,7 @@ class Sweeper:
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
-            if self.fast_preview_for(im, mob, selected[0]):
+            if not authoritative and self.fast_preview_for(im, mob, selected[0]):
                 return "ready"
             target = self.r.sweep_target(im)
             if target is None:
@@ -2532,10 +2606,21 @@ class Sweeper:
             if seconds is None or cost is None:
                 reason = "march timer or stamina quote unreadable"
                 return "pending"
+            if authoritative:
+                row = selected[0]
+                if not can_send or row["stamina"] is None or row["power"] is None:
+                    reason = "selected order is still unreadable"
+                    return "pending"
+                if not 0 < cost <= row["stamina"] or row["power"] <= 0:
+                    reason = "selected army cannot afford the order"
+                    return "unavailable"
             if can_send:
                 # All fields, including the transient banner, come from this one capture.
                 difficulty = self.r.encounter_difficulty(im)
                 banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
+                if authoritative and banner is not None and banner != difficulty:
+                    reason = "difficulty readers disagree on the displayed quote"
+                    return "difficulty_conflict"
                 if difficulty is None or (banner is not None and difficulty != banner):
                     reason = "difficulty banner unreadable on the displayed quote"
                     return "difficulty_unreadable"
@@ -2551,9 +2636,17 @@ class Sweeper:
             self.log(f"Army selection stopped for {commander}: {reason}")
             return None
         previous_highlight = names
-        if state not in ("pending", "identity_unreadable") and not self.tap_army_row(frame, commander):
-            self.log(f"Army selection stopped for {commander}: exact visible row could not be matched")
-            return None
+        if state not in ("pending", "identity_unreadable"):
+            if self.jpeg_first_order:
+                binding = self.order_device_binding()
+            if not self.tap_army_row(frame, commander):
+                self.log(f"Army selection stopped for {commander}: exact visible row could not be matched")
+                return None
+            if self.jpeg_first_order:
+                current = self.first_order_frame((*binding[:-1], binding[-1] + 1), observe)
+                if current is None:
+                    self.log(f"Army selection stopped for {commander}: {reason}")
+                return current
         resolved = "unreadable"
         samples = 0
 
@@ -3760,6 +3853,8 @@ def main(argv=None):
     parser.add_argument("--window-runner-root", help="Absolute canonical RTW1 mob-sweeper directory for the window checkpoint")
     modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
+    parser.add_argument("--jpeg-first-order", action="store_true",
+                        help="Supervised --once trial of one native JPEG immediately after an army row tap")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -3768,6 +3863,8 @@ def main(argv=None):
     parser.add_argument("--live-maintenance", action="store_true",
                         help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
     args = parser.parse_args(argv)
+    if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
+        parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
@@ -3818,11 +3915,32 @@ def main(argv=None):
             print("Connecting to the emulator for a read-only screen check...", flush=True)
             check(Device(cfg), Reader(), cfg.get("ocr_width"))
             return 0
-        with runner_lock(P("runner.lock")):
+        if args.jpeg_first_order:
+            from capture_transport import check_capture_endpoint
+            from window_capture import canonical_runner_files
+
+            lock_path, _ = canonical_runner_files(HERE, HERE)
+        else:
+            lock_path = P("runner.lock")
+        with runner_lock(lock_path, existing=args.jpeg_first_order):
+            if args.jpeg_first_order:
+                cfg = load_config()
+                check_capture_endpoint(cfg.get("adb_serial"), cfg.get("adb_server_port"))
+                adb = cfg.get("adb_path", "")
+                if (cfg.get("capture_mode") != "raw" or not cfg.get("package")
+                        or not os.path.isabs(adb) or not os.path.isfile(adb)):
+                    raise ValueError("JPEG qualification requires a pinned raw device and game package")
             print("Connecting to the emulator and loading local text recognition...", flush=True)
             dev = Device(cfg)
+            if args.jpeg_first_order and (
+                not dev.raw_supported or dev.serial != cfg["adb_serial"] or dev.package != cfg["package"]
+                or not os.path.samefile(dev.adb, adb)
+                or (cfg.get("display_id") is not None and dev.display != cfg["display_id"])
+            ):
+                raise ValueError("JPEG qualification could not verify the configured raw device")
             reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"])
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
+            bot.jpeg_first_order = args.jpeg_first_order
             if args.live_maintenance:
                 from maintenance_live import GameMaintenance
 

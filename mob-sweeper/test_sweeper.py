@@ -938,6 +938,139 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.SWEEP])
         self.assertNotIn("pending", self.journal())
 
+    def prepare_jpeg_order_capture(self):
+        before, jpeg, raw = (np.full((90, 160, 3), value, dtype=np.uint8) for value in (25, 50, 75))
+        self.device.frame = before
+        self.device.shot = Mock(side_effect=lambda: self.device.frame)
+        self.device.capture_id, self.device.raw_supported = (None,), True
+        self.device.w, self.device.h, self.device.input_generation = 160, 90, 0
+        self.bot.jpeg_first_order = True
+        self.bot.is_army_screen = lambda frame: True
+        self.bot.highlighted = lambda frame, y: frame is not before and y == ROW["y"]
+        self.reader.sweep_target = Mock(return_value=self.reader.target)
+        self.reader.order = Mock(return_value=self.reader.order_data)
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.input_generation += 1
+            self.device.frame = raw
+
+        self.device.tap = tap
+        request = Mock(return_value=b"test jpeg")
+        routes = {"jpeg": (request, Mock(return_value=jpeg))}
+        return self.bot.shot(), jpeg, raw, request, routes
+
+    def test_jpeg_order_uses_only_first_complete_frame_and_has_no_raw_recapture(self):
+        first, jpeg, _, request, routes = self.prepare_jpeg_order_capture()
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            selected = self.bot.select_order(first, ROW["name"], MOB)
+        self.assertIs(selected, jpeg)
+        request.assert_called_once_with(1.5)
+        self.device.shot.assert_called_once()
+        self.assertEqual(self.bot.commit_dispatch(selected, MOB, ROW["name"], 279), "pending")
+        self.assertEqual(self.device.taps, [self.bot.army_row_point(ROW), s.SEND])
+        self.assertFalse(self.bot.is_current_frame(selected))
+
+    def test_incomplete_jpeg_uses_only_independently_verified_raw_quote(self):
+        first, jpeg, raw, request, routes = self.prepare_jpeg_order_capture()
+        self.reader.order.side_effect = lambda frame: (True, 279, None) if frame is jpeg else (True, 271, 18)
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            selected = self.bot.select_order(first, ROW["name"], MOB)
+        request.assert_called_once()
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertIs(selected, raw)
+        self.assertFalse(self.bot.is_current_frame(jpeg))
+        self.assertEqual(self.bot.commit_dispatch(raw, MOB, ROW["name"], 271), "pending")
+        self.assertEqual(self.journal()["pending"]["cost"], 18)
+        self.assertEqual(self.journal()["pending"]["march_seconds"], 271)
+
+    def test_conflicting_jpeg_identity_or_difficulty_never_tries_raw_or_send(self):
+        for conflict in ("target", "commander", "difficulty"):
+            with self.subTest(conflict=conflict):
+                first, jpeg, _, request, routes = self.prepare_jpeg_order_capture()
+                if conflict == "target":
+                    self.reader.sweep_target.side_effect = lambda _: (40, [121, 340])
+                elif conflict == "commander":
+                    self.reader.armies = lambda frame: [{**ROW, "name": "Balin"}] if frame is jpeg else [ROW]
+                else:
+                    self.reader.armies = lambda frame: [ROW]
+                    self.reader.order_banner = lambda frame: "easy"
+                with patch("capture_transport.live_screenshot_routes", return_value=routes):
+                    self.assertIsNone(self.bot.select_order(first, ROW["name"], MOB))
+                request.assert_called_once()
+                self.device.shot.assert_called_once()
+                self.assertFalse(self.bot.is_current_frame(jpeg))
+                self.assertNotIn(s.SEND, self.device.taps)
+                self.assertNotIn("pending", self.journal())
+
+    def test_jpeg_generation_change_cannot_fall_back_to_raw(self):
+        first, _, _, request, routes = self.prepare_jpeg_order_capture()
+
+        def changed(_timeout):
+            self.device.input_generation += 1
+            return b"test jpeg"
+
+        request.side_effect = changed
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            with self.assertRaisesRegex(ControlChanged, "input generation changed"):
+                self.bot.select_order(first, ROW["name"], MOB)
+        self.device.shot.assert_called_once()
+        self.assertNotIn("pending", self.journal())
+
+    def test_raw_fallback_cannot_change_the_bound_display(self):
+        first, _, _, request, routes = self.prepare_jpeg_order_capture()
+        request.side_effect = subprocess.TimeoutExpired("fixture", 1.5)
+
+        def capture():
+            self.device.capture_id = ("42",)
+            return self.device.frame
+
+        self.device.shot.side_effect = capture
+        with patch("capture_transport.live_screenshot_routes", return_value=routes):
+            with self.assertRaisesRegex(ControlChanged, "capture source"):
+                self.bot.select_order(first, ROW["name"], MOB)
+        self.assertNotIn("pending", self.journal())
+
+    def test_jpeg_or_raw_order_expires_before_dispatch(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                first, _, _, request, routes = self.prepare_jpeg_order_capture()
+                if fallback:
+                    request.side_effect = subprocess.TimeoutExpired("fixture", 1.5)
+                with patch("capture_transport.live_screenshot_routes", return_value=routes):
+                    selected = self.bot.select_order(first, ROW["name"], MOB)
+                self.assertTrue(self.bot.is_current_frame(selected))
+                self.now += 1.6
+                self.assertEqual(self.bot.commit_dispatch(selected, MOB, ROW["name"], 279), "error")
+                self.assertNotIn(s.SEND, self.device.taps)
+                self.assertNotIn("pending", self.journal())
+
+    @unittest.skipUnless(os.getenv("RTW_Q14_JPEG_FIXTURE"), "native Q14 Army Order JPEG was not supplied")
+    def test_actual_native_jpeg_selected_from_normal_entry_uses_exact_guarded_order(self):
+        payload = Path(os.environ["RTW_Q14_JPEG_FIXTURE"]).read_bytes()
+        image = s.cv2.imread(os.environ["RTW_Q14_JPEG_FIXTURE"])
+        self.assertIsNotNone(image)
+        self.prepare_jpeg_order_capture()
+        self.device.frame = image
+        self.device.h, self.device.w = image.shape[:2]
+        self.device.sh = Mock(return_value=payload)
+        self.bot.r = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.bot.cfg = {**s.CONFIG, "ocr_width": 1920}
+        self.bot.is_army_screen = s.Sweeper.is_army_screen.__get__(self.bot)
+        commander, mob = "Dáin Ironfoot", (40, (571, 934), "Swan Knight")
+        s.write_json("plan.json", {**PLAN, "sweep": [{**PLAN["sweep"][0], "commander": commander}]})
+        self.bot.reload()
+        initial = self.bot.shot()
+        self.bot.highlighted = lambda frame, y: frame is not initial and s.Sweeper.highlighted(frame, y)
+        selected = self.bot.select_order(initial, commander, mob)
+        self.assertIsNotNone(selected)
+        self.device.sh.assert_called_once_with("screencap -j", timeout=1.5)
+        self.assertEqual(self.device.shot.call_count, 2)  # Synthetic initial setup plus the pre-selection image.
+        self.assertEqual(self.bot.commit_dispatch(selected, mob, commander, 194), "pending")
+        self.assertEqual(len(self.device.taps), 2)
+        self.assertEqual(self.device.taps[-1], s.SEND)
+        self.assertEqual(self.journal()["pending"]["difficulty"], "evenly matched")
+
     def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
         before = np.zeros((360, 640, 3), dtype=np.uint8)
         moving = before.copy()
