@@ -1,6 +1,9 @@
 """Measure read-only capture and recognition on a live panel or saved order fixture."""
 import argparse
 import json
+import re
+import socket
+import struct
 from time import perf_counter_ns
 
 import cv2
@@ -53,6 +56,96 @@ def benchmark(config, samples, screen, threads=None, fast_scene=True):
             "ocr_calls": reader.ocr_calls - warmup_calls, "exact_crop_cache_hits": reader.ocr_cache_hits - warmup_hits,
             "timings": {stage: {key: value for key, value in Sweeper.sample_summary(values).items()
                                 if key != "over_50_ms"} for stage, values in readings.items()}}
+
+
+def receive_exact(stream, destination):
+    remaining = memoryview(destination)
+    while remaining:
+        count = stream.recv_into(remaining)
+        if count == 0:
+            raise ValueError("ADB closed the raw capture before the expected byte count")
+        remaining = remaining[count:]
+
+
+def check_capture_endpoint(serial, port):
+    if not isinstance(serial, str) or not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", serial):
+        raise ValueError("Raw transport comparison requires an explicit 127.0.0.1 ADB serial")
+    if not 1 <= int(serial.rsplit(":", 1)[1]) <= 65535:
+        raise ValueError("The ADB serial port is out of range")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Raw transport comparison requires an explicit adb_server_port")
+
+
+def raw_loopback_capture(serial, port, width, height, display_id):
+    """Receive raw screencap through the existing ADB server without launching a client."""
+    check_capture_endpoint(serial, port)
+    if not 0 < width <= 8192 or not 0 < height <= 8192:
+        raise ValueError("Expected capture dimensions are out of range")
+    if display_id is not None and not re.fullmatch(r"[0-9]{1,20}", str(display_id)):
+        raise ValueError("Invalid screencap display ID")
+    display = "" if display_id is None else f" -d {display_id}"
+    requests = (f"host:transport:{serial}", f"exec:screencap{display}")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        status = bytearray(4)
+        for request in requests:
+            message = request.encode("ascii")
+            stream.sendall(f"{len(message):04x}".encode("ascii") + message)
+            receive_exact(stream, status)
+            if status != b"OKAY":
+                raise ValueError("ADB rejected the explicit device or raw screenshot request")
+        header = bytearray(16)
+        receive_exact(stream, header)
+        observed_width, observed_height, pixel_format, _ = struct.unpack("<IIII", header)
+        if (observed_width, observed_height, pixel_format) != (width, height, 1):
+            raise ValueError("ADB returned a different frame size or pixel format")
+        frame = bytearray(16 + width * height * 4)
+        frame[:16] = header
+        receive_exact(stream, memoryview(frame)[16:])
+        if stream.recv(1):
+            raise ValueError("ADB sent unexpected trailing bytes after the raw frame")
+    return frame
+
+
+def compare_raw_transport(config, samples, screen, threads=None, fast_scene=True):
+    serial, port = config.get("adb_serial"), config.get("adb_server_port")
+    check_capture_endpoint(serial, port)
+    device = Device({**config, "capture_mode": "raw"})
+    if not device.raw_supported:
+        raise ValueError("The configured Android display did not supply supported raw RGBA")
+    width, height, display_id = device.w, device.h, device.capture_id[0]
+    display = "" if display_id is None else f" -d {display_id}"
+    captures = {"cli": lambda: device.sh(f"screencap{display}", timeout=5),
+                "loopback": lambda: raw_loopback_capture(serial, port, width, height, display_id)}
+    readers = {route: Reader(inference_threads=threads, fast_scene=fast_scene) for route in captures}
+    timings = {route: {name: [] for name in ("transport", "decode", "capture_to_decision")} for route in captures}
+    expected = None
+    for sample in range(samples + 1):
+        routes = tuple(captures) if sample % 2 == 0 else tuple(reversed(captures))
+        for route in routes:
+            reader = readers[route]
+            reader.invalidate()
+            start = perf_counter_ns()
+            raw = captures[route]()
+            received = perf_counter_ns()
+            image = Device.decode_raw(raw)
+            decoded = perf_counter_ns()
+            if image is None or image.shape[:2] != (height, width):
+                raise ValueError(f"{route} did not return the expected raw image")
+            frame = recognition_frame(image, config.get("ocr_width"))
+            observation = recognize(reader, frame, screen)
+            decided = perf_counter_ns()
+            if expected is None:
+                expected = observation
+            elif observation != expected:
+                raise ValueError("Capture routes disagreed on screen evidence or the screen changed")
+            if sample:
+                timings[route]["transport"].append((received - start) / 1_000_000)
+                timings[route]["decode"].append((decoded - received) / 1_000_000)
+                timings[route]["capture_to_decision"].append((decided - start) / 1_000_000)
+    return {"screen": screen, "samples": samples, "bytes_per_frame": 16 + width * height * 4,
+            "recognition_parity": True, "routes": {
+                route: {stage: Sweeper.sample_summary(values) for stage, values in readings.items()}
+                for route, readings in timings.items()}}
 
 
 def order_observation(reader, frame):
@@ -117,7 +210,10 @@ def main():
     parser.add_argument("--format", choices=("raw", "png"), dest="capture_format")
     parser.add_argument("--ocr-threads", type=int, help="Limit CPU inference threads for this measurement only")
     parser.add_argument("--full-scene-ocr", action="store_true", help="Compare with full detection on every region")
-    parser.add_argument("--compare-order-ocr", action="store_true", help="Compare complete evidence on one selected sweep order")
+    comparisons = parser.add_mutually_exclusive_group()
+    comparisons.add_argument("--compare-order-ocr", action="store_true", help="Compare complete evidence on one selected sweep order")
+    comparisons.add_argument("--compare-raw-transport", action="store_true",
+                             help="Compare raw ADB CLI capture with the existing loopback server")
     parser.add_argument("--image", help="Use a saved image for order OCR comparison without connecting to ADB")
     args = parser.parse_args()
     if not 5 <= args.samples <= 40:
@@ -126,12 +222,16 @@ def main():
         parser.error("--ocr-threads must be between 1 and 16")
     if args.image and not args.compare_order_ocr:
         parser.error("--image requires --compare-order-ocr")
+    if args.compare_raw_transport and args.capture_format == "png":
+        parser.error("--compare-raw-transport requires raw capture")
     try:
         config = load_config() if not args.image else {}
         if args.capture_format:
             config["capture_mode"] = args.capture_format
         if args.compare_order_ocr:
             result = compare_order_ocr(config, args.samples, args.ocr_threads, args.image, not args.full_scene_ocr)
+        elif args.compare_raw_transport:
+            result = compare_raw_transport(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
         else:
             result = benchmark(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
     except (OSError, RuntimeError, ValueError) as error:

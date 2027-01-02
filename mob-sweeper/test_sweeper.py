@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from benchmark_capture import raw_loopback_capture
 from control import ControlChanged, read_object, runner_lock, validate_plan
 from copy import deepcopy
 import numpy as np
@@ -1019,6 +1020,64 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(s.Reader.reward_signature(0xE46967C8C8E8E4AD, 31, -4.3), "commander_xp")
         self.assertEqual(s.Reader.reward_signature(0xD435F542D0D850D1, 32.2, -7.3), "fellowship_xp")
         self.assertIsNone(s.Reader.reward_signature(0xD435F542D0D850D1, 38, 71))
+
+    def test_loopback_capture_matches_raw_decoder_with_fragmented_reads(self):
+        import struct
+        from emulator import Device
+
+        payload = struct.pack("<IIII", 2, 1, 1, 0) + bytes([25, 10, 5, 255, 30, 60, 90, 255])
+
+        class FragmentedStream(io.BytesIO):
+            def __init__(self, response):
+                super().__init__(response)
+                self.sent = []
+
+            def recv_into(self, destination):
+                return self.readinto(destination[:3])
+
+            def recv(self, count):
+                return self.read(count)
+
+            def sendall(self, request):
+                self.sent.append(request)
+
+        stream = FragmentedStream(b"OKAYOKAY" + payload)
+        with patch("benchmark_capture.socket.create_connection", return_value=stream) as connect:
+            frame = raw_loopback_capture("127.0.0.1:6610", 5037, 2, 1, "37")
+        connect.assert_called_once_with(("127.0.0.1", 5037), timeout=5)
+        self.assertEqual(stream.sent, [b"001dhost:transport:127.0.0.1:6610", b"0014exec:screencap -d 37"])
+        self.assertEqual(frame, payload)
+        np.testing.assert_array_equal(Device.decode_raw(frame), Device.decode_raw(payload))
+
+        failures = (
+            (b"FAIL", "rejected"),
+            (b"OKAYFAIL", "rejected"),
+            (b"OKAYOKAY" + payload[:18], "expected byte count"),
+            (b"OKAYOKAY" + struct.pack("<IIII", 2, 1, 2, 0) + payload[16:], "pixel format"),
+            (b"OKAYOKAY" + struct.pack("<IIII", 1, 1, 1, 0) + payload[16:], "frame size"),
+            (b"OKAYOKAY" + payload + b"extra", "trailing bytes"),
+        )
+        for response, expected in failures:
+            with self.subTest(expected=expected):
+                with patch("benchmark_capture.socket.create_connection", return_value=FragmentedStream(response)):
+                    with self.assertRaisesRegex(ValueError, expected):
+                        raw_loopback_capture("127.0.0.1:6610", 5037, 2, 1, None)
+
+    def test_loopback_capture_rejects_unbound_or_invalid_request_before_connecting(self):
+        cases = (
+            ("192.0.2.1:6610", 5037, 2, 1, None),
+            ("127.0.0.1:65536", 5037, 2, 1, None),
+            ("127.0.0.1:6610", None, 2, 1, None),
+            ("127.0.0.1:6610", 5037, 0, 1, None),
+            ("127.0.0.1:6610", 5037, 8193, 1, None),
+            ("127.0.0.1:6610", 5037, 2, 1, "37 invalid"),
+        )
+        with patch("benchmark_capture.socket.create_connection") as connect:
+            for args in cases:
+                with self.subTest(args=args):
+                    with self.assertRaises(ValueError):
+                        raw_loopback_capture(*args)
+        connect.assert_not_called()
 
     def test_split_difficulty_requires_two_aligned_words_at_the_observed_spacing(self):
         reader = s.Reader.__new__(s.Reader)
