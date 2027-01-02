@@ -1272,6 +1272,11 @@ class Reader:
         return [(sum(y for y, _ in row) / len(row), row[0][1]) for row in rows
                 if len({seconds for _, seconds in row}) == 1]
 
+    def march_rail(self, im):
+        """Read the countdown and portrait for every visible row on one frame."""
+        return [(y, seconds, self.march_shortcut_portrait(im, y))
+                for y, seconds in self.march_shortcut_countdowns(im)]
+
     @staticmethod
     def march_shortcut_portrait(im, y):
         """Sample the portrait interior independently of countdown text and status color."""
@@ -1300,6 +1305,13 @@ class Reader:
                     matches.append(y)
                     break
         return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def same_march_portrait(first, second):
+        if first is None or second is None:
+            return False
+        first, second = np.asarray(first, dtype=np.int16), np.asarray(second, dtype=np.int16)
+        return first.shape == second.shape == (75,) and float(np.abs(first - second).mean()) <= 14
 
     def target_power(self, im):
         values = []
@@ -1579,6 +1591,8 @@ class Sweeper:
         self.report_opens = 0
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
+        self.outbound_inspection = (None, [])
+        self.march_rail_before_send = None
         self.input_trace_file = os.environ.get("RTW_SWEEPER_INPUT_TRACE")
         self.observer = None
         if os.environ.get("RTW_SWEEPER_OBSERVER") == "1":
@@ -3146,6 +3160,7 @@ class Sweeper:
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
         self.badge_before_send = None
+        self.march_rail_before_send = None
         if not self.can_inspect_sweeps():
             return "pending"
         if occupied(self.journal["marches"], coordinates=mob[1]):
@@ -3162,6 +3177,9 @@ class Sweeper:
         badge_reader = getattr(self.r, "report_badge", None)
         if badge_reader and (badge := badge_reader(frame)) is not None:
             self.badge_before_send = (badge, self.now())
+        read_rail = getattr(self.r, "march_rail", None)
+        if read_rail is not None:
+            self.march_rail_before_send = [portrait for _, _, portrait in read_rail(frame) if portrait is not None]
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
@@ -3272,17 +3290,21 @@ class Sweeper:
                         continue
                     if not self.plan.get("scoring"):
                         result = self.commit_dispatch(im, mob, rule["commander"], secs)
-                        self.army_dwell_ms.append((self.monotonic() - started) * 1000)
                         if result == "pending" and self.journal["pending"] is not None:
                             self.order_captures.append(self.capture_count - first_capture)
                             self.order_ocr_calls.append(getattr(self.r, "ocr_calls", 0) - first_ocr)
                         if result == "pending":
+                            self.army_dwell_ms.append((self.monotonic() - started) * 1000)
                             return result
                         if result == "maintenance":
                             refill_due = True
                             continue
-                        self.leave_army_search(im)
-                        return "skip" if result == "skip" else "error"
+                        self.cmd[rule["commander"]]["waiting_for"] = "exact send check did not pass"
+                        blocked += 1
+                        if not self.is_current_frame(self.last_im) or not self.is_army_screen(self.last_im):
+                            return "unreadable"
+                        im = self.last_im
+                        continue
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
@@ -3690,6 +3712,8 @@ class Sweeper:
                 attempted.append(name_key)
         badge = self.badge_before_send
         self.badge_before_send = None
+        pre_march_portraits = self.march_rail_before_send
+        self.march_rail_before_send = None
         intent = {"binding": self.binding, "plan_revision": self.revision, "plan_id": self.plan.get("plan_id"),
                   "commander": row["name"], "coordinates": list(coordinates), "level": level,
                   "mob": name, "stamina": row["stamina"], "cost": cost, "power": row["power"],
@@ -3698,6 +3722,7 @@ class Sweeper:
                   "defender_power": defender_power,
                   "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
                   "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
+                  "pre_march_portraits": pre_march_portraits,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
                   "difficulty_mode": mode,
                   "difficulty_filter_enabled": require_difficulty,
@@ -4902,12 +4927,31 @@ class Sweeper:
                         return observation is not None
                     return focused != previous
 
-                tried = []
+                attempt = pending["attempted_at"]
+                if self.outbound_inspection[0] != attempt:
+                    self.outbound_inspection = (attempt, [])
+                tried = self.outbound_inspection[1]
+                baseline = pending.get("pre_march_portraits")
+                read_rail = getattr(self.r, "march_rail", None)
                 latest = pending["march_seconds"] + 10
                 refreshed_rail = False
                 while True:
-                    rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
-                    expiries = {y: self.frame_received_at + seconds for y, seconds in countdowns(frame)} if countdowns else {}
+                    if baseline is not None and read_rail is not None:
+                        self.r.use_frame(frame)
+                        rail = read_rail(frame)
+                        rows = [y for y, seconds, portrait in rail if seconds <= latest and portrait is not None
+                                and not any(Reader.same_march_portrait(portrait, known)
+                                            for known in (*baseline, *known_portraits))]
+                        if len(rows) != 1:
+                            break
+                        portraits = {y: portrait for y, _, portrait in rail}
+                        expiries = {y: self.frame_received_at + seconds for y, seconds, _ in rail}
+                    else:
+                        rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
+                        known_rows = {match_portrait(frame, portrait) for portrait in known_portraits} if match_portrait else set()
+                        rows = [y for y in rows if y not in known_rows]
+                        portraits = {}
+                        expiries = {y: self.frame_received_at + seconds for y, seconds in countdowns(frame)} if countdowns else {}
                     tried_rows = []
                     ambiguous_rows = set()
                     for earlier_y, portrait, expiry in tried:
@@ -4935,7 +4979,10 @@ class Sweeper:
                             self.log("March shortcut identities remain ambiguous after re-observation; awaiting the exact battle report")
                             self.outbound_report_fallback = pending["attempted_at"]
                         break
-                    tried.append((y, read_portrait(frame, y) if read_portrait else None, expiries.get(y)))
+                    portrait = portraits.get(y)
+                    if portrait is None and read_portrait:
+                        portrait = read_portrait(frame, y)
+                    tried.append((y, portrait, expiries.get(y)))
                     self.tap(pt(58, y), verified_frame=frame)
                     view = self.wait_for(changed_focus, limit=2.5)
                     frame = view if view is not None else self.last_im
