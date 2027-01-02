@@ -52,10 +52,12 @@ class ObserverFeed:
     def permit_input(self, phase, frame):
         if self.gap is not None:
             return False
-        if self.queue.full():
-            self._drop(next(self.sequences), {"kind": "blocked_input", "phase": phase, "frame": frame}, "queue full")
-            return False
-        return True
+        if self.worker.is_alive() and self.queue.qsize() <= self.queue.maxsize - 2:
+            # Leave room for both the input and its first post-input capture.
+            return True
+        reason = "insufficient queue capacity" if self.worker.is_alive() else "observer writer unavailable"
+        self._drop(next(self.sequences), {"kind": "blocked_input", "phase": phase, "frame": frame}, reason)
+        return False
 
     def _put(self, task, evidence):
         sequence = next(self.sequences)

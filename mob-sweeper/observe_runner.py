@@ -357,6 +357,7 @@ class FeedCoverage:
         self.run_id = None
         self.sequence = None
         self.gap = None
+        self.last_contiguous_input = None
 
     def observe(self, event):
         run_id, sequence = event.get("observer_run"), event.get("feed_sequence")
@@ -364,6 +365,7 @@ class FeedCoverage:
             return
         if run_id != self.run_id:
             self.run_id, self.sequence, self.gap = run_id, None, None
+            self.last_contiguous_input = None
         if event.get("kind") == "observer_gap":
             self.gap = event
         elif self.sequence is not None and sequence != self.sequence + 1 and self.gap is None:
@@ -372,6 +374,8 @@ class FeedCoverage:
             if sequence > self.sequence + 1:
                 self.gap.update(first_missing=self.sequence + 1, last_missing=sequence - 1)
         self.sequence = max(sequence, self.sequence or 0)
+        if self.gap is None and event.get("kind") == "input":
+            self.last_contiguous_input = event
 
     def status(self, report):
         report_run = report.get("run_id")
@@ -379,6 +383,16 @@ class FeedCoverage:
             return {"run_id": report_run, "last_sequence": None, "gap": report["gap"]}
         return {"run_id": self.run_id or report_run, "last_sequence": self.sequence,
                 "gap": self.gap or report.get("gap")}
+
+    def input_before_gap(self, status):
+        action = self.last_contiguous_input
+        gap = status["gap"]
+        if gap is None or action is None or action["observer_run"] != status["run_id"]:
+            return None
+        first_missing = gap.get("first_missing")
+        if type(first_missing) is int and action["feed_sequence"] >= first_missing:
+            return None
+        return action
 
 
 def monitor(root, output, duration, poll):
@@ -512,7 +526,7 @@ def monitor(root, output, duration, poll):
             last_input = direct_scanner.last
             if scanner.last_action and (not last_input or scanner.last_action["time"] > last_input["at"]):
                 last_input = scanner.last_action
-            previous_input = last_input if gap else None
+            previous_input = coverage.input_before_gap(observer_status)
             if gap:
                 last_input = None
             frame_id = last_input.get("frame_id", last_input.get("frame")) if last_input else None

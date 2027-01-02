@@ -128,6 +128,8 @@ class ObservationTests(unittest.TestCase):
             output.mkdir()
             entered, release = Event(), Event()
             capture = feed._capture
+            unpaired_send = {"at": 103, "input_id": "send", "frame": 17, "action": "tap", "result": "sent"}
+            (root / ".tmp" / "live-inputs.jsonl").write_text(json.dumps(unpaired_send) + "\n", encoding="utf-8")
 
             def slow_capture(*args):
                 entered.set()
@@ -177,6 +179,38 @@ class ObservationTests(unittest.TestCase):
         self.assertIsNone(coverage.status({})["gap"])
         report = {"run_id": "writer-failed", "gap": {"kind": "observer_gap", "reason": "PermissionError"}}
         self.assertEqual(coverage.status(report)["gap"], report["gap"])
+
+    def test_feed_holds_a_slot_for_the_input_and_its_first_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            feed = ObserverFeed(directory)
+            try:
+                with patch.object(feed.queue, "qsize", return_value=feed.queue.maxsize - 2):
+                    self.assertTrue(feed.permit_input("army order", 17))
+                with patch.object(feed.queue, "qsize", return_value=feed.queue.maxsize - 1):
+                    self.assertFalse(feed.permit_input("army order", 17))
+                blocked = feed.status()["gap"]["latest_by_kind"]["blocked_input"]
+                self.assertEqual((blocked["phase"], blocked["frame"]), ("army order", 17))
+            finally:
+                self.assertTrue(feed.close())
+
+    def test_failed_receipt_write_is_visible_even_without_a_feed_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feed = ObserverFeed(root / ".tmp" / "observer-feed")
+            output = root / "watcher"
+            output.mkdir()
+            with patch.object(feed, "_append", side_effect=PermissionError("test writer failure")):
+                self.assertTrue(feed.event("progress", at=105, id="battle:verification", verified=True, frame=17))
+                self.assertTrue(feed.close())
+            self.assertFalse(feed.events.exists())
+            atomic_json(root / "report.json", {"observer": feed.status(), "state": "stopped"})
+            with patch("observe_runner.time.monotonic", side_effect=[10, 10, 12]), patch("observe_runner.time.sleep"):
+                monitor(root, output, duration=1, poll=0.1)
+            current = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            gap = current["observer_coverage"]["gap"]
+            self.assertEqual(gap["reason"], "PermissionError")
+            self.assertEqual(gap["latest_by_kind"]["progress"]["id"], "battle:verification")
+            self.assertIsNone(current["last_input"])
 
     def test_writer_failure_remains_visible_through_runner_report(self):
         with tempfile.TemporaryDirectory() as directory:

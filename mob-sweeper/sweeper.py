@@ -1139,7 +1139,8 @@ class Sweeper:
     def observe_scene(self, frame, label):
         if self.observer and frame is self.last_im and self.frame_current:
             key = (self.trace_epoch + self.capture_count, label)
-            if key != self.last_traced_scene and self.observer.scene(*key, at=self.now()):
+            phase = self.watch_phase["phase"] if self.watch_phase else None
+            if key != self.last_traced_scene and self.observer.scene(*key, at=self.now(), phase=phase):
                 self.last_traced_scene = key
 
     def observe_maintenance(self, reason):
