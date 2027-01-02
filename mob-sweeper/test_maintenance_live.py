@@ -238,6 +238,41 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertIsNone(self.driver.inspect_recall("Balin", expected, None))
         self.bot.tap.assert_not_called()
 
+    def test_owned_recall_records_the_intent_before_one_use_and_reconciles_the_timer(self):
+        self.plan["selection"] = {"include": ["Balin"]}
+        self.plan["recall_speedups"] = {"enabled": True, "instant": True, "gems_enabled": True}
+        self.scene("focused return")
+        route = {"origin": [565, 942], "destination": [566, 930]}
+        order = {"commander": "Balin", "coordinates": route["origin"], "home": route["destination"], "attempted_at": 20.0}
+        self.bot.current_return_orders.return_value = {"balin": order}
+        self.bot.current_return_routes.return_value = {"balin": route}
+        roster = {"named": {"balin"}, "verified_auto": set(), "reserved": [], "return_routes": {"balin": route}}
+        self.bot.maintenance_roster.return_value = roster
+        self.bot.search_scene.return_value = "map"
+        self.driver.inspect_recall = Mock(return_value={"commander": "Balin", "remaining_seconds": 159})
+        self.driver.return_speedup_entry = Mock(return_value=(9, 7))
+        offer = {"item": "Recall Speed+ (5 minutes)", "count": 9, "seconds": 300, "remaining_seconds": 159, "point": (8, 6)}
+        frames = {"item offer": offer, "after use": {**offer, "count": 8, "remaining_seconds": 0}}
+        self.reader.recall_owned_offer.side_effect = frames.get
+
+        def tap(point, *, mutation=False, verified_frame):
+            if mutation:
+                intent = read_object(self.path, {})["pending"]
+                self.assertEqual((intent["commander"], intent["origin"], intent["owned_before"]), ("Balin", route["origin"], 9))
+                self.assertEqual((point, verified_frame), ((8, 6), "item offer"))
+                self.scene("after use")
+            else:
+                self.assertEqual((point, verified_frame), ((9, 7), "focused return"))
+                self.scene("item offer")
+
+        self.bot.tap.side_effect = tap
+        result = self.flow.step("recall_speedup", self.plan, "rev", self.driver, lambda: None,
+                                subject="balin", roster=roster)
+        self.assertEqual(result, "maintenance verified")
+        self.assertEqual(self.flow.totals("fixture")["recall_speedups"], 1)
+        self.assertEqual(self.flow.totals("fixture")["recall_gems"], 0)
+        self.assertEqual(self.bot.tap.call_count, 2)
+
     def test_maintenance_deferral_preserves_a_verified_native_search_panel(self):
         self.scene("Mobs search")
         self.bot.search_scene.return_value = "search"

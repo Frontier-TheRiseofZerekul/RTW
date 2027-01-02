@@ -4514,6 +4514,11 @@ class OcrTests(unittest.TestCase):
         navigation = reader.navigation_view(frame, "map")
         self.assertEqual((navigation.screen, navigation.action), ("land overview", "close native map panel"))
         self.assertEqual(navigation.point, (1217 / 1280, 91 / 720))
+        catalog = reader.owned_fort_catalog(frame, "777slayer", (566, 930))
+        self.assertEqual((catalog["count"], catalog["complete"], len(catalog["visible_forts"])), (20, False, 9))
+        self.assertTrue(any(row["base"] == (565, 938) and row["access"] == "owned" for row in catalog["visible_forts"]))
+        self.assertIsNone(reader.owned_fort_catalog(frame, "different player", (566, 930)))
+        self.assertIsNone(reader.owned_fort_catalog(frame, "777slayer", (566, 931)))
 
     def test_native_recall_offer_has_a_guarded_map_exit(self):
         capture = os.environ.get("RTW_RECALL_OFFER_CAPTURE")
@@ -4525,6 +4530,10 @@ class OcrTests(unittest.TestCase):
         self.assertEqual((navigation.screen, navigation.action), ("recall speedup", "close native map panel"))
         self.assertEqual(navigation.point, (1217 / 1280, 91 / 720))
         self.assertIsNone(reader.overworld_modal_close(np.zeros_like(frame)))
+        offer = reader.recall_owned_offer(frame)
+        self.assertEqual((offer["item"], offer["count"], offer["seconds"], offer["remaining_seconds"]),
+                         ("Recall Speed+ (5 minutes)", 9, 300, 159))
+        self.assertIsNotNone(offer["point"])
 
     @unittest.skipUnless(os.getenv("RTW_SEARCH_CEILING_FIXTURES"), "saved search slider frames were not supplied")
     def test_saved_search_slider_separates_actual_ceiling_from_lower_level_and_unknown(self):

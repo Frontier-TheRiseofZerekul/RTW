@@ -323,11 +323,65 @@ class Reader:
     def land_overview_title(self, im):
         return self.overworld_modal(im) == "land overview"
 
+    def owned_fort_catalog(self, im, owner, home):
+        if not owner or home is None or not self.land_overview_title(im):
+            return None
+        owners = [label.strip() for label, _, _ in self.read(im, 610, 145, 847, 188)]
+        homes = [self.land_overview_point(label) for label, _, _ in self.read(im, 630, 315, 826, 362)]
+        if owners != [owner] or homes != [home]:
+            return None
+        headings = [match for label, _, _ in self.read(im, 59, 368, 220, 415)
+                    if (match := re.fullmatch(r"Fort\s+(\d+)", label.strip())) is not None]
+        if len(headings) != 1:
+            return None
+        count = int(headings[0][1])
+        rows = []
+        tokens = self.read(im, 395, 418, 1285, 671)
+        for start, end in ((395, 630), (730, 950), (1060, 1285)):
+            column = [(label.strip(), x, y) for label, x, y in tokens if start <= x < end]
+            for label, x, y in column:
+                base = self.land_overview_point(label)
+                if base is None:
+                    continue
+                names = [name for name, _, baseline in column
+                         if name and not self.land_overview_point(name) and 18 <= y - baseline <= 42]
+                if len(names) == 1:
+                    rows.append({"name": names[0], "base": base, "point": pt(x, y), "access": "owned"})
+        if len({row["base"] for row in rows}) != len(rows) or len(rows) > count:
+            return None
+        return {"count": count, "complete": len(rows) == count, "visible_forts": rows}
+
+    @staticmethod
+    def land_overview_point(label):
+        match = re.fullmatch(r"\(\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\)", label.strip())
+        return tuple(map(int, match.groups())) if match is not None else None
+
     def overworld_modal(self, im):
         native_titles = {"Recall Speed+": "recall speedup", "Land Overview": "land overview"}
         titles = [native_titles[label.strip()] for label, _, _ in self.read(im, 590, 105, 855, 144)
                   if label.strip() in native_titles]
         return titles[0] if len(titles) == 1 else None
+
+    def recall_owned_offer(self, im):
+        """Read the first dedicated Recall Speed+ item and its own Use button."""
+        if self.overworld_modal(im) != "recall speedup":
+            return None
+        timer = self.read_fixed_line(im, (660, 188, 800, 217), minimum_score=.93, scale=2)
+        match = re.fullmatch(r"(\d{1,2}):([0-5]\d):([0-5]\d)", timer or "")
+        if match is None:
+            return None
+        hours, minutes, seconds = map(int, match.groups())
+        remaining = hours * 3600 + minutes * 60 + seconds
+        titles = [label.strip() for label, _, _ in self.read(im, 347, 288, 778, 354)]
+        counts = [int(label.strip()) for label, _, _ in self.read(im, 304, 365, 381, 424)
+                  if re.fullmatch(r"\d{1,5}", label.strip())]
+        item = re.fullmatch(r"Recall Speed\+ \(([1-9]\d*) (minute|minutes|hour|hours)\)", titles[0]) if len(titles) == 1 else None
+        if item is None or len(counts) != 1:
+            return None
+        use = self.find_text(im, r"^Use$", (1070, 338, 1125, 384))
+        item_seconds = int(item[1]) * (60 if item[2].startswith("minute") else 3600)
+        return {"item": titles[0], "count": counts[0], "seconds": item_seconds,
+                "remaining_seconds": remaining, "point": pt(*use) if use is not None else None}
 
     @staticmethod
     def overworld_modal_close(im):
@@ -4875,7 +4929,7 @@ class Sweeper:
             return "Waiting", "Scheduled after the last observed check", details
         return "Inspection due", "Needs a current screen observation and policy check", details
 
-    def handle_maintenance(self):
+    def handle_maintenance(self, *, only=None):
         self.next_maintenance_check = None
         self.status_tasks = None
         if self.maintenance.pending is not None:
@@ -4942,7 +4996,8 @@ class Sweeper:
         initial_ocr_calls = getattr(self.r, "ocr_calls", 0)
         visited = []
         one_visit = getattr(driver, "one_visit_per_cycle", False) is True
-        for kind, subject in sorted(tasks, key=lambda task: (due(task), task[0] != "heal") if one_visit else (due(task),)):
+        candidates = tasks if only is None else [task for task in tasks if task[0] == only]
+        for kind, subject in sorted(candidates, key=lambda task: (due(task), task[0] != "heal") if one_visit else (due(task),)):
             if due((kind, subject)) > self.now():
                 break
             inspected = True
@@ -5222,7 +5277,7 @@ class Sweeper:
             self.observed_return(self.last_im, march) or self.report_return_shortcut(self.last_im, march) is not None
             for march in self.journal["marches"])
 
-    def idle_maintenance(self):
+    def idle_maintenance(self, *, only=None):
         """Use a verified pause in sweeping without taking over a fresh report window."""
         pending = self.maintenance.pending
         driver = self.maintenance_driver
@@ -5236,7 +5291,8 @@ class Sweeper:
         started_at = self.now()
         phase = "maintenance reconciliation" if pending else "maintenance"
         with self.watch_screen(phase, budget, failed_evidence=("maintenance-refused", {"pending": pending})):
-            if self.handle_maintenance():
+            handled = self.handle_maintenance() if only is None else self.handle_maintenance(only=only)
+            if handled:
                 return True
         self.protect_returns_during_maintenance(started_at)
         if self.check_observed_reports(self.journal["marches"], quick=not self.once and self.concurrency() != 1):
@@ -5265,8 +5321,11 @@ class Sweeper:
             self.tap(entry, verified_frame=frame)
             page = self.wait_for(self.r.land_overview_title, limit=4)
             if self.is_current_frame(page):
-                self.fort_catalog["state"] = "land overview verified"
-                self.fort_catalog["labels"] = [label for label, _, _ in self.r.read(page, 90, 85, 1350, 760)]
+                catalog = self.r.owned_fort_catalog(page, self.local_owner, self.local_home)
+                self.fort_catalog["state"] = "owned fort list verified" if catalog is not None else "land overview unverified"
+                if catalog is not None:
+                    self.fort_catalog.update(catalog)
+                self.annotate_decision_frame(page, "fort_catalog", **self.fort_catalog)
             else:
                 self.fort_catalog["state"] = "native land list unverified"
                 page = self.last_im
@@ -5379,6 +5438,18 @@ class Sweeper:
             must_wait = not self.can_inspect_sweeps() or self.once
         if self.observe_unqualified_recall_offer():
             return
+        recall = self.plan.get("recall_speedups", {})
+        if (recall.get("enabled") and recall.get("instant") and not self.maintenance.pending
+                and self.maintenance_driver and "recall_speedup" in self.maintenance_driver.kinds):
+            from maintenance import recall_rules
+
+            session_id = self.plan.get("session_id")
+            if any(recall_rules(recall, order["commander"])["instant"]
+                   and not self.maintenance.unresolved_for("recall_speedup", subject)
+                   and self.now() >= self.maintenance.next_check(session_id, self.revision, "recall_speedup", subject).get("at", 0)
+                   for subject, order in self.current_return_orders().items()):
+                if self.idle_maintenance(only="recall_speedup"):
+                    return
         self.start_session()
         self.restore_search()
         limit = self.cap_reason()

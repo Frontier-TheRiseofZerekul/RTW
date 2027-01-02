@@ -20,7 +20,7 @@ from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
 class GameMaintenance:
-    kinds = {"heal", "training", "owned_speedup", "refill", "levy"}
+    kinds = {"heal", "training", "owned_speedup", "refill", "levy", "recall_speedup"}
     native_refill = True
     one_visit_per_cycle = True
     shares_navigation_recovery = True
@@ -34,6 +34,7 @@ class GameMaintenance:
         self.home = home
         self.treatment_frame = None
         self.treatment_pages = {}
+        self.recall_intent = None
 
     def text(self, frame, label, box):
         return self.reader.find_text(frame, "^" + label + "$", box)
@@ -547,8 +548,87 @@ class GameMaintenance:
     def restore_after_recall_survey(self):
         """Close the recognized native offer through shared map recovery."""
         frame = self.frame()
-        restored = self.bot.recover_native_map(frame)
+        if self.reader.overworld_modal(frame) == "recall speedup":
+            close = self.reader.overworld_modal_close(frame)
+            if close is None:
+                return False
+            self.bot.tap(close, verified_frame=frame)
+            restored = self.bot.wait_for_search_surface()
+        elif self.bot.maintenance.pending is not None:
+            restored = frame
+        else:
+            restored = self.bot.recover_native_map(frame)
         return restored is not None and bool(self.accept_already_on_map(restored))
+
+    def observe_owned_recall(self, subject):
+        orders = self.bot.current_return_orders()
+        order = orders.get(subject)
+        if order is None:
+            return self.defer("no current matching return order")
+        if self.bot.search_scene(self.frame()) != "map" and self.bot.to_map() is None:
+            return self.defer("map unavailable for current return")
+        expected = {"origin": order["coordinates"], "destination": order["home"]}
+        route = self.inspect_recall(order["commander"], expected, order.get("shortcut_portrait"))
+        if route is None:
+            return self.defer("could not verify this returning commander and route")
+        frame = self.frame()
+        entry = self.return_speedup_entry(frame)
+        if entry is None or not self.bot.is_current_frame(frame):
+            return self.defer("native return speedup control is unavailable")
+        self.bot.annotate_decision_frame(frame, "return_quote_source", **route)
+        self.bot.tap(entry, verified_frame=frame)
+        self.opened = "return speedup offer"
+        frame = self.bot.wait_for(self.reader.recall_owned_offer, limit=4)
+        if not self.bot.is_current_frame(frame):
+            return self.defer("exact native recall item offer is unreadable")
+        offer = self.reader.recall_owned_offer(frame)
+        if offer is None or offer["point"] is None or offer["remaining_seconds"] <= 0:
+            return self.defer("native Recall Speed+ Use is unavailable")
+        job = {"id": f"return:{subject}", "job_id": f"return:{order['attempted_at']:.6f}",
+               "state": "returning", "remaining_seconds": offer["remaining_seconds"], **expected}
+        observed = self.observation(ready=True, commander=order["commander"], job=job, item=offer["item"],
+                                    owned_speedups=offer["count"], item_seconds=offer["seconds"],
+                                    eligible_items={offer["item"]: {"count": offer["count"], "seconds": offer["seconds"]}},
+                                    gem_cost=0, uses_owned_item=True, verified_ui=True)
+        roster = self.bot.maintenance_roster()
+        roster["return_routes"] = self.bot.current_return_routes()
+        details = proposal("recall_speedup", self.bot.plan, observed,
+                           self.bot.maintenance.budget_totals(self.bot.plan["session_id"]), subject=subject, roster=roster)
+        if details is None:
+            self.bot.annotate_decision_frame(frame, "return_offer", **offer)
+            self.bot.retain_decision_evidence("recall-survey", "native item failed policy or gem quote is unavailable")
+            return self.defer("no verified eligible recall item or gem quote")
+        self.prepared = "recall_speedup", details, offer["point"], frame
+        return observed
+
+    def owned_recall_receipt(self, intent):
+        if self.recall_intent != intent or intent.get("payment") is not None:
+            return None
+
+        def adjusted(frame):
+            offer = self.reader.recall_owned_offer(frame)
+            if (offer is not None and offer["item"] == intent["item"] and offer["seconds"] == intent["item_seconds"]
+                    and offer["count"] == intent["owned_before"] - 1):
+                return offer
+            return None
+
+        frame = self.frame()
+        offer = adjusted(frame)
+        if offer is None:
+            frame = self.bot.wait_for(adjusted, limit=3)
+            offer = adjusted(frame) if frame is not None else None
+        if offer is None or not self.bot.is_current_frame(frame):
+            self.bot.retain_decision_evidence("recall-survey", "owned recall item has no exact post-use receipt")
+            return None
+        remaining = offer["remaining_seconds"]
+        job = {"id": intent["queue_id"], "job_id": intent["job_id"], "origin": intent["origin"],
+               "destination": intent["destination"], "state": "returning" if remaining else "arrived",
+               "remaining_seconds": remaining}
+        applied = {"id": f"{job['job_id']}:{intent['at']:.6f}", "job_id": job["job_id"],
+                   "item": offer["item"], "seconds": offer["seconds"]}
+        self.bot.annotate_decision_frame(frame, "return_receipt", job=job, applied=applied, owned=offer["count"])
+        self.bot.retain_decision_evidence("recall-survey", "native recall timer and item inventory observed after Use")
+        return self.observation(job=job, applied=applied, commander=intent["commander"], owned_speedups=offer["count"])
 
     def open_conscript(self, frame):
         button = self.text(frame, "Conscript", (1250, 766, 1425, 815))
@@ -589,6 +669,8 @@ class GameMaintenance:
 
     def return_to_sweep(self, check_control):
         check_control()
+        if self.opened == "return speedup offer":
+            return self.restore_after_recall_survey()
         if (getattr(type(self.bot), "recover_native_map", None) is not None
                 and self.bot.journal["pending"] is None and self.bot.maintenance.pending is None):
             return self.recover_to_sweep()
@@ -672,6 +754,8 @@ class GameMaintenance:
                 reason="training screen or exact draft could not be verified", retry_seconds=120)
         if kind == "owned_speedup":
             return self.observe_speedup()
+        if kind == "recall_speedup":
+            return self.observe_owned_recall(subject)
         if kind == "levy":
             return self.observe_levy()
         return None
@@ -1329,6 +1413,8 @@ class GameMaintenance:
             raise InputNotInvoked("Maintenance intent no longer matches its prepared controls")
         self.bot.annotate_decision_frame(ready[3], "maintenance_offer", kind=kind, offer=ready[1])
         self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
+        if kind == "recall_speedup":
+            self.recall_intent = intent
         if kind == "refill" and intent.get("native"):
             self.finish_native_refill(intent)
 
@@ -1351,6 +1437,8 @@ class GameMaintenance:
                 return
 
     def observe_receipt(self, kind, intent):
+        if kind == "recall_speedup":
+            return self.owned_recall_receipt(intent)
         if kind == "refill" and intent.get("native"):
             frame = self.select_refill_army(intent["commander"])
             if frame is not None:
