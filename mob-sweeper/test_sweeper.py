@@ -3308,6 +3308,47 @@ class SweepTests(unittest.TestCase):
         self.bot.refresh_stalled_workflow()
         self.assertEqual(self.bot.capture_count, 1)
 
+    def test_nested_idle_recovers_by_advancing_native_search_before_resuming_work(self):
+        start = (40, FIXTURE_HOME, 1, 3)
+        next_result = (40, FIXTURE_HOME, 2, 3)
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.device.frame = start
+        self.bot.run_context = {"mode": "continuous"}
+        self.bot.observe_march_rail_due = Mock()
+        original_tap = self.device.tap
+
+        def tap(*point):
+            original_tap(*point)
+            if point == s.GO:
+                self.device.frame = next_result
+
+        self.device.tap = tap
+
+        def blocked_cycle():
+            with self.bot.watch_screen("search result focus", 18):
+                self.now += 10
+                self.bot.wait_for(lambda frame: False)
+
+        def resumed_cycle():
+            self.assertEqual(self.bot.workflow_search_result, next_result)
+            self.bot.finished_once = True
+
+        calls = iter((blocked_cycle, resumed_cycle))
+        self.bot.cycle = lambda: next(calls)()
+        self.assertEqual(self.bot.run_continuous(), 0)
+        self.assertEqual(self.device.taps, [s.GO])
+        self.bot.observe_march_rail_due.assert_called_once()
+
+    def test_workflow_recheck_does_not_tap_search_with_fresh_completion_due(self):
+        self.device.frame = (40, FIXTURE_HOME, 1, 3)
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.bot.scheduled_work_due = Mock(return_value=True)
+        self.bot.shot()
+        self.assertTrue(self.bot.recover_stalled_workflow())
+        self.assertEqual(self.device.taps, [])
+
     def test_session_stamina_and_commander_caps_survive_restart(self):
         plan = {**PLAN, "session_id": "caps", "caps": {"max_stamina": 20},
                 "selection": {"include": ["Isildur"], "max_total_commanders": 1}}
@@ -4409,7 +4450,7 @@ class OcrTests(unittest.TestCase):
 
     def test_outfit_reserves_require_anchored_exact_counts_and_stay_partial(self):
         reader = s.Reader.__new__(s.Reader)
-        tokens = {(1000, 23, 1270, 70): [("40 Balin", 1069, 55)],
+        tokens = {(1000, 12, 1455, 70): [("40 Balin", 1069, 55)],
                   (1000, 120, 1150, 173): [("24/30", 1076, 146)],
                   (95, 635, 1270, 804): [("Positioned", 200, 667), ("Militia", 200, 751), ("Herald", 412, 751),
                                          ("Knight", 620, 751), ("1,302", 200, 783), ("1.3m", 412, 783), ("0", 620, 783)]}

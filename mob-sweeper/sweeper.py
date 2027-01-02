@@ -1662,6 +1662,10 @@ class ScreenStalled(RuntimeError):
     pass
 
 
+class WorkflowRecheck(RuntimeError):
+    """A non-mutating transition exhausted its idle window."""
+
+
 class Sweeper:
     jpeg_first_order = False
     order_frame_binding = None
@@ -1692,6 +1696,8 @@ class Sweeper:
         self.phase_metrics = {}
         self.previous_input = None
         self.last_workflow_check = self.last_game_input = self.monotonic()
+        self.workflow_recovering = False
+        self.workflow_search_result = None
         self.frame_current = False
         self.completion_polls = {}
         self.march_rail_due = {}
@@ -1811,7 +1817,7 @@ class Sweeper:
                             "first_frame": self.trace_epoch + self.capture_count + int(not self.frame_current)}
         try:
             yield
-        except (ScreenStalled, InputNotInvoked) as error:
+        except (ScreenStalled, WorkflowRecheck, InputNotInvoked) as error:
             if failed_evidence and not isinstance(error, ObserverUnavailable):
                 slot, details = failed_evidence
                 self.retain_decision_evidence(slot, str(error), **details)
@@ -3026,6 +3032,13 @@ class Sweeper:
         spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
         queue = [(anchor, top) for anchor in spots]
+        resumed, self.workflow_search_result = self.workflow_search_result, None
+        if (resumed is not None and self.has_fresh_frame() and self.r.panel(self.last_im) == resumed
+                and self.local_scope_allows(resumed[1]) and self.low <= resumed[0] <= top):
+            issue = yield from self.search_candidates("current", resumed, tried)
+            if not issue or self.scheduled_work_due():
+                return
+            self.search_issue = issue
         while queue or best:
             if self.scheduled_work_due() or self.cap_reason():
                 return
@@ -3467,7 +3480,7 @@ class Sweeper:
                 return "maintenance"
             self.leave_army_search(im)
             if blocked:
-                return "error"
+                return "unreadable"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
@@ -3973,10 +3986,15 @@ class Sweeper:
         deadline = attempted + limit
         while True:
             im = self.shot()
-            self.refresh_stalled_workflow(im)
+            refreshed = self.refresh_stalled_workflow(im)
             if predicate(im):
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return im
+            if (refreshed and self.watch_phase and self.run_context
+                    and self.run_context.get("mode") == "continuous" and not self.workflow_recovering
+                    and self.journal["pending"] is None
+                    and not (self.maintenance.pending and self.watch_phase["phase"].startswith("maintenance"))):
+                raise WorkflowRecheck(f"ten seconds without input during {self.watch_phase['phase']}")
             interval = min(deadline, attempted + 0.025) - self.monotonic()
             if interval > 0:
                 self._sleep(interval)
@@ -4889,7 +4907,7 @@ class Sweeper:
     def refresh_stalled_workflow(self, frame=None):
         """Wake the scheduler from a long idle without issuing an input to test readiness."""
         if self.monotonic() < self.workflow_check_at():
-            return
+            return False
         self.action_allowed()
         if not self.is_current_frame(frame):
             frame = self.last_im if self.has_fresh_frame() else self.shot()
@@ -4898,6 +4916,43 @@ class Sweeper:
         self.observe_scene(frame, scene)
         self.observe_march_rail_due()
         self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without an input")
+        return True
+
+    def recover_stalled_workflow(self):
+        """Resume at the next verified search result or recover known navigation."""
+        self.workflow_recovering = True
+        try:
+            frame = self.last_im if self.has_fresh_frame() else self.shot()
+            scene = self.search_scene(frame)
+            if scene == "search" and not self.r.army_order_footer_visible(frame):
+                level, origin, index, count = self.r.panel(frame)
+                rules = self.rules()
+                if (rules and count and index and level is not None and 1 <= index <= count
+                        and self.local_scope_allows(origin) and self.can_inspect_sweeps()
+                        and min(rule["min_level"] for rule in rules) <= level <= max(rule["max_level"] for rule in rules)
+                        and not self.scheduled_work_due()):
+                    before = level, origin, index, count
+                    if index == count == 1:
+                        self.unreadable_search_targets[before] = self.now()
+                        return True
+                    advanced = self.search_once(before, same_count=True)
+                    after = self.r.panel(advanced) if advanced is not None else None
+                    if after and after[:2] == before[:2] and after != before and after[2] and after[3]:
+                        self.workflow_search_result = after
+                        self.observe_event("progress", verified=True, id=f"search-recovery:{after}",
+                                           reason="native Search advanced after a stalled workflow")
+                    elif after != (level, origin, 0, 0):
+                        self.unreadable_search_targets[before] = self.now()
+                        self.log("Native Search did not advance during recovery; deferring this result")
+                return True
+            if scene == "map" and not self.r.army_order_footer_visible(frame):
+                return True
+            recover = getattr(self.maintenance_driver, "recover_to_sweep", None)
+            if recover is not None and recover():
+                return True
+            return self.to_map() is not None
+        finally:
+            self.workflow_recovering = False
 
     def cycle(self):
         self.reload()
@@ -5033,9 +5088,7 @@ class Sweeper:
                 except ScreenStalled:
                     settled = None
                 if settled is None:
-                    self.report(f"stopped: {error}; search surface recovery unverified")
-                    self.finished_once, self.exit_code = True, 1
-                    return
+                    raise ScreenStalled(f"{error}; search surface recovery unverified") from error
                 outcome = "unreadable"
             if outcome == "pending":
                 self.mark_idle(False)
@@ -5049,16 +5102,14 @@ class Sweeper:
                 except ScreenStalled:
                     settled = None
                 if settled is None:
-                    self.report("refill inspection stopped; search surface not verified after leaving the army screen")
-                    self.finished_once, self.exit_code = True, 1
-                    return
+                    raise ScreenStalled("search surface not verified after leaving the army screen for refill")
                 self.report("qualified commander awaiting refill inspection")
                 if not self.idle_maintenance():
                     self.nap_until_work(2)
                 return
             if self.stop_now():
                 return
-            if outcome == "busy" and not self.once:
+            if outcome == "busy" and not self.once and not self.can_inspect_sweeps():
                 self.hold(mob)
                 return
             orders_unverified |= outcome in ("unreadable", "error")
@@ -5604,7 +5655,6 @@ class Sweeper:
     def run_continuous(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
-        last_recovery = None
         while not self.finished_once:
             if self.stop_requested():
                 self.report("stopped")
@@ -5634,31 +5684,23 @@ class Sweeper:
                 self.report("plan paused or changed")
                 if self.once:
                     return 1
-            except ScreenStalled as error:
-                progress = (self.journal["pending"], len(self.journal["receipts"]),
-                            tuple(march["attempted_at"] for march in self.journal["marches"]),
-                            len(self.maintenance.data["receipts"]))
-                recovery = self.last_watchdog["phase"], progress
+            except (WorkflowRecheck, ScreenStalled) as error:
                 self.log(str(error))
                 self.report(f"recovering: {error}")
                 try:
-                    recover_maintenance = (getattr(self.maintenance_driver, "recover_to_sweep", None)
-                                           if recovery[0].startswith("maintenance") else None)
-                    with self.watch_screen("map recovery", 10 if recover_maintenance else 6):
-                        if recover_maintenance:
-                            recovered = self.last_im if recover_maintenance() else None
-                        else:
-                            recovered = self.leave_known_screen(self.shot())
+                    with self.watch_screen("workflow recovery", 16):
+                        recovered = self.recover_stalled_workflow()
                 except ScreenStalled:
-                    recovered = None
+                    recovered = False
                 except ControlChanged:
                     continue
-                if self.once or recovered is None or recovery == last_recovery:
-                    reason = "map recovery unverified" if recovered is None else "no new verified progress"
+                if self.once or not recovered:
+                    reason = "one-sweep attempt ended" if recovered else "no safe map or Search control verified"
                     self.report(f"stopped: {error}; {reason}")
                     return 1
-                last_recovery = recovery
-                self.nap_until_work(3)
+                # A valid native successor should go straight to the scheduler.
+                if self.workflow_search_result is None:
+                    self.nap_until_work(1)
             except KeyboardInterrupt:
                 self.log("Stopped.")
                 self.report("stopped")
