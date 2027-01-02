@@ -164,20 +164,14 @@ class GameMaintenance:
         return cached[2]
 
     def select_refill_army(self, commander):
-        frame = self.frame()
-        if self.title(frame, "Army"):
-            self.opened = "Army"
-        else:
-            if self.bot.is_army_screen(frame) is True:
-                self.bot.leave_army_search(frame)
-            frame = self.open("Army")
+        frame = self.open("Army")
         if frame is None:
             return None
 
         def selected(im):
             return self.title(im, "Army") and self.refill_state(im, commander) is not None
 
-        if not selected(frame):
+        if self.refill_state(frame, commander) is None:
             if self.select_outfit_army(frame, commander) is None:
                 return None
             frame = self.bot.wait_for(selected, limit=2)

@@ -168,6 +168,20 @@ class MaintenanceReplay(unittest.TestCase):
                                     ("town roster", frozenset({"isildur"})),
                                     ("selected town army", "isildur")])
 
+    def test_refill_uses_the_shared_building_entry_without_a_separate_march_scene_probe(self):
+        self.scene("map")
+        self.driver.title = Mock(side_effect=lambda frame, label: frame == "town army" and label == "Army")
+        self.driver.open = Mock(return_value="town army")
+        state = {"commander": "Isildur", "troop_count": 6085}
+        self.reader.army_refill_state.return_value = state
+        self.assertEqual(self.driver.select_refill_army("Isildur"), "town army")
+        self.driver.open.assert_called_once_with("Army")
+        self.bot.is_army_screen.assert_not_called()
+        self.bot.leave_army_search.assert_not_called()
+        self.reader.army_refill_state.assert_called_once_with("town army", "Isildur")
+        self.bot.mark_workflow_progress.assert_called_once_with(("selected town army", "isildur"))
+        self.bot.tap.assert_not_called()
+
     def test_refill_reads_the_outfit_stock_once_after_the_verified_army(self):
         commander = "Isildur"
         before = {"commander": commander, "capacity": 74, "command_used": 46, "troop_count": 4469,
