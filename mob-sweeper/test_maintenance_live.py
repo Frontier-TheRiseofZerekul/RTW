@@ -67,6 +67,36 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.last_im = frame
         self.bot.last_frame_at = self.clock
 
+    def test_native_refill_handles_the_dialog_once_and_verifies_the_selected_army(self):
+        before = {"commander": "Dáin Ironfoot", "capacity": 66, "command_used": 55, "troop_count": 5464,
+                  "formations": 1, "in_town": True}
+        after = {**before, "command_used": 66, "troop_count": 6600}
+        self.plan["selection"] = {"include": [before["commander"]]}
+        self.scene("army")
+        self.driver.select_refill_army = Mock(side_effect=lambda commander: self.bot.last_im)
+        self.driver.inspect_outfit = Mock(return_value={"panel": "outfit_reserves", "positioned_labels": ["Guardian"],
+                                                       "visible_reserves": {"Guardian": 5482},
+                                                       "command_cost_hundredths": {"Guardian": 1}})
+        self.driver.leave_outfit = Mock(return_value="army")
+        self.reader.army_refill_state.side_effect = lambda frame, _: {"army": before, "filled": after}.get(frame)
+        self.reader.army_refill_control.return_value = (1353, 604)
+        self.reader.army_auto_confirmation.side_effect = lambda frame, *, controls: (
+            {"OK": (862, 574), "Cancel": (595, 573)} if frame == "prompt" else None)
+
+        def tap(point, *, mutation, verified_frame):
+            intent = read_object(self.path, {})["pending"]
+            self.assertEqual(intent["commander"], before["commander"])
+            self.assertTrue(mutation)
+            self.scene({("army", (1353, 604)): "prompt", ("prompt", (862, 574)): "filled"}
+                       [(verified_frame, point)])
+
+        self.bot.tap.side_effect = tap
+        self.assertEqual(self.flow.step("refill", self.plan, "revision", self.driver, lambda: None,
+                                        subject="dain ironfoot"), "maintenance verified")
+        self.assertEqual(self.flow.totals("fixture")["refill_units"], 1136)
+        self.assertEqual(self.bot.tap.call_count, 2)
+        self.assertIsNone(self.flow.pending)
+
     def test_conscript_exit_discards_exact_draft_and_recovers_the_world_map(self):
         modal = [("Tip", 728, 243), ("There are units about to be conscripted, exit", 722, 386),
                  ("anyway?", 729, 420), ("Cancel", 595, 573), ("OK", 861, 573)]
@@ -1007,6 +1037,18 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(result["command_cost_hundredths"]["Eagles"], 20)
         self.assertEqual(result["command_cost_hundredths"]["Guardian"], 1)
         self.assertFalse(result["complete_roster"])
+
+    def test_saved_native_refill_control_prompt_and_selected_counts(self):
+        army, prompt, after = map(self.frame, ("army_panel", "refill_draft", "refill_after"))
+        button = self.reader.army_refill_control(army)
+        self.assertIsNotNone(button)
+        self.assertAlmostEqual(button[0], 1350, delta=12)
+        self.assertAlmostEqual(button[1], 600, delta=12)
+        self.assertIsNone(self.reader.army_refill_control(prompt))
+        self.assertEqual(set(self.reader.army_auto_confirmation(prompt, controls=True)), {"OK", "Cancel"})
+        self.assertEqual(self.reader.army_refill_state(army, "Isildur")["troop_count"], 7190)
+        self.assertEqual(self.reader.army_refill_state(after, "Dáin Ironfoot")["troop_count"], 6600)
+        self.assertIsNone(self.reader.army_refill_state(after, "Isildur"))
 
     def test_real_levy_entry_and_known_return_are_observed_without_taps(self):
         bot = Mock(r=self.reader, last_im=self.frame("settlement"), frame_current=True, last_frame_at=100)

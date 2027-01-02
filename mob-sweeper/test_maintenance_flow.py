@@ -129,6 +129,39 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [])
         self.assertEqual(flow.totals("test")["refill_units"], 0)
 
+    def test_native_refill_records_only_the_matching_gain_and_never_repeats(self):
+        commander = "Dáin Ironfoot"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
+        before = {"native": True, "ready": True, "in_town": True, "commander": commander,
+                  "capacity": 66, "command_used": 55, "troop_count": 5464,
+                  "positioned_stock": {"Guardian": 5482}, "positioned_cost": {"Guardian": 1}}
+        after = {"in_town": True, "commander": commander, "capacity": 66, "command_used": 66, "troop_count": 6600}
+        driver = FixtureDriver(self, "refill", before, {**after, "troop_count": 5464})
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="dain ironfoot"),
+                         "pending maintenance has no exact receipt")
+        self.assertEqual(flow.pending["max_gain"], 1136)
+        self.assertEqual(flow.totals("test")["refill_units"], 0)
+        driver.frame = {**after, "commander": "Balin"}
+        restarted = self.journal()
+        self.assertEqual(restarted.reconcile(driver), "pending maintenance has no exact receipt")
+        driver.frame = {**after, "command_used": 60, "troop_count": 6000}
+        self.assertEqual(restarted.reconcile(driver), "maintenance verified")
+        self.assertEqual(driver.inputs, ["refill"])
+        self.assertEqual(restarted.totals("test")["refill_units"], 536)
+        self.assertIs(restarted.data["receipts"][-1]["proof"]["full"], False)
+
+        for change in ({"refill": {"enabled": False}},
+                       {"troops": {"commanders": {commander: {"manual": {"Guardian": 6600}}}}},
+                       {"refill": {"enabled": True, "reserves": {"Guardian": 4500}, "max_units_per_session": 1200}},
+                       {"refill": {"enabled": True, "reserves": {"Guardian": 1}, "max_units_per_session": 1100}}):
+            with self.subTest(change=change):
+                self.assertIsNone(proposal("refill", validate_plan({**plan, **change}), before, empty_totals()))
+        for change in ({"positioned_stock": {"Guardian": 0}}, {"positioned_stock": {}}, {"in_town": False},
+                       {"command_used": 66}, {"troop_count": None}):
+            with self.subTest(change=change):
+                self.assertIsNone(proposal("refill", plan, {**before, **change}, empty_totals()))
+
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},
                   "troops": {"ratios": {"Militia": 50, "Guardian": 50},

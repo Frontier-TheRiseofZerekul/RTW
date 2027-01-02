@@ -7,6 +7,7 @@ import numpy as np
 
 from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment, treatment_grain_budget
+from maintenance_flow import native_refill_enabled
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
@@ -17,7 +18,8 @@ from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
 class GameMaintenance:
-    kinds = {"heal", "training", "owned_speedup"}
+    kinds = {"heal", "training", "owned_speedup", "refill"}
+    native_refill = True
     one_visit_per_cycle = True
     unreadable_retry_seconds = 120
 
@@ -131,6 +133,67 @@ class GameMaintenance:
     def inspect_outfit(self, commander):
         """Open the named Outfit view for evidence without touching its draft controls."""
         return self.inspect_in_town_army(commander, outfit=True)
+
+    def select_refill_army(self, commander):
+        frame = self.frame()
+        if self.bot.is_army_screen(frame) is True:
+            self.bot.leave_army_search(frame)
+        frame = self.open("Army")
+        if frame is None:
+            return None
+        wanted, seen = normalized(commander), set()
+
+        def selected(im):
+            return self.title(im, "Army") and self.reader.army_refill_state(im, commander) is not None
+
+        for up in (False, True):
+            while frame is not None:
+                if selected(frame):
+                    return frame
+                rows = self.bot.visible_army_rows(frame)
+                names = {row["name"] for row in rows}
+                signature = (up, frozenset(names))
+                if signature in seen or not names:
+                    break
+                seen.add(signature)
+                row = next((row for row in rows if normalized(row["name"]) == wanted), None)
+                if row is not None and row.get("troop_count") == 0:
+                    return None
+                if row is not None and row.get("troop_count") is not None and self.bot.tap_army_row(frame, commander):
+                    return self.bot.wait_for(selected, limit=2)
+                frame = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"))
+            frame = self.frame()
+            if not self.title(frame, "Army"):
+                return None
+        return None
+
+    def observe_native_refill(self, commander):
+        if not commander or not native_refill_enabled(self.bot.plan, commander):
+            return self.observation(reason="configured composition requires exact Outfit", retry_seconds=300)
+        frame = self.select_refill_army(commander)
+        before = self.reader.army_refill_state(frame, commander) if frame is not None else None
+        if before is None:
+            return self.observation(reason="in-town army, existing troops or native refill control unavailable", retry_seconds=120)
+        if before["command_used"] == before["capacity"]:
+            return self.observation(reason="army already at full command", retry_seconds=300)
+        outfit = self.inspect_outfit(commander)
+        if not outfit or outfit.get("panel") != "outfit_reserves":
+            return None
+        names = outfit["positioned_labels"]
+        stock = {troop: outfit["visible_reserves"][troop] for troop in names}
+        costs = {troop: outfit["command_cost_hundredths"].get(troop) for troop in names}
+        frame = self.leave_outfit(self.frame())
+        if len(names) != before["formations"] or not any(amount for amount in stock.values()):
+            return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
+        if frame is None or self.reader.army_refill_state(frame, commander) != before:
+            return None
+        button = self.reader.army_refill_control(frame)
+        if button is None:
+            return None
+        expected = {"native": True, "commander": before["commander"], "capacity": before["capacity"],
+                    "command_before": before["command_used"], "troops_before": before["troop_count"]}
+        self.prepared = ("refill", expected, self.point(*button), frame)
+        return self.observation(ready=True, native=True, positioned_stock=stock, positioned_cost=costs, **before)
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""
@@ -382,6 +445,11 @@ class GameMaintenance:
             if frame is None:
                 return False
         if self.opened in ("Apothecary", "Barracks", "Army"):
+            if self.opened == "Army" and (controls := self.reader.army_auto_confirmation(frame, controls=True)):
+                self.bot.tap(self.point(*controls["Cancel"]), verified_frame=frame)
+                frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=3)
+                if frame is None:
+                    return False
             if not self.title(frame, self.opened):
                 return self.accept_already_on_map(frame)
             self.bot.tap(self.back, verified_frame=frame)
@@ -422,6 +490,8 @@ class GameMaintenance:
 
     def observe(self, kind, subject):
         self.prepared = None
+        if kind == "refill":
+            return self.observe_native_refill(subject)
         if kind == "heal":
             return self.observe_heal()
         if kind == "training":
@@ -1084,8 +1154,40 @@ class GameMaintenance:
             raise InputNotInvoked("Maintenance intent no longer matches its prepared controls")
         self.bot.annotate_decision_frame(ready[3], "maintenance_offer", kind=kind, offer=ready[1])
         self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
+        if kind == "refill" and intent.get("native"):
+            self.finish_native_refill(intent)
+
+    def finish_native_refill(self, intent):
+        def outcome(im):
+            if self.reader.army_auto_confirmation(im, controls=True) is not None:
+                return True
+            state = self.reader.army_refill_state(im, intent["commander"])
+            return bool(state and state["troop_count"] > intent["troops_before"])
+
+        frame = self.bot.wait_for(outcome, limit=2.5)
+        if frame is None:
+            return
+        controls = self.reader.army_auto_confirmation(frame, controls=True)
+        if controls:
+            try:
+                self.bot.tap(self.point(*controls["OK"]), mutation=True, verified_frame=frame)
+            except InputNotInvoked:
+                # The first tap already occurred. Keep the durable intent for reconciliation.
+                return
 
     def observe_receipt(self, kind, intent):
+        if kind == "refill" and intent.get("native"):
+            frame = self.select_refill_army(intent["commander"])
+            if frame is not None:
+                def gained(im):
+                    state = self.reader.army_refill_state(im, intent["commander"])
+                    return state is not None and state["troop_count"] > intent["troops_before"]
+
+                if not gained(frame):
+                    frame = self.bot.wait_for(gained, limit=2.5)
+                if frame is not None and (state := self.reader.army_refill_state(frame, intent["commander"])):
+                    return self.observation(**state)
+            return None
         if intent.get("verified_ui") is not True:
             return None
         if kind == "heal":

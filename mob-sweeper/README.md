@@ -128,6 +128,8 @@ Optional `scoring` ranks classes of targets using verified reward amounts, obser
 
 ## Troops, training, and healing
 
+The native Auto refill uses the smaller Army button above **Outfit**. In a session it can replenish an existing in-town formation when matching reserves are observed. It accepts a verified partial gain and records the actual troop count increase. Set `refill.enabled` to `false` to disable it. A specified troop mix or legacy Outfit job requires the exact Outfit path. If the reserve floors or a session cap cannot be protected, the runner leaves that army alone and continues with other eligible commanders.
+
 In **Troops → Army composition**, select a commander to preview, then use **Exact target counts** or **Percentage mix**. The troop dropdown comes from observations. Stock is shown before and after the configured per-type reserve. The shared preview also applies eligibility, command costs, pooled reserves and, for the percentage mix, the remaining session refill limit. **Read open Outfit screen** can read a visible command gauge and some reserve counts. A partial or stale observation can leave command costs and the projected mix unknown.
 
 **Troop headcount** is the default percentage basis. **Command capacity** uses each type's share of weighted command instead. Enter positive percentages that total 100%, with up to two decimal places. A percentage mix and exact counts or automatic fill are separate choices. Use **Commander troop overrides** to inherit the default mix, replace it, or disable it for one commander. The launcher and headless runner share the same plan fields and validator. [JSON examples](REQUIREMENTS.md#examples-and-local-commands).

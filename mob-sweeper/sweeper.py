@@ -31,7 +31,7 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 
 import cv2, numpy as np
 from emulator import Device
-from maintenance_flow import KINDS, MaintenanceFlow
+from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
@@ -977,7 +977,7 @@ class Reader:
 
     def army_refill_notice(self, im):
         commander = self.outfit_commander(im)
-        command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
+        command = self.army_command_gauge(im)
         if commander is None or command is None or command["used"] != command["capacity"]:
             return None
         tokens = self.read(im, 530, 380, 950, 453)
@@ -999,7 +999,12 @@ class Reader:
         return {"panel": "army_refill_notice", "commander": commander, "command": command,
                 "troop_gained": {troop: count}, "visible_formation_counts": formations, "reserve_delta_verified": False}
 
-    def army_auto_confirmation(self, im):
+    def army_command_gauge(self, im):
+        gauge = self.read(im, 1000, 120, 1150, 173)
+        return self.panel_capacity([(token.replace("|", "/") if re.fullmatch(r"\d+\|\d+", token) else token, x, y)
+                                    for token, x, y in gauge])
+
+    def army_auto_confirmation(self, im, *, controls=False):
         """Recognize the native fill prompt, which shows no exact named allocation."""
         tokens = [(text.strip(), x, y) for text, x, y in self.read(im, 420, 185, 1040, 600)]
 
@@ -1010,8 +1015,41 @@ class Reader:
                 and anchored("OK", 800, 931, 545, 597)):
             body = " ".join(text for text, _, y in sorted(tokens, key=lambda token: token[2]) if 350 <= y <= 450)
             if "will fill this Army to its max allowable Command." in body:
+                if controls:
+                    return {label: (x, y) for text, x, y in tokens for label, left, right in (
+                        ("Cancel", 510, 670), ("OK", 800, 931))
+                            if text == label and left <= x <= right and 545 <= y <= 597}
                 return {"panel": "army_auto_confirmation", "draft_allocation": None}
         return None
+
+    def army_refill_control(self, im):
+        """Locate the smaller native Auto button above the labeled Outfit control."""
+        outfit = self.find_text(im, r"^Outfit$", (1240, 760, 1438, 819))
+        if outfit is None:
+            return None
+        x, y = outfit[0], outfit[1] - 180
+        h, w = im.shape[:2]
+        icon = im[round(fy(y - 26) * h):round(fy(y + 26) * h),
+                  round(fx(x - 24) * w):round(fx(x + 24) * w)]
+        if not icon.size:
+            return None
+        gold = cv2.inRange(cv2.cvtColor(icon, cv2.COLOR_BGR2HSV), (12, 65, 107), (42, 255, 255))
+        return (x, y) if .12 <= np.count_nonzero(gold) / gold.size <= .70 else None
+
+    def army_refill_state(self, im, commander):
+        """Read the selected name and troop total from both the roster and formation labels."""
+        header = self.outfit_commander(im)
+        if not header or normalized(header) != normalized(commander) or self.army_refill_control(im) is None:
+            return None
+        command = self.army_command_gauge(im)
+        rows = [row for row in self.armies(im) if normalized(row["name"]) == normalized(header)]
+        counts = [int(token.strip().replace(",", "")) for token, x, y in self.read(im, 600, 174, 1350, 435)
+                  if 640 <= x <= 1325 and 205 <= y <= 429
+                  and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", token.strip())]
+        if not command or len(rows) != 1 or not 1 <= len(counts) <= 3 or sum(counts) != rows[0]["troop_count"]:
+            return None
+        return {"commander": header, "capacity": command["capacity"], "command_used": command["used"],
+                "troop_count": sum(counts), "formations": len(counts), "in_town": True}
 
     def outfit_field_evidence(self, im):
         """Preserve scoped text for review without treating OCR tokens as a draft allocation."""
@@ -1023,7 +1061,7 @@ class Reader:
         commander = self.outfit_commander(im)
         if commander is None:
             return None
-        command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
+        command = self.army_command_gauge(im)
         if command is None:
             return None
         strip = self.read(im, 95, 635, 1270, 804)
@@ -3338,7 +3376,7 @@ class Sweeper:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
                 if why:
-                    if self.can_prepare_low_troop_refill(why):
+                    if self.can_prepare_low_troop_refill(why, row["name"]):
                         refill_candidates.append(row["name"])
                     unsuited += why in ("mob level", "mob type")
                     continue
@@ -3747,7 +3785,7 @@ class Sweeper:
         rule, reason = self.check_row(row, mob)
         ok, seconds, cost = self.r.order(im)
         defender_power = self.r.target_power(im)
-        needs_refill = self.can_prepare_low_troop_refill(reason)
+        needs_refill = self.can_prepare_low_troop_refill(reason, commander)
         if (rule is None or (reason and not needs_refill) or not ok or seconds is None or cost is None or cost <= 0
                 or not 0 <= seconds <= rule["max_march_minutes"] * 60
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
@@ -3843,9 +3881,9 @@ class Sweeper:
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
 
-    def can_prepare_low_troop_refill(self, reason):
+    def can_prepare_low_troop_refill(self, reason, commander):
         return (reason == "current troop count below the plan minimum"
-                and self.plan.get("refill", {}).get("enabled")
+                and (self.plan.get("refill", {}).get("enabled") or native_refill_enabled(self.plan, commander))
                 and self.maintenance_driver is not None and "refill" in self.maintenance_driver.kinds)
 
     def qualify_refill(self, commander):
@@ -4353,7 +4391,10 @@ class Sweeper:
 
     def maintenance_kinds(self):
         heal = self.plan.get("apothecary", {})
-        enabled = {"refill": self.plan.get("refill", {}).get("enabled") or self.plan.get("troops"),
+        driver = self.maintenance_driver
+        native = getattr(driver, "native_refill", False) is True and bool(self.plan.get("session_id"))
+        native = native and self.plan.get("refill", {}).get("enabled") is not False
+        enabled = {"refill": self.plan.get("refill", {}).get("enabled") or self.plan.get("troops") or native,
                    "training": self.plan.get("training", {}).get("enabled"),
                    "heal": heal.get("enabled"),
                    "owned_speedup": heal.get("enabled") and heal.get("speedups", {}).get("enabled"),
@@ -4361,7 +4402,7 @@ class Sweeper:
                    "levy": self.plan.get("levy", {}).get("enabled")}
         requested = {kind for kind, active in enabled.items() if active}
         supported = self.maintenance_driver.kinds if self.maintenance_driver else set()
-        if not self.plan.get("refill", {}).get("enabled"):
+        if not native and not self.plan.get("refill", {}).get("enabled"):
             supported = supported - {"refill"}
         return requested & supported, requested - supported
 
@@ -4476,7 +4517,7 @@ class Sweeper:
         return result
 
     def maintenance_action_status(self, kind, schedule, now, pending):
-        if kind == "refill" and not self.plan.get("refill", {}).get("enabled"):
+        if kind == "refill" and kind not in self.maintenance_kinds()[0]:
             return "Blocked", "Enable automatic refill to apply the configured troop composition", {}
         if not self.plan.get("session_id"):
             return "Blocked", "Maintenance needs a session ID for durable budgets", {}

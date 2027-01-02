@@ -46,17 +46,68 @@ def fresh(observed, now):
     return type(stamp) in (int, float) and isfinite(stamp) and now - 5 <= stamp <= now
 
 
+def native_refill_enabled(plan, commander=None):
+    if plan.get("refill", {}).get("enabled") is False:
+        return False
+    troops = plan.get("troops", {})
+    key = normalized(commander or "")
+    override = next((rule for name, rule in troops.get("commanders", {}).items()
+                     if normalized(name) == key), {})
+    legacy = any(normalized(row["commander"]) == key for row in plan.get("outfit", ()))
+    return not legacy and not any(policy.get(field) for policy in (troops, override)
+                                  for field in ("manual", "ratios", "include", "exclude", "remove"))
+
+
+def native_refill_preview(plan, observed, totals):
+    commander = observed["commander"]
+    if not native_refill_enabled(plan, commander):
+        return None
+    used, capacity, troops = (observed.get(field) for field in ("command_used", "capacity", "troop_count"))
+    if not (type(used) is type(capacity) is type(troops) is int and 0 < used < capacity <= 1000
+            and 0 < troops < capacity * 100):
+        return None
+    try:
+        stock = troop_counts(observed.get("positioned_stock"), "auto refill positioned stock")
+        costs = troop_counts(observed.get("positioned_cost"), "auto refill command costs")
+        if not stock or stock.keys() != costs.keys() or not all(costs.values()):
+            return None
+        troop_settings = plan.get("troops", {})
+        base = {k: v for k, v in troop_settings.items() if k != "commanders"}
+        override = next((value for key, value in troop_settings.get("commanders", {}).items()
+                         if normalized(key) == normalized(commander)), {})
+        settings = plan.get("refill", {})
+        rules = troop_override(troop_override({"reserves": settings.get("reserves", {})}, base), override)
+    except ValueError:
+        return None
+    spare = capacity * 100 - troops * min(costs.values())
+    exposures = {troop: min(stock[troop], spare // cost) for troop, cost in costs.items()}
+    maximum = min(sum(exposures.values()), spare // min(costs.values()))
+    if maximum <= 0 or any(stock[troop] - needed < rules["reserves"].get(troop, 0)
+                           for troop, needed in exposures.items() if needed):
+        return None
+    if rules["global_reserve"] and sum(stock.values()) - maximum < rules["global_reserve"]:
+        return None
+    if maximum > settings.get("max_units_per_session", float("inf")) - totals["refill_units"]:
+        return None
+    return {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
+            "troops_before": troops, "max_gain": maximum}
+
+
 def refill_preview(plan, observed, totals, subject, roster):
     settings = plan.get("refill", {})
     commander = observed.get("commander")
     include, _ = selection_lists(plan)
     roster = roster or {"named": include, "verified_auto": set(), "reserved": []}
-    if (plan.get("paused") or observed.get("ready") is not True or not settings.get("enabled")
+    if (plan.get("paused") or observed.get("ready") is not True
             or not name(commander) or observed.get("in_town") is not True):
         return None
     key = normalized(commander)
     if ((subject is not None and key != subject) or key not in roster["named"] | roster["verified_auto"]
             or roster_status(plan, roster["reserved"], commander)):
+        return None
+    if observed.get("native") is True:
+        return native_refill_preview(plan, observed, totals)
+    if not settings.get("enabled"):
         return None
     if observed.get("complete_roster") is not True:
         return None
@@ -253,6 +304,16 @@ def confirmation(intent, observed):
         return None
     kind = intent["kind"]
     if kind == "refill":
+        if intent.get("native") is True:
+            count, used = observed.get("troop_count"), observed.get("command_used")
+            gained = count - intent["troops_before"] if type(count) is int else 0
+            if (observed.get("in_town") is True and observed.get("commander") == intent["commander"]
+                    and observed.get("capacity") == intent["capacity"] and type(used) is int
+                    and intent["command_before"] <= used <= intent["capacity"]
+                    and 0 < gained <= intent["max_gain"]):
+                return {"troops_added": gained, "troop_count": count, "command_used": used,
+                        "full": used == intent["capacity"]}
+            return None
         if (observed.get("saved") is not True or observed.get("commander") != intent["commander"]
                 or observed.get("capacity") != intent["capacity"]):
             return None
@@ -365,7 +426,9 @@ def valid_intent(value):
     if not isinstance(value, dict) or value.get("kind") not in KINDS:
         return False
     kind = value["kind"]
-    if not (INTENT_FIELDS[kind] <= value.keys() and name(value.get("session_id"))
+    native = kind == "refill" and value.get("native") is True
+    required = {"commander", "capacity", "command_before", "troops_before", "max_gain"} if native else INTENT_FIELDS[kind]
+    if not (required <= value.keys() and name(value.get("session_id"))
             and type(value.get("at")) in (int, float) and isfinite(value["at"])
             and isinstance(value.get("binding"), list) and len(value["binding"]) == 3
             and name(value.get("revision"))):
@@ -375,6 +438,11 @@ def valid_intent(value):
     if (type(retry_at) not in (int, float) or not isfinite(retry_at) or retry_at < 0
             or type(misses) is not int or misses < 0):
         return False
+    if native:
+        return (name(value["commander"])
+                and all(type(value[field]) is int and value[field] > 0 for field in required - {"commander"})
+                and value["command_before"] < value["capacity"]
+                and value["troops_before"] + value["max_gain"] <= value["capacity"] * 100)
     if value.get("verified_ui") is True and kind == "training":
         duration, stock, position = (value.get(key) for key in
                                       ("training_duration_seconds", "training_stock_before", "training_position"))
@@ -549,7 +617,7 @@ class MaintenanceFlow:
                 return reason
             return "preview unreadable or outside plan limits"
         check_control()
-        if kind == "refill" and not details["allocation"]:
+        if kind == "refill" and not details.get("native") and not details["allocation"]:
             commander = normalized(details["commander"])
             schedule = self.updated_schedule(session, revision, kind, commander, self.now() + 15, "army composition verified")
             self.save({**self.data, "schedule": schedule})
@@ -626,7 +694,7 @@ class MaintenanceFlow:
             return "pending maintenance receipt was already recorded"
         totals = deepcopy(self.totals(session))
         if kind == "refill":
-            totals["refill_units"] += sum(intent["allocation"].values())
+            totals["refill_units"] += proof["troops_added"] if intent.get("native") else sum(intent["allocation"].values())
         elif kind == "training":
             add_counts(totals["trained"], {intent["troop"]: intent["quantity"]})
             add_counts(totals["training_spend"], intent["spend"])
