@@ -199,6 +199,31 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(read_object(self.path / "plan.json", {})["selection"]["max_total_commanders"], 6)
         self.assertIs(read_object(self.path / "config.json", {})["search_from_stationed_armies"], False)
 
+    def test_fort_edit_preserves_local_sweep_and_exact_connection_settings(self):
+        plan_path = self.path / "plan.json"
+        config_path = self.path / "config.json"
+        plan = read_object(plan_path, {})
+        plan["local_search_radius"] = 40
+        plan["selection"]["auto"]["min_troops"] = 100
+        plan["levy"] = {"claim_sequence": []}
+        plan["forts"] = {
+            "enabled": True, "preferred": ["315,480", "333,468"], "excluded": ["380,471"],
+        }
+        config = {"adb_server_port": None, "display_id": None, "adb_path": "", "ocr_width": None}
+        atomic_json(plan_path, plan)
+        atomic_json(config_path, config)
+        self.gui.reload()
+        before = plan_path.read_bytes(), config_path.read_bytes()
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        self.assertEqual((plan_path.read_bytes(), config_path.read_bytes()), before)
+
+        forts = self.gui.forms["Fort bases", "forts"].controls
+        forts["preferred"][2].set(["333,468", "315,480"])
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        plan["forts"]["preferred"].reverse()
+        self.assertEqual(read_object(plan_path, {}), plan)
+        self.assertEqual(config_path.read_bytes(), before[1])
+
     def test_return_speedup_settings_use_the_shared_validator_and_stay_optional(self):
         form = self.gui.forms["Commanders", "recall_speedups"].controls
         self.assertNotIn("recall_speedups", read_object(self.path / "plan.json", {}))
@@ -311,6 +336,17 @@ class WidgetTests(unittest.TestCase):
         self.assertIn("Barracks · Waiting · Scheduled after the last observed check", activity)
         self.assertIn("upper_left · verified job active", activity)
         self.assertIn("Return speedups · Waiting · No verified return route is eligible for a speedup check", activity)
+
+    def test_activity_surfaces_enabled_forts_with_an_unavailable_transfer_adapter(self):
+        atomic_json(self.path / "report.json", {
+            "state": "looking for a mob", "effective_plan_revision": "active-plan",
+            "forts": {"enabled": True, "transfer_adapter": "unavailable",
+                      "catalog": {"revision": "active-plan", "state": "land overview verified"}},
+        })
+        self.gui.refresh()
+        activity = self.gui.report_text.get("1.0", "end-1c")
+        self.assertIn("Fort staging · Unavailable · Commander transfers are unavailable in this runner", activity)
+        self.assertIn("Native land list · land overview verified", activity)
 
     def test_activity_waits_for_the_new_process_even_when_session_is_unchanged(self):
         runner = self.gui.runner

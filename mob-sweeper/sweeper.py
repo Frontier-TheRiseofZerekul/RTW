@@ -23,7 +23,7 @@ from pathlib import Path
 from uuid import uuid4
 from control import DEFAULT_CONFIG as CONFIG
 from control import (ControlChanged, InputNotInvoked, ObserverUnavailable, action_status_lines, atomic_json,
-                     launch_identity, read_object, runner_lock, runner_source, runner_source_times,
+                     launch_identity, read_object, reported_actions, runner_lock, runner_source, runner_source_times,
                      validate_config, validate_plan)
 
 SOURCE_FOLDER = Path(__file__).resolve().parent
@@ -2492,6 +2492,7 @@ class Sweeper:
                             "screen_phases": {phase: {name: self.sample_summary(values) for name, values in times.items()}
                                               for phase, times in self.phase_metrics.items()}},
                 "log": self.log_lines[-40:]}
+        data["actions"] = reported_actions(data)
         if self.run_id:
             data.update(run_id=self.run_id, run_context=self.run_context,
                         effective_plan=self.plan if self.revision else None)
@@ -6619,10 +6620,11 @@ def show_status(watch=False):
                 print("Run context", json.dumps(context, ensure_ascii=False))
             if "effective_plan" in report:
                 print("Effective plan", json.dumps(report["effective_plan"], ensure_ascii=False))
-            if report.get("actions"):
+            action_lines = tuple(action_status_lines(report))
+            if action_lines:
                 print()
                 print("Action status")
-                for line in action_status_lines(report):
+                for line in action_lines:
                     print(line)
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")
@@ -6786,8 +6788,7 @@ def main(argv=None):
             print(f"RTA build {source['git_revision'] or source['source_sha256']} | "
                   f"effective plan {plan_revision(plan)} | config {plan_revision(cfg)}",
                   file=sys.stderr, flush=True)
-            print(json.dumps({**plan, "paused": plan.get("paused", False),
-                              "sweep": plan.get("sweep", [])}, indent=2))
+            print(json.dumps(plan, indent=2))
             return 0
         cfg = load_config()
         if args.inspect_battle:

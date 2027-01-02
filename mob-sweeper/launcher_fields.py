@@ -8,6 +8,7 @@ RULE = {
     "min_level": ("Minimum mob level", "int"),
     "max_level": ("Maximum mob level", "int"),
     "min_stamina": ("Minimum stamina", "int"),
+    "min_troops": ("Minimum troops", "int"),
     "min_power": ("Minimum army power", "int"),
     "max_march_minutes": ("Maximum march minutes", "int"),
     "avoid": ("Avoid mob types", "names"),
@@ -46,6 +47,7 @@ PAGES = {
         "": {
             "plan_id": ("Plan name", "text"), "session_id": ("Session ID", "text"),
             "paused": ("Plan paused", "bool"), "scan": ("Scan armies and reserves once", "bool"),
+            "local_search_radius": ("Observed local search radius (map units)", "int"),
         },
         "selection": {
             "include": ("Named commanders", "commanders"),
@@ -65,7 +67,7 @@ PAGES = {
     },
     "Fort bases": {
         "forts": {
-            "enabled": ("Plan sweeps from verified owned or authorized forts", "bool"),
+            "enabled": ("Enable staging preferences for owned or authorized forts", "bool"),
             "mobs_per_ready_commander": ("Nearby targets per ready commander", "int"),
             "minimum_fort_targets": ("Minimum eligible targets near a fort", "int"),
             "preferred": ("Preferred fort coordinates in X,Y form", "names"),
@@ -196,6 +198,7 @@ TOOLTIPS = {
     "max_runtime_minutes": "Unlimited runs until you pause or stop it. Enter minutes for a timed session.",
     "difficulty_mode": "Use a native label threshold or Unrestricted. Both use your mob levels and current troops without a power comparison.",
     "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
+    "local_search_radius": "Applies when the headless runner is started with --local-home. Zero uses the home search origin.",
     "difficulty_filter_enabled": "On by default. Turning it off overrides the difficulty label, defender-power ceiling, and army-to-defender power ratio.",
     "allowed_difficulties": "This list applies to the legacy policy. An unreadable label blocks an order when its policy requires a label.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",

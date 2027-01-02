@@ -3611,11 +3611,27 @@ class SweepTests(unittest.TestCase):
         requested = {**PLAN, "plan_id": "live-plan-check", "local_search_radius": 40}
         s.write_json("launch.json", requested)
         output = io.StringIO()
+        build = io.StringIO()
         with (patch.object(s, "Device", side_effect=AssertionError("connected")),
-              contextlib.redirect_stdout(output)):
+              patch.object(s, "verify_startup_source", return_value={"git_revision": "fixture"}),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(build)):
             self.assertEqual(s.main(["--dry-run", "--plan-file", s.P("launch.json"),
                                      "--local-home", "Home", "315", "480"]), 0)
-        self.assertEqual(json.loads(output.getvalue()), {**requested, "paused": False})
+        printed = json.loads(output.getvalue())
+        self.assertEqual(printed, requested)
+        self.assertIn(f"effective plan {s.plan_revision(printed)}", build.getvalue())
+
+    def test_status_reports_fort_adapter_and_ignores_a_catalog_from_another_plan(self):
+        s.write_json("report.json", {
+            "state": "looking for a mob", "effective_plan_revision": "active-plan",
+            "forts": {"enabled": True, "transfer_adapter": "unavailable",
+                      "catalog": {"revision": "old-plan", "state": "land overview verified"}},
+        })
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(s.show_status(), 0)
+        self.assertIn("Fort staging · Unavailable · Commander transfers are unavailable in this runner",
+                      output.getvalue())
+        self.assertNotIn("land overview verified", output.getvalue())
 
     def test_once_exits_after_one_verified_battle(self):
         self.replay_once()

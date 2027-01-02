@@ -349,6 +349,7 @@ class Form(ttk.Frame):
         self.fields, self.troop_context = fields, troop_context
         self.controls = {}
         self.original = {}
+        self.initial = {}
         self.preview_key = None
         self.loading = False
         self.override = "name" in fields
@@ -482,16 +483,17 @@ class Form(ttk.Frame):
         if path:
             variable.set(path)
 
-    def set(self, values):
+    def set(self, values, defaults=None):
         self.preview_key = None
         self.loading = True
         self.original = values
+        rendered = {**(defaults or {}), **values}
         for key, (kind, variable, widget) in self.controls.items():
-            value = values.get(key)
+            value = rendered.get(key)
             if variable is None:
                 widget.set(value)
             elif kind == "bool":
-                variable.set(bool(values.get(key, key == "difficulty_filter_enabled")))
+                variable.set(bool(rendered.get(key, key == "difficulty_filter_enabled")))
             elif kind == "ratio_basis":
                 variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
             elif kind == "levy_sequence":
@@ -502,22 +504,22 @@ class Form(ttk.Frame):
                 variable.set(LIMIT_UNLIMITED)
             else:
                 variable.set("" if value is None else value)
+        self.initial = deepcopy({key: widget.get() if variable is None else variable.get()
+                                 for key, (_, variable, widget) in self.controls.items()})
         self.loading = False
 
     def get(self):
-        values = {key: value for key, value in self.original.items() if key not in self.fields}
+        values = dict(self.original)
         for key, (kind, variable, widget) in self.controls.items():
             value = widget.get() if variable is None else variable.get()
+            if key in self.initial and value == self.initial[key]:
+                continue
+            values.pop(key, None)
             if kind in {"difficulty_override", "troop_ratio_override"}:
                 if value is not None:
                     values[key] = value
                 continue
-            if key == "difficulty_filter_enabled":
-                if not value or key in self.original:
-                    values[key] = value
-                continue
-            if (value == "" or (value is False and key not in self.original and key != "search_from_stationed_armies")
-                    or (not value and variable is None and key not in self.original)):
+            if value == "" or (not value and variable is None and key not in self.original):
                 continue
             if kind == "ratio_basis":
                 value = next((basis for basis, label in RATIO_LABELS.items() if label == value), value)
@@ -604,15 +606,20 @@ def branch(document, path):
     return value
 
 
-def patch_branch(document, path, updated):
-    if not path.strip():
-        document.update(updated)
-        return
-    keys = path.split(".")
-    for key in keys[:-1]:
-        document = document.setdefault(key, {})
-    if updated:
-        document[keys[-1]] = updated
+def patch_branch(document, path, fields, updated):
+    parent = None
+    for key in path.split(".") if path.strip() else ():
+        if key not in document and not updated:
+            return
+        parent, document = document, document.setdefault(key, {})
+        if not isinstance(document, dict):
+            raise ValueError(f"Correct {path} on the JSON tab.")
+    had_values = bool(document)
+    for field in fields.keys() - updated.keys():
+        document.pop(field, None)
+    document.update(updated)
+    if parent is not None and had_values and not document:
+        del parent[key]
 
 
 class Launcher:
@@ -821,18 +828,15 @@ class Launcher:
     def render_settings(self):
         self.loading = True
         plan, config = deepcopy(self.settings.plan), deepcopy(self.settings.config)
-        selection = plan.get("selection")
-        if isinstance(selection, dict) and "mode" in selection:
-            selection.setdefault("auto_fill", selection["mode"] == "auto")
-            del selection["mode"]
         for (page, path), form in self.forms.items():
             owner = config if page == "Connection" else plan
             current = branch(owner, path)
             fields = PAGES[page][path]
-            if page == "Connection":
-                current = {**DEFAULT_CONFIG, **current}
             values = {key: current[key] for key in fields if key in current}
-            form.set(values)
+            defaults = DEFAULT_CONFIG if page == "Connection" else {}
+            if path == "selection" and "mode" in current:
+                defaults = {"auto_fill": current["mode"] == "auto"}
+            form.set(values, defaults)
         for editor, raw, valid in ((self.plan_editor, self.settings.plan_raw, self.settings.plan),
                                    (self.config_editor, self.settings.config_raw, self.settings.config)):
             text = raw.decode("utf-8-sig", errors="replace") if raw is not None else json.dumps(valid, indent=2)
@@ -862,9 +866,13 @@ class Launcher:
         return self.form_settings()
 
     def form_settings(self):
-        plan, config = {}, {}
+        plan, config = deepcopy(self.settings.plan), deepcopy(self.settings.config)
         for (page, path), form in self.forms.items():
-            patch_branch(config if page == "Connection" else plan, path, form.get())
+            patch_branch(config if page == "Connection" else plan, path, form.fields, form.get())
+        selection = plan.get("selection", {})
+        saved_selection = self.settings.plan.get("selection", {})
+        if "mode" in selection and selection.get("auto_fill") != saved_selection.get("auto_fill"):
+            selection.pop("mode")
         return plan, config
 
     def save(self):
@@ -975,8 +983,9 @@ class Launcher:
                         summary.append(f"Outbound by last verified ETA {outbound} · Requested limit {label}")
                         if len(marches) > outbound:
                             summary.append(f"Retained other orders {len(marches) - outbound}")
-                if report.get("actions"):
-                    summary.extend(("", "Action status", *action_status_lines(report), ""))
+                action_lines = tuple(action_status_lines(report))
+                if action_lines:
+                    summary.extend(("", "Action status", *action_lines, ""))
                 levy = report.get("maintenance", {}).get("levy", {})
                 if levy.get("status") and levy["status"] != "disabled":
                     if levy.get("claims") is None:

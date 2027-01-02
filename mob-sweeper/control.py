@@ -254,11 +254,34 @@ ACTION_LABELS = {
     "sweep": "Sweep", "outfit": "Legacy equip", "refill": "Automatic equip / refill",
     "heal": "Apothecary", "training": "Barracks", "levy": "Gold Levy",
     "owned_speedup": "Treatment speedups", "recall_speedup": "Return speedups",
+    "forts": "Fort staging",
 }
 
 
+def reported_actions(report):
+    actions = report.get("actions") or {}
+    forts = report.get("forts")
+    if "forts" in actions or not isinstance(forts, dict):
+        return actions
+    configured = forts.get("enabled") is True
+    supported = forts.get("transfer_adapter") == "available"
+    if not configured:
+        state, reason = "Disabled", "Fort staging is disabled in the effective plan"
+    elif forts.get("transfer_adapter") == "unavailable":
+        state, reason = "Unavailable", "Commander transfers are unavailable in this runner"
+    else:
+        state, reason = "Unknown", "The runner has not reported commander transfer readiness"
+    subjects = {}
+    catalog = forts.get("catalog") or {}
+    revision = report.get("effective_plan_revision")
+    if revision and catalog.get("revision") == revision and catalog.get("state"):
+        subjects["Native land list"] = catalog["state"]
+    return {**actions, "forts": {"configured": configured, "supported": supported,
+                                  "state": state, "reason": reason, "subjects": subjects}}
+
+
 def action_status_lines(report):
-    actions = report.get("actions", {})
+    actions = reported_actions(report)
     for kind, label in ACTION_LABELS.items():
         if entry := actions.get(kind):
             yield f"{label} · {entry['state']} · {entry['reason']}"
