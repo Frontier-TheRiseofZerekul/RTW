@@ -328,7 +328,7 @@ class SweepTests(unittest.TestCase):
         self.reader.card = lambda frame: frame[2]
         self.bot.shot = lambda: (scope, False, None)
         frames = iter([[(other_scope, True, None), (scope, True, None)],
-                       [(scope, False, (35, (2, 3), "Wrong")), (scope, False, MOB)]])
+                       [(scope, False, (45, (2, 3), "Wrong")), (scope, False, MOB)]])
 
         def ready(predicate, limit):
             return next((frame for frame in next(frames) if predicate(frame)), None)
@@ -430,6 +430,50 @@ class SweepTests(unittest.TestCase):
         self.bot.search_candidates = lambda anchor, first, visited: iter([MOB])
         self.assertEqual(next(self.bot.find(45)), MOB)
         self.assertEqual(checked, ["current"])
+
+    def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
+        self.bot.low = 30
+        origin = (1059, 1217)
+        self.bot.last_im = (40, origin, None, None)
+        self.bot.frame_current = True
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
+        checked = []
+
+        def search_once(before):
+            checked.append(before)
+            return (*before[:2], 0, 0)
+
+        self.bot.search_once = search_once
+        self.bot.step_down = lambda level: self.fail("A verified empty query cannot justify lowering the bound")
+        self.assertIsNone(self.bot.probe("current", 40))
+        self.assertIsNone(self.bot.probe("current", 35))
+        self.bot.last_im = (35, origin, None, None)
+        self.assertIsNone(self.bot.probe("current", 35))
+        self.bot.last_im = (35, (1060, 1217), None, None)
+        self.assertIsNone(self.bot.probe("current", 35))
+        self.assertEqual(checked, [(40, origin, None, None), (35, (1060, 1217), None, None)])
+
+    def test_card_level_can_be_below_search_bound_but_must_meet_plan_minimum(self):
+        scope = (40, (1059, 1217), 1, 1)
+        card = (35, (121, 340), "Fallen")
+        self.bot.shot = lambda: scope
+        self.reader.card = lambda frame: card
+        self.bot.wait_for = lambda predicate, limit: scope if predicate(scope) else None
+        self.bot.low = 40
+        self.assertEqual(list(self.bot.search_candidates("current", scope, set())), [])
+        self.bot.low = 35
+        self.assertEqual(list(self.bot.search_candidates("current", scope, set())), [card])
+
+    def test_deferred_chart_precedes_search_only_when_all_named_commanders_need_it(self):
+        self.bot.plan = validate_plan({**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
+        receipt = {"commander": "Isildur", "loss_review_pending": True, "binding": self.bot.binding}
+        self.bot.journal["receipts"] = [receipt]
+        self.assertFalse(self.bot.loss_review_blocks_roster())
+        self.bot.journal["receipts"].append({**receipt, "commander": "Balin"})
+        self.assertTrue(self.bot.loss_review_blocks_roster())
+        self.bot.plan["selection"]["auto_fill"] = True
+        self.assertFalse(self.bot.loss_review_blocks_roster())
 
     def test_repeated_coordinates_end_scope_instead_of_looping(self):
         origin = (1059, 1217)
@@ -832,9 +876,50 @@ class SweepTests(unittest.TestCase):
         self.bot.confirm_active_march = unreadable
         self.bot.wait_for_screen = lambda expected, limit=0: "map"
         self.bot.reconcile_dispatch(pending)
+        self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.now = pending["attempted_at"] + pending["march_seconds"]
+        self.bot.reconcile_dispatch(pending)
         self.assertIsNone(self.journal()["pending"])
         self.assertEqual(self.journal()["receipts"][0]["result"], "victory")
         self.assertEqual(self.device.taps, [s.SEND, s.BACK])
+
+    def test_report_screen_stays_closed_until_due_then_backs_off_a_missing_match(self):
+        order = {"commander": "Isildur", "attempted_at": self.now - 30,
+                 "march_seconds": 90, "eta_at": self.now + 20}
+
+        def check(candidate, *, quick):
+            self.assertEqual(candidate, order)
+            self.assertTrue(quick)
+            self.bot.tap(s.REPORTS)
+            return False
+
+        self.bot.check_reports = check
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [])
+        self.now += 20
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [s.REPORTS])
+        self.assertEqual(self.bot.report_due_at(order), self.now + 15)
+        self.now += 14
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [s.REPORTS])
+        self.now += 1
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [s.REPORTS, s.REPORTS])
+        self.assertEqual(self.bot.report_due_at(order), self.now + 30)
+
+    def test_empty_search_does_not_open_old_reports_when_another_army_can_sweep(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
+        self.bot.journal["receipts"] = [{"commander": "Isildur", "loss_review_pending": True,
+                                        "binding": self.bot.binding}]
+        self.bot.report = lambda state: setattr(self.bot, "state", state)
+        self.bot.candidates = lambda rules: iter(())
+        self.bot.review_deferred_losses = lambda: self.fail("Search exhaustion opened old reports")
+        self.bot.nap_until_work = lambda seconds: None
+        self.bot.cycle()
+        self.assertEqual(self.bot.state, "no mobs in reach for this plan")
+        self.assertEqual(self.device.taps, [])
 
     def test_outbound_shortcuts_skip_wrong_focus_without_waiting_for_its_timer(self):
         self.assertEqual(self.commit(), "pending")

@@ -18,7 +18,10 @@
 - Skips visible routes that end at the centered search tile, and checks again on its mob card. Qualified against one observed route to a fort and six clear mob views. Different route colors and crossing lines are covered by local tests. In-game coverage of other players' route styles is still unverified.
 - Leaves a matched quick battle report before extracting rewards from its captured frame. Casualty charts still require matching report details and may be reviewed separately.
 - Moves on as soon as a shortcut shows a different march, skips countdowns longer than the pending march preview permits, and falls back to the matching battle report after a confirmation timeout.
-- Passed 112 local tests and headless plan validation.
+- Treats mob search levels as upper bounds and validates each mob's actual level. A verified empty scope suppresses equal and smaller searches at that origin for the retry window.
+- Checks reports when a verified march or an unresolved order is due. An unmatched check backs off for 15, 30, 60, then 90 seconds. Empty searches do not open old reports. The runner reviews deferred casualties when they are blocking the configured roster.
+- Measures full report checks separately from the time between recognizing the report screen and issuing the exit input.
+- Passed 117 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 

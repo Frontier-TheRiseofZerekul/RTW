@@ -914,11 +914,15 @@ class Sweeper:
         self.readiness_ms = deque(maxlen=256)
         self.previous_input = None
         self.frame_current = False
-        self.next_report_check = 0
+        self.report_waits = {}
+        self.report_opens = 0
+        self.report_checks_without_match = 0
         self.outbound_report_fallback = None
         self.next_loss_review = 0
         self.next_pending_maintenance = 0
         self.report_dwell_ms = deque(maxlen=256)
+        self.report_open_to_exit_ms = deque(maxlen=256)
+        self.quick_report_open_at = None
         self.army_dwell_ms = deque(maxlen=256)
         self.order_captures = deque(maxlen=256)
         self.order_ocr_calls = deque(maxlen=256)
@@ -926,7 +930,9 @@ class Sweeper:
         self.travel_observations = {}
         self.cache_key = None
         self.search_result = None
+        self.search_probe_reason = ""
         self.search_targets = OrderedDict()
+        self.empty_search_scopes = {}
         self.occupied_search_skips = 0
         self.reused_search_skips = 0
         self.visible_march_skips = 0
@@ -1101,7 +1107,7 @@ class Sweeper:
                                              "spend": maintenance_totals.get("training_spend")}},
                 "scheduler": {"phase": self.watch_phase["phase"] if self.watch_phase else None,
                               "oldest_active_eta": min((march["eta_at"] for march in active), default=None),
-                              "next_report_check": self.next_report_check or None,
+                              "next_report_check": self.next_report_at(),
                               "next_maintenance_check": self.next_maintenance_check,
                               "last_watchdog": self.last_watchdog},
                 "requested_concurrency": requested_concurrency, "confirmed_concurrency": len(active),
@@ -1121,6 +1127,9 @@ class Sweeper:
                             "reused_search_skips": self.reused_search_skips,
                             "visible_march_skips": self.visible_march_skips,
                             "quick_report_dwell": self.sample_summary(self.report_dwell_ms),
+                            "verified_report_to_exit": self.sample_summary(self.report_open_to_exit_ms),
+                            "report_opens": self.report_opens,
+                            "report_checks_without_match": self.report_checks_without_match,
                             "army_order_dwell": self.sample_summary(self.army_dwell_ms),
                             "submitted_order_sample_count": len(self.order_captures),
                             "captures_per_submitted_order": list(self.order_captures),
@@ -1356,10 +1365,9 @@ class Sweeper:
         return self.r.panel(adjusted)[0] if adjusted is not None else None
 
     def probe(self, a, top):
-        """Search around one spot from the highest level down. Returns (level, number of mobs) or None.
-        Leaves the search panel open on the first result."""
-        retry = self.cfg["empty_spot_retry_minutes"] * 60
+        """Search once at a verified upper bound. No smaller query can add results."""
         self.search_result = None
+        self.search_probe_reason = "search scope or result unreadable"
         if a == "current":
             frame = self.last_im if self.frame_current else self.shot()
             scene = self.r.screen(frame)
@@ -1376,25 +1384,41 @@ class Sweeper:
             if not self.go_anchor(a):
                 return None
             lv = self.open_search(top)
-        for _ in range(15):
-            while lv is not None and (lv > top or self.now() - self.empty.get((a, lv), -1e9) < retry):
-                new = self.step_down(lv)
-                if new is None:
-                    return None
-                lv = new
-            if lv is None or lv < self.low:
-                return None
-            before = self.r.panel(self.last_im)
-            result = self.search_once(before)
-            if result is None:
-                return None
-            actual, start, index, count = self.r.panel(result)
-            if count:
-                self.search_result = (actual, start, index, count)
-                return actual, count
-            self.empty[(a, lv)] = self.now()
+        if lv is None or lv < self.low:
+            self.search_probe_reason = "search upper bound could not be set within the plan"
+            return None
+        _, origin, _, _ = self.r.panel(self.last_im)
+        if self.same_scope_was_empty(origin, min(lv, top)):
+            return None
+        while lv is not None and lv > top:
             lv = self.step_down(lv)
+        if lv is None or lv < self.low:
+            self.search_probe_reason = "search upper bound could not be set within the plan"
+            return None
+        before = self.r.panel(self.last_im)
+        level, origin, _, _ = before
+        if level != lv or origin is None or self.same_scope_was_empty(origin, level):
+            return None
+        result = self.search_once(before)
+        if result is None:
+            return None
+        actual, start, index, count = self.r.panel(result)
+        if count:
+            self.search_result = (actual, start, index, count)
+            return actual, count
+        self.empty_search_scopes[(origin, level)] = self.now()
+        self.search_probe_reason = f"no mobs at or below level {level}"
+        if len(self.empty_search_scopes) > 128:
+            del self.empty_search_scopes[min(self.empty_search_scopes, key=self.empty_search_scopes.get)]
         return None
+
+    def same_scope_was_empty(self, origin, upper_bound):
+        cutoff = self.now() - self.cfg["empty_spot_retry_minutes"] * 60
+        for (point, bound), seen in self.empty_search_scopes.items():
+            if point == origin and bound >= upper_bound and seen > cutoff:
+                self.search_probe_reason = f"same search scope verified empty at or below level {bound}"
+                return True
+        return False
 
     def search_once(self, before, *, same_count=False):
         """Advance one visible result and wait until the displayed index actually changes."""
@@ -1463,7 +1487,7 @@ class Sweeper:
             if self.visible_march_at_target(frame):
                 return INCOMING_MARCH
         self.tap(MOB)
-        frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and card[0] == level,
+        frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and 1 <= card[0] <= level,
                               limit=3)
         return self.r.card(frame) if frame is not None else None
 
@@ -1501,7 +1525,7 @@ class Sweeper:
                 seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
-                if fresh and not self.search_target_blocked(coordinates):
+                if fresh and self.low <= candidate[0] <= level and not self.search_target_blocked(coordinates):
                     self.anchor = anchor
                     yield candidate
             if self.scheduled_work_due():
@@ -1588,7 +1612,7 @@ class Sweeper:
                         continue                 # compare with another spot first
                     best = None
                 else:
-                    self.log(f"{a}: no verified candidate")
+                    self.log(f"{a}: {self.search_probe_reason}")
                     continue
             lv, n = got
             self.top_seen = max(self.top_seen, lv)
@@ -1626,6 +1650,7 @@ class Sweeper:
             return
         self.cache_key = key
         self.empty.clear()
+        self.empty_search_scopes.clear()
         self.travel_observations.clear()
         self.search_targets.clear()
         cache = read_object(P("search_cache.json"), {})
@@ -1633,6 +1658,9 @@ class Sweeper:
             for anchor, level, seen in cache.get("empty", []):
                 if self.now() - seen < self.cfg["empty_spot_retry_minutes"] * 60:
                     self.empty[anchor, level] = seen
+            for x, y, level, seen in cache.get("empty_search_scopes", []):
+                if self.now() - seen < self.cfg["empty_spot_retry_minutes"] * 60:
+                    self.empty_search_scopes[(x, y), level] = seen
             for name, x, y, seconds, seen in cache.get("travel", []):
                 if self.now() - seen < 300:
                     self.travel_observations[name, x, y] = seconds, seen
@@ -1644,6 +1672,8 @@ class Sweeper:
         travel = sorted(self.travel_observations.items(), key=lambda entry: entry[1][1])[-128:]
         write_json("search_cache.json", {"key": self.cache_key,
                    "empty": [[anchor, level, seen] for (anchor, level), seen in observed],
+                   "empty_search_scopes": [[*origin, level, seen]
+                                           for (origin, level), seen in self.empty_search_scopes.items()],
                    "travel": [[name, x, y, seconds, seen] for (name, x, y), (seconds, seen) in travel]})
 
     def start_session(self):
@@ -1991,17 +2021,24 @@ class Sweeper:
         if pending is None or pending.get("binding") != self.binding:
             return False
         started = self.monotonic()
+        self.quick_report_open_at = None
         with self.watch_screen("battle report", 14 if quick else 35):
             result = self.find_report(pending, quick=quick, review=review)
         if quick:
             frame = self.last_im
             needs_exit = self.frame_current and frame is not None and self.r.screen(frame) == "reports"
             if needs_exit:
-                self.tap(BACK)
+                self.leave_quick_report()
             if needs_exit or result:
                 self.wait_for_screen("map", limit=4)
             self.report_dwell_ms.append((self.monotonic() - started) * 1000)
         return result
+
+    def leave_quick_report(self):
+        exit_ready = self.monotonic()
+        self.tap(BACK)
+        if self.quick_report_open_at is not None:
+            self.report_open_to_exit_ms.append((exit_ready - self.quick_report_open_at) * 1000)
 
     def find_report(self, pending, *, quick=False, review=False):
         im = self.shot()
@@ -2015,6 +2052,7 @@ class Sweeper:
             screen = "map" if im is not None else "other"
         if screen == "map" and not self.r.panel(im)[0]:
             self.tap(REPORTS)
+            self.report_opens += 1
             im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame),
                                limit=4 if quick else 6)
         elif screen != "reports":
@@ -2022,6 +2060,8 @@ class Sweeper:
         if im is None:
             return False
 
+        if quick:
+            self.quick_report_open_at = self.monotonic()
         rows = self.report_rows(im)
         for y, result in rows[:2] if quick else rows:
             timeout = 2.5 if quick else 6
@@ -2042,7 +2082,7 @@ class Sweeper:
             elif self.matches_report(pending, battle):
                 # The matched frame stays valid as evidence after leaving the report.
                 if quick:
-                    self.tap(BACK)
+                    self.leave_quick_report()
                 rewards, losses = self.r.battle_evidence(im)
                 casualties = self.read_battle_chart(battle) if losses is None and not quick else None
                 if casualties is not None:
@@ -2066,8 +2106,7 @@ class Sweeper:
             return None
         casualties = self.r.battle_chart_losses(chart, battle)
         self.tap(BATTLE_CHART_CLOSE)
-        restored = self.wait_for(lambda frame: self.r.battle_detail(frame) == battle, limit=6)
-        return casualties if restored is not None else None
+        return casualties
 
     def report_rows(self, im):
         outcomes = {"victory": "victory", "failure": "defeat", "defeat": "defeat", "draw": "draw"}
@@ -2113,7 +2152,18 @@ class Sweeper:
         if target is None:
             return False
         self.next_loss_review = self.now() + 30
+        self.log(f"Reviewing the matched casualty chart to make {target['commander']} eligible again")
         return self.check_reports(target, review=True)
+
+    def loss_review_blocks_roster(self):
+        included, excluded = selection_lists(self.plan)
+        assigned = included - excluded
+        selection = self.plan.get("selection", {})
+        if not assigned or selection.get("auto_fill", selection.get("mode") == "auto"):
+            return False
+        waiting = {normalized(entry["commander"]) for entry in self.journal["receipts"]
+                   if entry.get("loss_review_pending") and entry["binding"] == self.binding}
+        return assigned <= waiting
 
     def matches_report(self, pending, battle):
         if not battle or not (
@@ -2389,14 +2439,48 @@ class Sweeper:
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
 
+    def report_due_at(self, order):
+        eta = order.get("eta_at")
+        if eta is None:
+            eta = order["attempted_at"] + order["march_seconds"]
+        retry_at, _ = self.report_waits.get(order.get("attempted_at"), (0, 0))
+        return max(eta, retry_at)
+
+    def next_report_at(self):
+        orders = self.journal["marches"]
+        if self.journal["pending"] is not None:
+            orders = [*orders, self.journal["pending"]]
+        return min((self.report_due_at(order) for order in orders), default=None)
+
+    def check_due_report(self, order, *, quick):
+        now = self.now()
+        due = self.report_due_at(order)
+        if now < due:
+            return False
+        key = order["attempted_at"]
+        self.log(f"Checking the due battle report for {order['commander']}")
+        if self.check_reports(order, quick=quick):
+            self.report_waits.pop(key, None)
+            return True
+        _, misses = self.report_waits.get(key, (0, 0))
+        delay = (15, 30, 60, 90)[min(misses, 3)]
+        eta = order.get("eta_at", order["attempted_at"] + order["march_seconds"])
+        if now > eta + 120:
+            delay = max(delay, self.cfg["report_check_minutes"] * 60)
+        self.report_waits[key] = self.now() + delay, misses + 1
+        self.report_checks_without_match += 1
+        self.log(f"No matching new report for {order['commander']}; check again in {delay}s")
+        return False
+
     def scheduled_work_due(self):
         now = self.now()
-        return ((now >= self.next_report_check and any(march["eta_at"] <= now for march in self.journal["marches"]))
+        return (any(self.report_due_at(march) <= now for march in self.journal["marches"])
                 or (self.next_maintenance_check is not None and now >= self.next_maintenance_check))
 
     def nap_until_work(self, seconds):
-        if self.next_maintenance_check is not None:
-            seconds = min(seconds, max(0, self.next_maintenance_check - self.now()))
+        due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
+        if due:
+            seconds = min(seconds, max(0, min(due) - self.now()))
         return self.nap(seconds)
 
     def cycle(self):
@@ -2424,14 +2508,12 @@ class Sweeper:
             return
         if marches:
             oldest = min(marches, key=lambda march: march["eta_at"])
-            if (self.once or self.now() >= oldest["eta_at"]) and self.now() >= self.next_report_check:
-                self.next_report_check = self.now() + 10
-                quick = not self.once and self.concurrency() > 1 and not self.plan.get("safety", {}).get("max_session_losses")
-                matched = self.check_reports(oldest, quick=True) if quick else self.check_reports(oldest)
-                if matched:
-                    self.report("battle verified")
-                    return
-            must_wait = not available_commands(self.concurrency(), marches, None) or self.once or self.now() > oldest["eta_at"] + 120
+            next_order = min(marches, key=self.report_due_at)
+            quick = not self.once and self.concurrency() > 1 and not self.plan.get("safety", {}).get("max_session_losses")
+            if self.check_due_report(next_order, quick=quick):
+                self.report("battle verified")
+                return
+            must_wait = not available_commands(self.concurrency(), marches, None) or self.once
         self.start_session()
         self.restore_search()
         limit = self.cap_reason()
@@ -2442,15 +2524,13 @@ class Sweeper:
                 if self.handle_maintenance():
                     return
         if must_wait or (limit and marches):
-            if not self.once and len(marches) == self.concurrency() and self.review_deferred_losses():
-                return
-            wait_seconds = max(0, min(10, max(oldest["eta_at"], self.next_report_check) - self.now()))
+            wait_seconds = max(0, self.next_report_at() - self.now())
             state = limit or "waiting for confirmed marches"
             self.report(f"{state}; next report check in {wait_seconds:.0f}s")
             if (self.once or limit) and self.now() > oldest["eta_at"] + 120:
                 self.finished_once, self.exit_code = True, 1
             else:
-                self.nap_until_work(max(1, wait_seconds))
+                self.nap_until_work(max(1, min(30, wait_seconds)))
             return
         if limit:
             self.report(limit)
@@ -2475,7 +2555,7 @@ class Sweeper:
                 self.nap_until_work(15)
             return
 
-        if not self.once and not marches and self.review_deferred_losses():
+        if not self.once and not marches and self.loss_review_blocks_roster() and self.review_deferred_losses():
             self.report("deferred battle losses verified")
             return
         self.report("looking for a mob")
@@ -2496,7 +2576,7 @@ class Sweeper:
             if self.stop_now():
                 return
             if outcome == "busy" and not self.once:
-                if not self.review_deferred_losses():
+                if not self.loss_review_blocks_roster() or not self.review_deferred_losses():
                     self.hold(mob)
                 return
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
@@ -2505,9 +2585,6 @@ class Sweeper:
         self.save_search()
         if self.scheduled_work_due():
             self.report("scheduled work due; yielding target search")
-            return
-        if not self.once and self.review_deferred_losses():
-            self.report("deferred battle losses verified")
             return
         self.log("Nothing the plan allows is in reach right now.")
         self.report("no mobs in reach for this plan")
@@ -2592,21 +2669,20 @@ class Sweeper:
             except ScreenStalled:
                 self.outbound_report_fallback = pending["attempted_at"]
                 self.log("Outbound view time limit reached; awaiting the exact battle report")
-        first_check = min(30, pending["march_seconds"])
-        if age < first_check:
-            self.nap(min(10, first_check - age))
-            return
-        quick = not self.once and self.concurrency() > 1 and age < min(120, pending["march_seconds"])
-        matched = self.check_reports(quick=True) if quick else self.check_reports()
-        if matched:
+        quick = not self.once and self.concurrency() > 1 and age < pending["march_seconds"] + 120
+        related = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        next_order = min([pending, *related], key=self.report_due_at)
+        if self.check_due_report(next_order, quick=quick):
             self.report("battle verified")
             return
         stale = age > pending["march_seconds"] + 120
-        self.report("dispatch unverified; further sends blocked" if stale else "awaiting a matching battle report")
+        next_check = max(0, self.report_due_at(next_order) - self.now())
+        self.report("dispatch unverified; further sends blocked" if stale else
+                    f"awaiting a matching battle report; next check in {next_check:.0f}s")
         if self.once and stale:
             self.finished_once, self.exit_code = True, 1
         else:
-            self.nap(max(30, self.cfg["report_check_minutes"] * 60) if stale else 10)
+            self.nap(max(1, min(30 if stale else 10, next_check)))
 
     def candidates(self, rules):
         low = min(rule["min_level"] for rule in rules)
@@ -2643,8 +2719,7 @@ class Sweeper:
             return
         marches = self.journal["marches"]
         now = self.now()
-        next_report = min((max(march["eta_at"], self.next_report_check)
-                           for march in marches), default=now + 10)
+        next_report = min((self.report_due_at(march) for march in marches), default=now + 10)
         seconds = max(0, min(10, next_report - now))
         self.report(f"target ready; no eligible army, next check in {seconds:.0f}s")
         self.nap_until_work(seconds)
