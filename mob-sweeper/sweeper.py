@@ -534,11 +534,18 @@ class Reader:
         return (self.read_fixed_line(im, (398, 222, 524, 253), scale=2) == "Search for"
                 and self.read_fixed_line(im, (392, 249, 613, 289), scale=2) == "wandering troops")
 
+    def mobs_caption_visible(self, im):
+        if self.fixed_mobs_caption(im):
+            return True
+        caption = " ".join(t.strip() for t, _, _ in self.read(im, 310, 210, 625, 345))
+        return re.search(r"\bSearch for wandering troops\b", caption, re.I) is not None
+
+    def mobs_chooser_visible(self, im):
+        return self.read_fixed_line(im, (173, 115, 255, 150), scale=2) == "Mobs"
+
     def mob_search_panel_ready(self, im):
-        if not self.fixed_mobs_caption(im):
-            caption = " ".join(t.strip() for t, _, _ in self.read(im, 310, 210, 625, 345))
-            if not re.search(r"\bSearch for wandering troops\b", caption, re.I):
-                return False
+        if not self.mobs_caption_visible(im):
+            return False
         level, origin, _, _ = self.panel(im)
         return level is not None and origin is not None
 
@@ -2991,21 +2998,37 @@ class Sweeper:
         return self.r.screen(frame) == "map" and self.r.map_selection(frame)[0] == "settlement"
 
     def open_search_panel(self, frame=None):
+        exact_mobs = getattr(self.r, "mobs_chooser_visible", None)
+
         def mob_tab(im):
-            return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
+            return ((exact_mobs is not None and exact_mobs(im))
+                    or self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200)) is not None)
 
         def finder(im):
             return mob_tab(im) or self.r.find_text(im, r"^(?:Wood|Stone|Ore|Grain)$", (70, 23, 315, 590))
 
-        self.tap(SEARCH, verified_frame=frame)
-        im = self.wait_for(finder, limit=3)
-        if im is None:
-            return None
-        if not mob_tab(im):
-            self.tap(MOB_TAB)
-            if self.wait_for(mob_tab, limit=3) is None:
+        # The Search chooser can outlive an interrupted navigation attempt.
+        chooser_open = (exact_mobs is not None and self.is_current_frame(frame) and self.has_fresh_frame()
+                        and exact_mobs(frame) and not self.r.army_order_footer_visible(frame))
+        im = frame
+        if not chooser_open:
+            self.tap(SEARCH, verified_frame=frame)
+            im = self.wait_for(finder, limit=3)
+            if im is None:
                 return None
-        self.tap(MOBS)
+        if not mob_tab(im):
+            self.tap(MOB_TAB, verified_frame=im)
+            im = self.wait_for(mob_tab, limit=3)
+            if im is None:
+                return None
+        # Opening Search can also restore the complete native Mobs panel directly.
+        if getattr(self.r, "mobs_caption_visible", None) and self.r.mobs_caption_visible(im):
+            if not self.r.mob_search_panel_ready(im):
+                im = self.wait_for(self.r.mob_search_panel_ready, limit=3)
+            if im is not None:
+                self.observe_scene(im, "search")
+            return im
+        self.tap(MOBS, verified_frame=im)
         return self.wait_for_screen("search")
 
     def open_search(self, requested=None, *, frame=None, expected_origin=None):

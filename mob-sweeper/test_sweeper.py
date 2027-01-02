@@ -1729,6 +1729,60 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(reader.mob_search_panel_ready(None))
         self.assertEqual(reader.panel.call_count, 2)
 
+    def test_search_reuses_the_current_chooser_after_a_workflow_yield(self):
+        self.device.frame = "chooser"
+        self.reader.mobs_chooser_visible = lambda frame: frame == "chooser"
+        self.reader.mobs_caption_visible = Mock(return_value=False)
+        dismiss_to_panel = self.device.tap
+
+        def tap(*point):
+            dismiss_to_panel(*point)
+            self.assertEqual(point, s.MOBS)
+            self.device.frame = "search"
+
+        self.device.tap = tap
+        before = self.bot.shot()
+        self.assertEqual(self.bot.open_search_panel(before), "search")
+        self.assertEqual(self.device.taps, [s.MOBS])
+        self.assertEqual(self.bot.capture_count, 2)
+
+    def test_search_waits_for_exact_scope_on_an_already_visible_mobs_panel(self):
+        self.device.frame = "search"
+        self.reader.mobs_chooser_visible = Mock(return_value=True)
+        self.reader.mobs_caption_visible = Mock(return_value=True)
+        self.reader.mob_search_panel_ready = Mock(side_effect=(False, True))
+        before = self.bot.shot()
+        self.assertEqual(self.bot.open_search_panel(before), "search")
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.bot.capture_count, 2)
+
+    @unittest.skipUnless(os.getenv("RTW_SEARCH_CHOOSER_FIXTURES"), "saved native Search chooser states were not supplied")
+    def test_saved_search_open_preserves_the_already_restored_native_scope(self):
+        evidence = Path(os.environ["RTW_SEARCH_CHOOSER_FIXTURES"])
+        frames = [s.recognition_frame(s.cv2.imread(str(evidence / f"finding-1-frame-{index}.jpg")), 1920)
+                  for index in range(3)]
+        restored, reopened, closed = frames
+        self.bot.r = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.assertTrue(self.bot.r.mobs_chooser_visible(restored))
+        self.assertTrue(self.bot.r.mob_search_panel_ready(restored))
+        self.assertTrue(self.bot.r.mob_search_panel_ready(reopened))
+        self.assertFalse(self.bot.r.mobs_chooser_visible(closed))
+        scope = (45, (566, 930), None, None)
+        self.assertEqual(self.bot.r.panel(restored), scope)
+        self.assertEqual(self.bot.r.panel(reopened), scope)
+
+        def tap(*point):
+            self.device.taps.append(point)
+            self.device.frame = restored if point == s.SEARCH else reopened
+
+        self.device.frame = closed
+        self.device.tap = tap
+        before = self.bot.shot()
+        self.assertEqual(self.bot.open_search(45, frame=before, expected_origin=scope[1]), 45)
+        self.assertEqual(self.bot.r.panel(self.bot.last_im), scope)
+        self.assertEqual(self.device.taps, [s.SEARCH])
+        self.assertEqual(self.bot.capture_count, 2)
+
     def test_fixed_mobs_caption_reuses_the_authoritative_scope_read(self):
         reader = object.__new__(s.Reader)
         reader.read_fixed_line = Mock(side_effect=("Search for", "wandering troops", "Search for", "wandering troops"))
