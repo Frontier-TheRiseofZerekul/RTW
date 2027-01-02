@@ -629,8 +629,9 @@ class GameMaintenance:
         def read_quantity(im):
             state = self.reader.conscript_status(im, slider_anchor=anchor)
             result = state.get("draft") if state else None
-            if result and result["position"] == subject:
-                return result["quantity"]
+            if result:
+                # A draft in another queue is a definite refusal, even while waiting for a transition.
+                return result["quantity"] if result["position"] == subject else -1
             if state and state["empty_draft"] and state["visible_slots"].get(subject) == "idle":
                 return 0
             return None
@@ -644,14 +645,16 @@ class GameMaintenance:
         width = self.bot.d.w
         lower = int(start[0] * width)
         self.bot.swipe(start, (self.point(right, y)[0], start[1]), 350, verified_frame=frame)
-        frame = self.bot.wait_for(lambda im: (read_quantity(im) or 0) > 0, limit=4)
+        frame = self.bot.wait_for(lambda im: (read_quantity(im) or 0) != 0, limit=4)
         if frame is None:
             return None
         observed = read_quantity(frame)
         if observed == quantity:
             return frame
+        if observed is None or observed < quantity:
+            return None
         start = thumb(frame)
-        if start is None or observed is None or observed < quantity:
+        if start is None:
             return None
         upper = int(start[0] * width)
         low_count, high_count = 0, observed

@@ -514,17 +514,27 @@ class MaintenanceReplay(unittest.TestCase):
                 self.assertEqual(int(end[0] * 1920), 1272)
                 self.scene("target")
 
+        transitions = []
+
+        def wait_for(predicate, limit):
+            accepted = predicate(self.bot.last_im)
+            transitions.append(accepted)
+            return self.bot.last_im if accepted else None
+
         self.bot.swipe.side_effect = drag
+        self.bot.wait_for.side_effect = wait_for
         for slot in ("upper_right", "upper_left"):
             with self.subTest(slot=slot):
                 self.scene("clear")
                 self.bot.swipe.reset_mock()
                 self.reader.conscript_status.reset_mock()
+                transitions.clear()
                 with (patch("maintenance_live.gold_slider_thumb", side_effect=(left_thumb, right_thumb)),
                       patch("maintenance_live.training_quote", return_value=(expected_cost, RESERVES)) as price,
                       patch.object(GameMaintenance, "gold_confirm", return_value=True)):
                     result = self.driver.observe_training("upper_left")
                 self.assertEqual(self.bot.swipe.call_count, 2)
+                self.assertEqual(transitions, [True, True])
                 self.reader.conscript_status.assert_any_call("maximum", slider_anchor=anchor)
                 self.bot.tap.assert_not_called()
                 self.assertIsNone(self.flow.data["pending"])
