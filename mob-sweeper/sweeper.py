@@ -1271,6 +1271,7 @@ class Sweeper:
         self.stop_file = os.environ.get("RTW_SWEEPER_STOP_FILE")
         self.plan_path = None
         self.local_home = None
+        self.next_local_empty_recovery = 0
         self.revision = None
         self.plan_error = None
         self.last_snapshot = float("-inf")
@@ -2108,6 +2109,32 @@ class Sweeper:
                 return True
         return False
 
+    def probe_nearby_after_empty(self, upper):
+        """Try one nearby Mobs origin after a verified local query returns no candidates."""
+        now = self.now()
+        frame = self.last_im
+        if (self.local_home is None or now < self.next_local_empty_recovery
+                or not self.is_current_frame(frame) or self.search_scene(frame) != "search"):
+            return None
+        _, origin, _, _ = self.r.panel(frame)
+        if not self.local_scope_allows(origin):
+            return None
+        self.next_local_empty_recovery = now + self.cfg["empty_spot_retry_minutes"] * 60
+        frame = self.leave_known_screen(frame)
+        if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
+            return None
+        self.input(self.d.swipe, pt(955, 407), pt(685, 489), 300, verified_frame=frame)
+        self.map_pans += 1
+        frame = self.wait_for_search_surface()
+        if frame is None or self.open_search(upper, frame=frame) is None:
+            return None
+        _, nearby, _, _ = self.r.panel(self.last_im)
+        if nearby == origin or not self.local_scope_allows(nearby):
+            self.log(f"Empty-search recovery stopped: nearby origin {nearby} was unchanged or outside the local radius")
+            return None
+        self.log(f"Empty-search recovery: trying nearby verified origin {nearby}")
+        return self.probe("current", upper)
+
     def local_scope_allows(self, origin):
         if origin is None:
             return False
@@ -2329,6 +2356,9 @@ class Sweeper:
                 a = queue.pop(0)
                 with self.watch_screen("mob search", 27):
                     got = self.probe(a, top)
+                    if got is None and a == "current" and self.search_probe_empty:
+                        self.search_observed_empty = True
+                        got = self.probe_nearby_after_empty(top)
                 looked += 1
                 if got:
                     self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")

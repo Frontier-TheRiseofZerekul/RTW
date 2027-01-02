@@ -1049,6 +1049,42 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(self.bot.search_observed_results)
         self.assertEqual(self.bot.search_remaining, 4)
 
+    def test_empty_local_search_checks_one_distinct_nearby_origin_without_lowering_the_level(self):
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.device.swipe = Mock()
+        for nearby, should_search in (((318, 486), True), ((330, 486), False), (FIXTURE_HOME, False)):
+            with self.subTest(nearby=nearby):
+                self.bot.next_local_empty_recovery = 0
+                self.device.swipe.reset_mock()
+                self.device.frame = "search"
+                self.bot.shot()
+                self.reader.panel = lambda frame: (40, FIXTURE_HOME if frame == "search" else nearby, None, None)
+                self.bot.search_scene = lambda frame: "search"
+
+                def leave(_frame):
+                    self.device.frame = "map"
+                    return self.bot.shot()
+
+                def reopened(upper, *, frame):
+                    self.assertEqual((upper, frame), (40, "map"))
+                    self.device.frame = "nearby"
+                    self.bot.shot()
+                    return 40
+
+                self.bot.leave_known_screen = leave
+                self.bot.wait_for_search_surface = lambda: self.bot.shot()
+                self.bot.open_search = reopened
+                self.bot.probe = Mock(return_value=(40, 3))
+
+                self.assertEqual(self.bot.probe_nearby_after_empty(40), (40, 3) if should_search else None)
+                self.assertIsNone(self.bot.probe_nearby_after_empty(40))
+                self.device.swipe.assert_called_once()
+                if should_search:
+                    self.bot.probe.assert_called_once_with("current", 40)
+                else:
+                    self.bot.probe.assert_not_called()
+
     def test_cycle_reports_unverified_preview_and_cursor_instead_of_empty_search(self):
         self.bot.once = True
         self.bot.try_send = Mock(return_value="unreadable")
