@@ -69,6 +69,9 @@ class Reader:
     def world_map_menu_visible(self, frame):
         return False
 
+    def overworld_modal(self, frame):
+        return "land overview" if frame == "owned forts" else None
+
     def notification_visible(self, frame):
         return frame == "reports"
 
@@ -311,6 +314,76 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.fort_catalog["survey"]["origin"], destination)
         self.assertEqual(self.bot.fort_catalog["survey"]["result_count"], 3)
         self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort search count verified")
+        self.assertIsNone(self.bot.journal["pending"])
+
+    def test_owned_fort_focus_requires_one_fresh_authorized_catalog_entry(self):
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        self.reader.owned_fort_catalog = Mock()
+        self.device.frame = "stale overview"
+        stale = self.bot.shot()
+        self.device.frame = "owned forts"
+        page = self.bot.shot()
+        self.assertIsNone(self.bot.focus_owned_fort(stale, (319, 480)))
+        self.reader.owned_fort_catalog.assert_not_called()
+
+        owned = {"name": "Same Name", "base": (319, 480), "point": (0.64, 0.42), "access": "owned"}
+        other = {**owned, "base": (320, 480), "point": (0.66, 0.42)}
+        for catalog in (None, {"visible_forts": [other]}, {"visible_forts": [owned, owned]},
+                        {"visible_forts": [{**owned, "access": "unknown"}]}):
+            with self.subTest(catalog=catalog):
+                self.reader.owned_fort_catalog.return_value = catalog
+                self.assertIsNone(self.bot.focus_owned_fort(page, owned["base"]))
+        self.assertEqual(self.device.taps, [])
+
+        self.reader.owned_fort_catalog.return_value = {"visible_forts": [other, owned]}
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+
+        def choose(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "map"
+
+        self.device.tap = choose
+        self.assertEqual(self.bot.focus_owned_fort(page, owned["base"]), "map")
+        self.assertEqual(self.device.taps, [owned["point"]])
+        self.reader.owned_fort_catalog.assert_called_with(page, "Owner", FIXTURE_HOME)
+        self.assertIsNone(self.bot.journal["pending"])
+
+    def test_wrong_fort_search_origin_recovers_without_recording_progress(self):
+        self.bot.observer = Mock()
+        self.bot.report = Mock()
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.bot.plan["forts"] = {"enabled": True}
+        destination = (319, 480)
+        entry = (0.64, 0.42)
+        self.bot.to_map = self.bot.shot
+        self.device.frame = "map"
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+        self.reader.land_overview_entry = Mock(return_value=(0.55, 0.08))
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+        self.reader.owned_fort_catalog = Mock(return_value={"count": 1, "complete": True, "visible_forts": [
+            {"name": "Nearby Fort", "base": destination, "point": entry, "access": "owned"},
+        ]})
+        self.reader.panel = lambda frame: (45, (320, 480), None, None)
+        self.bot.recover_native_map = Mock()
+        self.bot.mark_workflow_progress = Mock()
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "map" if (x, y) == entry else "owned forts"
+
+        def open_search(frame):
+            self.device.frame = "search"
+            return self.bot.shot()
+
+        self.device.tap = tap
+        self.bot.open_search_panel = open_search
+        self.assertTrue(self.bot.observe_forts_when_idle())
+        self.assertEqual(self.device.taps, [(0.55, 0.08), entry])
+        self.bot.recover_native_map.assert_called_once_with("search")
+        self.bot.mark_workflow_progress.assert_called_once_with(("owned-fort-catalog", self.bot.revision))
+        self.assertEqual(self.bot.fort_catalog["survey"]["origin"], (320, 480))
+        self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort search origin differs")
         self.assertIsNone(self.bot.journal["pending"])
 
     def test_native_recovery_walks_each_verified_parent_to_the_exact_home(self):
@@ -5104,6 +5177,43 @@ class OcrTests(unittest.TestCase):
         self.assertTrue(any(row["base"] == (565, 938) and row["access"] == "owned" for row in catalog["visible_forts"]))
         self.assertIsNone(reader.owned_fort_catalog(frame, "different player", (566, 930)))
         self.assertIsNone(reader.owned_fort_catalog(frame, "777slayer", (566, 931)))
+
+    @unittest.skipUnless(os.getenv("RTW_FORT_ROUTE_FIXTURES"), "retained native fort route is not supplied")
+    def test_retained_owned_fort_route_confirms_ownership_and_native_search_origin(self):
+        directory = Path(os.environ["RTW_FORT_ROUTE_FIXTURES"])
+        reader = s.Reader(2)
+
+        def native_frame(bundle, row):
+            encoded = bundle.read(row["file"])
+            pixels = s.cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), s.cv2.IMREAD_COLOR)
+            return s.recognition_frame(pixels, 1920)
+
+        with ZipFile(directory / "fort-catalog.zip") as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            selected = next(row for row in manifest["frames"] if "fort_catalog" in row["observations"])
+            catalog = reader.owned_fort_catalog(native_frame(bundle, selected), "777slayer", (566, 930))
+            foreign_land = native_frame(bundle, manifest["frames"][0])
+            self.assertIsNone(reader.owned_fort_catalog(foreign_land, "777slayer", (566, 930)))
+        self.assertIsNotNone(catalog)
+        self.assertEqual((catalog["count"], catalog["complete"]), (20, False))
+        entries = [row for row in catalog["visible_forts"] if row["base"] == (565, 938)]
+        self.assertEqual([(row["name"], row["access"]) for row in entries], [("HOBBIT MEAT", "owned")])
+
+        with ZipFile(directory / "fort-survey.zip") as bundle:
+            survey = json.loads(bundle.read("manifest.json"))
+            arrived = next(row for row in survey["frames"] if "fort_search" in row["observations"])
+            searched = native_frame(bundle, arrived)
+            self.assertEqual(survey["run_id"], manifest["run_id"])
+            self.assertEqual(survey["plan_revision"], manifest["plan_revision"])
+            self.assertTrue(reader.mob_search_panel_ready(searched))
+            self.assertEqual(reader.panel(searched), (45, (565, 938), None, None))
+
+        self.assertEqual(len(survey["inputs"]), 4)
+        self.assertTrue(all(row["operation"] == "tap" and row["result"] == "sent" and not row["mutation"]
+                            for row in survey["inputs"]))
+        focus_input = next(row for row in survey["inputs"] if row["frame"] == selected["frame"])
+        np.testing.assert_allclose(focus_input["position"], entries[0]["point"], atol=.002, rtol=0)
+        self.assertEqual(arrived["after_input"], survey["inputs"][-1]["input_id"])
 
     def test_native_recall_offer_has_a_guarded_map_exit(self):
         capture = os.environ.get("RTW_RECALL_OFFER_CAPTURE")

@@ -94,6 +94,24 @@ class DecisionEvidenceTests(unittest.TestCase):
                 self.assertEqual([frame["frame"] for frame in manifest["frames"]], [2])
             self.assertEqual(evidence.status()["latest"]["dispatch-refused"]["omitted"], 2)
 
+    def test_fort_bundle_prioritizes_the_focused_map_and_search_origin(self):
+        with TemporaryDirectory() as directory, patch("decision_evidence.MAX_ARCHIVE_BYTES", MANIFEST_BYTES + 3000):
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            native = np.random.default_rng(12).integers(0, 256, (20, 20, 3), dtype=np.uint8)
+            evidence.capture(10, native, native.shape, at=10, phase="observe owned forts", after_input=None)
+            evidence.annotate(10, "fort_focus", {"base": [30, 40]})
+            for frame in (11, 12):
+                evidence.capture(frame, native, native.shape, at=frame, phase="observe owned forts", after_input=None)
+            evidence.annotate(12, "fort_search", {"origin": [30, 40]})
+            self.assertTrue(evidence.retain("fort-survey", {"reason": "native fort origin verified"},
+                                            first_frame=10, last_frame=12))
+            evidence.close()
+            with ZipFile(Path(directory) / "fort-survey.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual([row["frame"] for row in manifest["frames"]], [10, 12])
+            self.assertEqual(manifest["frames_sampled_out"], 1)
+
     def test_busy_archiver_cannot_queue_unbounded_frames(self):
         started, release = Event(), Event()
         with TemporaryDirectory() as directory:

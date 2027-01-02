@@ -63,6 +63,7 @@ class TransferObservation:
     remaining_seconds: int | None
     observed_at: float
     binding: tuple
+    evidence: str | None = None
 
 
 def configured_coordinates(values, label):
@@ -193,10 +194,11 @@ def transfer_status(transfer, observation, *, attempted_at, now, max_age):
             or not attempted_at <= observation.observed_at <= now
             or now - observation.observed_at > max_age):
         return None
-    if observation.state == "traveling" and type(observation.remaining_seconds) is int and observation.remaining_seconds > 0:
+    if (observation.state == "traveling" and observation.evidence == "native commander transfer route"
+            and type(observation.remaining_seconds) is int and observation.remaining_seconds > 0):
         return "traveling"
-    if observation.state == "stationed" and (observation.remaining_seconds is None
-                                             or type(observation.remaining_seconds) is int
-                                             and observation.remaining_seconds == 0):
+    if (observation.state == "stationed" and observation.evidence == "native stationed fort roster"
+            and (observation.remaining_seconds is None or type(observation.remaining_seconds) is int
+                 and observation.remaining_seconds == 0)):
         return "stationed"
     return None

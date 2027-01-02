@@ -108,14 +108,25 @@ class FortTests(unittest.TestCase):
 
     def test_transfer_receipt_requires_exact_native_route_and_station_location(self):
         transfer = self.choose()
-        observed = TransferObservation("Balin", HOME, EAST, "traveling", 60, TIME + 1, BINDING)
+        observed = TransferObservation("Balin", HOME, EAST, "traveling", 60, TIME + 1, BINDING,
+                                       evidence="native commander transfer route")
         check = lambda evidence: transfer_status(transfer, evidence, attempted_at=TIME, now=TIME + 1, max_age=2)
         self.assertEqual(check(observed), "traveling")
-        self.assertEqual(check(replace(observed, state="stationed", remaining_seconds=None)), "stationed")
+        self.assertIsNone(check(replace(observed, state="stationed", remaining_seconds=None)))
+        stationed = replace(observed, state="stationed", remaining_seconds=None, evidence="native stationed fort roster")
+        self.assertEqual(check(stationed), "stationed")
         for wrong in (replace(observed, destination=NORTH), replace(observed, commander="Dáin"),
                       replace(observed, remaining_seconds=0), replace(observed, observed_at=TIME - 1),
                       replace(observed, binding=("other",)), replace(observed, state="returning")):
             self.assertIsNone(check(wrong))
+
+    def test_generic_march_and_unsourced_station_claim_are_not_transfer_proof(self):
+        transfer = self.choose()
+        generic = TransferObservation("Balin", HOME, EAST, "traveling", 60, TIME + 1, BINDING)
+        cached = replace(generic, state="stationed", remaining_seconds=None)
+        for observation in generic, cached:
+            with self.subTest(state=observation.state):
+                self.assertIsNone(transfer_status(transfer, observation, attempted_at=TIME, now=TIME + 1, max_age=2))
 
     def test_fort_settings_are_opt_in_and_cannot_request_settlement_relocation(self):
         self.plan.pop("forts")

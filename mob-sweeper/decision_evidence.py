@@ -73,6 +73,9 @@ class DecisionEvidence:
         elif slot == "maintenance-submitted":
             offer = next((row["frame"] for _, row in reversed(frames) if "maintenance_offer" in row["observations"]), None)
             frames = [item for item in frames if item[1]["frame"] in (offer, last_frame)]
+        elif slot == "fort-survey":
+            focus = next((row["frame"] for _, row in reversed(frames) if "fort_focus" in row["observations"]), None)
+            frames = [item for item in frames if item[1]["frame"] in (focus, last_frame)]
         related = {row["after_input"] for _, row in frames} - {None}
         inputs = [row for row in self.inputs if row["input_id"] in related
                   or row["frame"] is not None and first_frame <= row["frame"] <= last_frame]
