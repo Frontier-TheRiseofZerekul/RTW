@@ -529,6 +529,12 @@ class Reader:
         return (coordinates[0] if len(coordinates) == 1 else None,
                 points[0] if len(points) == 1 else None)
 
+    def compact_land_selection(self, im):
+        """Recognize the visible Move control without an expanded Power Land card."""
+        tokens = self.read(im, 520, 310, 915, 740)
+        return (not any(re.fullmatch(r"(?:\d+\s+)?Power Land", text.strip()) for text, _, _ in tokens)
+                and self.find_text(im, r"^Move$", (1235, 505, 1438, 648)) is not None)
+
     def centered_settlement_label(self, im, owner):
         labels = self.read(im, 620, 154, 1000, 230)
         expected = owner.strip().casefold()
@@ -2933,18 +2939,29 @@ class Sweeper:
             return None
         land = self.r.centered_land_details(frame)
         if land is not None and None in land:
-            def settled_map(image):
-                if self.search_scene(image) != "map" or not self.r.world_map_menu_visible(image):
-                    return False
-                card = self.r.centered_land_details(image)
-                if card is None:
-                    return self.r.map_selection(image)[0] == "neutral"
-                return None not in card
+            compact = getattr(self.r, "compact_land_selection", lambda _: False)
+            compact_seen = land == (None, None) and compact(frame)
 
-            frame = self.wait_for(settled_map, limit=4)
+            def settled_land(image):
+                nonlocal compact_seen, land
+                if (self.search_scene(image) != "map" or self.r.army_order_footer_visible(image)
+                        or not self.r.world_map_menu_visible(image)):
+                    return False
+                land = self.r.centered_land_details(image)
+                if land is None:
+                    return self.r.map_selection(image)[0] == "neutral"
+                if None not in land:
+                    return True
+                compact_now = land == (None, None) and compact(image)
+                if compact_seen and compact_now:
+                    land = None
+                    return True
+                compact_seen = compact_now
+                return False
+
+            frame = self.wait_for(settled_land, limit=4)
             if frame is None:
                 return None
-            land = self.r.centered_land_details(frame)
         if land is not None:
             coordinates, close = land
             if close is None or not self.local_scope_allows(coordinates):

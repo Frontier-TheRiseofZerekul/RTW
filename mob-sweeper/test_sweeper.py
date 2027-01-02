@@ -1589,6 +1589,42 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.swipe.call_args_list,
                          [call(*s.LOCAL_SEARCH_PANS[0], 300), call(*s.LOCAL_SEARCH_PANS[1], 300)])
 
+    def test_empty_search_can_drag_the_verified_compact_land_selection(self):
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        nearby = (FIXTURE_HOME[0] + 2, FIXTURE_HOME[1])
+        self.device.swipe = Mock()
+
+        def capture(frame):
+            self.device.frame = frame
+            return self.bot.shot()
+
+        capture("search")
+        self.reader.panel = lambda frame: (45, nearby if frame == "new search" else FIXTURE_HOME, 0, 0)
+        self.reader.centered_land_details = lambda frame: (None, None) if frame.startswith("compact") else None
+        self.reader.compact_land_selection = lambda frame: frame.startswith("compact")
+        self.reader.world_map_menu_visible = lambda frame: frame.startswith("compact")
+        self.bot.search_scene = lambda frame: "search" if frame.endswith("search") else "map"
+        self.bot.leave_known_screen = lambda _: capture("compact first")
+
+        def observe(predicate, *, limit):
+            settled = capture("compact settled")
+            return settled if predicate(settled) else None
+
+        def open_nearby(level, *, frame):
+            self.assertEqual((level, frame), (50, "map"))
+            capture("new search")
+            return 45
+
+        self.bot.wait_for = observe
+        self.bot.wait_for_search_surface = lambda: capture("map")
+        self.bot.open_search = open_nearby
+        self.bot.probe = Mock(return_value=(45, 2))
+        self.assertEqual(self.bot.probe_nearby_after_empty(50), (45, 2))
+        self.device.swipe.assert_called_once_with(*s.LOCAL_SEARCH_PANS[0], 300)
+        self.bot.probe.assert_called_once_with("current", 50)
+        self.assertEqual(self.device.taps, [])
+
     def test_empty_search_recovery_closes_the_exact_land_card_before_dragging(self):
         self.bot.local_home = FIXTURE_HOME
         self.bot.plan["local_search_radius"] = 15
