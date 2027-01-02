@@ -1199,9 +1199,12 @@ class OcrTests(unittest.TestCase):
         self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (1, 1))
         reader.read(inside, *box)
         self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (2, 1))
+        reader.invalidate_frame()
+        reader.read(base.copy(), *box)
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (2, 2))
         reader.invalidate()
         reader.read(inside, *box)
-        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 1))
+        self.assertEqual((reader.ocr_calls, reader.ocr_cache_hits), (3, 2))
 
     def test_treatment_rows_pair_selected_with_exact_labels_and_leave_truncation_unreadable(self):
         reader = s.Reader.__new__(s.Reader)

@@ -99,9 +99,12 @@ class Reader:
         self.ocr_calls = 0
         self.ocr_seconds = 0.0
 
-    def invalidate(self):
+    def invalidate_frame(self):
         self.frame = None
         self.crops.clear()
+
+    def invalidate(self):
+        self.invalidate_frame()
         self.previous_crops.clear()
 
     def read(self, im, x0=18, y0=23, x1=1438, y1=819, *, scene=False):
@@ -130,16 +133,16 @@ class Reader:
         h, w = im.shape[:2]
         a, b = max(0, int(fx(x0) * w)), max(0, int(fy(y0) * h))
         c = im[b:int(fy(y1) * h), a:int(fx(x1) * w)]
-        key = (h, w, x0, y0, x1, y1, scene)
-        previous = self.previous_crops.get(key)
-        if previous is not None and np.array_equal(c, previous[0]):
-            self.previous_crops.move_to_end(key)
-            self.ocr_cache_hits += 1
-            return previous[1]
+        key = None
         if c.nbytes <= 512 * 1024:
+            fingerprint = hashlib.blake2s(c.tobytes(), digest_size=8).digest()
+            key = (h, w, x0, y0, x1, y1, scene, fingerprint)
+            previous = self.previous_crops.get(key)
+            if previous is not None and np.array_equal(c, previous[0]):
+                self.previous_crops.move_to_end(key)
+                self.ocr_cache_hits += 1
+                return previous[1]
             pixels = c.copy()
-        else:
-            pixels = None
         s = max(1.0, 1456 / w)
         if s > 1.05:
             c = cv2.resize(c, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
@@ -152,7 +155,7 @@ class Reader:
         self.ocr_calls += 1
         result = [(t, (float(q[:, 0].mean()) / s + a) / w * 1420 + 18, (float(q[:, 1].mean()) / s + b) / h * 796 + 23)
                   for q, t in zip(r.boxes, r.txts)] if r.txts else []
-        if pixels is not None:
+        if key is not None:
             self.previous_crops[key] = pixels, result
             self.previous_crops.move_to_end(key)
             if len(self.previous_crops) > 24:
@@ -901,6 +904,7 @@ class Reader:
 FRAME = (1280, 720)              # coordinate frame for commands.json
 SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders: y, left end, right end
 OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
+ARMY_NAME_TOP, ARMY_NAME_BOTTOM = 124, 640
 
 
 class ScreenStalled(RuntimeError):
@@ -925,6 +929,9 @@ class Sweeper:
         self.ready_ms = deque(maxlen=256)
         self.input_gap_ms = deque(maxlen=256)
         self.readiness_ms = deque(maxlen=256)
+        self.readiness_timeout_ms = deque(maxlen=256)
+        self.input_seconds = 0.0
+        self.phase_metrics = {}
         self.previous_input = None
         self.frame_current = False
         self.report_waits = {}
@@ -1002,11 +1009,21 @@ class Sweeper:
     def watch_screen(self, phase, seconds):
         previous = self.watch_phase
         now = self.monotonic()
+        capture_at = self.capture_seconds
+        ocr_at = getattr(self.r, "ocr_seconds", 0.0)
+        adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
                             "fingerprint": None, "unchanged_since": now}
         try:
             yield
         finally:
+            elapsed = self.monotonic() - now
+            sample = self.phase_metrics.setdefault(phase, {
+                name: deque(maxlen=80) for name in ("elapsed", "capture", "ocr", "adb_input")})
+            sample["elapsed"].append(elapsed * 1000)
+            sample["capture"].append((self.capture_seconds - capture_at) * 1000)
+            sample["ocr"].append((getattr(self.r, "ocr_seconds", 0.0) - ocr_at) * 1000)
+            sample["adb_input"].append((self.input_seconds - adb_at) * 1000)
             self.watch_phase = previous
 
     def check_dwell(self):
@@ -1024,7 +1041,7 @@ class Sweeper:
             ready = time.perf_counter_ns()
         self.action_allowed()
         self.check_dwell()
-        invalidate = getattr(self.r, "invalidate", None)
+        invalidate = getattr(self.r, "invalidate_frame", getattr(self.r, "invalidate", None))
         if invalidate is not None:
             invalidate()
         invoked = time.perf_counter_ns()
@@ -1038,9 +1055,12 @@ class Sweeper:
         except Exception:
             self.trace_input(operation, args, invoked, "unconfirmed")
             raise
-        self.trace_input(operation, args, invoked, "sent")
+        else:
+            self.trace_input(operation, args, invoked, "sent")
 
     def trace_input(self, operation, args, invoked, result):
+        elapsed_ms = (time.perf_counter_ns() - invoked) / 1_000_000
+        self.input_seconds += elapsed_ms / 1000
         path = self.input_trace_file
         if not path:
             return
@@ -1048,7 +1068,7 @@ class Sweeper:
         row = {"at": self.now(), "phase": phase.get("phase"), "state": self.state,
                "action": operation.__name__, "args": args, "result": result,
                "frame": self.capture_count, "fingerprint": phase.get("fingerprint"),
-               "dispatch_ms": round((time.perf_counter_ns() - invoked) / 1_000_000, 2)}
+               "dispatch_ms": round(elapsed_ms, 2)}
         try:
             if os.path.exists(path) and os.path.getsize(path) >= 256_000:
                 os.replace(path, path + ".1")
@@ -1187,7 +1207,10 @@ class Sweeper:
                             "ocr_seconds": round(getattr(self.r, "ocr_seconds", 0.0), 2),
                             "decision_ready_to_input": self.sample_summary(self.ready_ms),
                             "inter_input": self.sample_summary(self.input_gap_ms),
-                            "screen_observation": self.sample_summary(self.readiness_ms)},
+                            "screen_observation": self.sample_summary(self.readiness_ms),
+                            "screen_observation_timeout": self.sample_summary(self.readiness_timeout_ms),
+                            "screen_phases": {phase: {name: self.sample_summary(values) for name, values in times.items()}
+                                              for phase, times in self.phase_metrics.items()}},
                 "log": self.log_lines[-40:]}
         try:
             write_json("report.json", data)
@@ -1860,9 +1883,16 @@ class Sweeper:
         included, _ = selection_lists(self.plan)
         auto = self.plan.get("selection", {}).get("auto_fill", False)
         checked = {normalized(march["commander"]) for march in self.journal["marches"]}
+        seen_pages = set()
         x, y = mob[1]
         for page in range(5):
-            rows = [r for r in self.r.armies(im) if r["y"] < 640]
+            visible = self.r.armies(im)
+            rows = [r for r in visible if ARMY_NAME_TOP <= r["y"] < ARMY_NAME_BOTTOM]
+            signature = tuple(normalized(row["name"]) for row in rows)
+            if signature in seen_pages:
+                self.log("Army list returned to an already inspected page")
+                break
+            seen_pages.add(signature)
             def recent_travel(row):
                 seconds, seen = self.travel_observations.get((normalized(row["name"]), x, y), (float("inf"), 0))
                 return seconds if self.now() - seen < 300 else float("inf")
@@ -1920,9 +1950,12 @@ class Sweeper:
             if best or (included and included <= checked and not auto):
                 break
             names = {r["name"] for r in rows}
-            moved = self.scroll_armies(names, up=True) if page == 0 else None
+            clipped_top = any(row["y"] < ARMY_NAME_TOP for row in visible)
+            moved = self.scroll_armies(names, up=True) if page == 0 and clipped_top else None
             if moved is None and len(rows) >= 3:
                 moved = self.scroll_armies(names)
+            if moved is None and page == 0 and not clipped_top:
+                moved = self.scroll_armies(names, up=True)
             if moved is None:
                 break
             im = moved
@@ -1946,10 +1979,11 @@ class Sweeper:
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
 
     def scroll_armies(self, previous_names, *, up=False):
-        high, low = pt(243, 200), pt(243, 640)
-        self.swipe(high, low) if up else self.swipe(low, high)
+        high, low = pt(243, 270), pt(243, 565)
+        self.swipe(high, low, 380) if up else self.swipe(low, high, 380)
         return self.wait_for(lambda frame: self.is_army_screen(frame) and
-                             bool({row["name"] for row in self.r.armies(frame) if row["y"] < 640}
+                             bool({row["name"] for row in self.r.armies(frame)
+                                   if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM}
                                   - previous_names), limit=3)
 
     def is_army_screen(self, frame):
@@ -1957,23 +1991,44 @@ class Sweeper:
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
     def select_order(self, frame, commander, y):
-        def selected(im):
+        reason = "army screen unreadable"
+
+        def observe(im):
+            nonlocal reason
             if not self.is_army_screen(im):
-                return False
-            return any(plain(row["name"]) == plain(commander) and self.highlighted(im, row["y"])
-                       for row in self.r.armies(im))
-
-        def ready(im):
-            if not selected(im):
-                return False
+                reason = "army screen unreadable"
+                return "unreadable"
+            names = [plain(row["name"]) for row in self.r.armies(im)
+                     if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM and self.highlighted(im, row["y"])]
+            if names != [plain(commander)]:
+                reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
+                return "wrong" if len(names) == 1 else "unreadable"
             can_send, seconds, cost = self.r.order(im)
-            return seconds is not None and cost is not None and (not can_send or
-                   (self.r.target_power(im) is not None and self.r.encounter_difficulty(im) is not None))
+            if seconds is None or cost is None:
+                reason = "march timer or stamina quote unreadable"
+                return "pending"
+            if can_send and (self.r.target_power(im) is None or self.r.encounter_difficulty(im) is None):
+                reason = "target power or difficulty unreadable"
+                return "pending"
+            return "ready"
 
-        if selected(frame):
-            return frame if ready(frame) else self.wait_for(ready, limit=5)
-        self.tap(pt(243, y + 75))
-        return self.wait_for(ready, limit=5)
+        state = observe(frame)
+        if state == "ready":
+            return frame
+        if state != "pending":
+            self.tap(pt(243, y + 75))
+        resolved = "unreadable"
+
+        def settled(im):
+            nonlocal resolved
+            resolved = observe(im)
+            return resolved in ("ready", "wrong")
+
+        current = self.wait_for(settled, limit=2.5)
+        if current is not None and resolved == "ready":
+            return current
+        self.log(f"Army selection stopped for {commander}: {reason}")
+        return None
 
     def commit_dispatch(self, im, mob, commander, preview_seconds):
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
@@ -2079,6 +2134,7 @@ class Sweeper:
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return im
             if self.monotonic() >= deadline:
+                self.readiness_timeout_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return None
             self.action_allowed()
             interval = min(deadline, attempted + 0.025) - self.monotonic()
@@ -2230,12 +2286,19 @@ class Sweeper:
             return False
         target = next((battle for battle in reversed(self.journal["receipts"])
                        if battle.get("loss_review_pending") and battle["binding"] == self.binding
+                       and battle.get("loss_review_retry_at", 0) <= self.now()
                        and (commanders is None or normalized(battle["commander"]) in commanders)), None)
         if target is None:
             return False
         self.next_loss_review = self.now() + 30
         self.log(f"Reviewing the matched casualty chart to make {target['commander']} eligible again")
-        return self.check_reports(target, review=True)
+        if self.check_reports(target, review=True):
+            return True
+        receipts = [{**row, "loss_review_retry_at": self.now() + 300} if row == target else row
+                    for row in self.journal["receipts"]]
+        self.save_journal(self.journal["pending"], receipts)
+        self.log(f"Exact casualty review for {target['commander']} deferred for five minutes")
+        return False
 
     def loss_review_blocks_roster(self):
         included, excluded = selection_lists(self.plan)
