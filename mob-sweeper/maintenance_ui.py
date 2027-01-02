@@ -315,7 +315,7 @@ def training_quote(tokens, frame, point, *, read_line=None):
     return (costs, reserves) if costs else None
 
 
-def reserve_near(tokens, position, expected):
+def reserve_near(tokens, position, expected, *, read_label=None):
     """Locate the exact reserve when switching views shifts the troop carousel."""
     matches = []
     for text, x, y in tokens:
@@ -325,6 +325,15 @@ def reserve_near(tokens, position, expected):
                          and re.fullmatch(NUMBER, value.strip())])
         if amount == expected:
             matches.append((x, y))
+    if read_label is not None:
+        for text, x, y in tokens:
+            merged = re.fullmatch(rf"Reserves\s*({NUMBER})", text.strip())
+            if merged is None or count(merged[1]) != expected or abs(x - position[0]) > 165:
+                continue
+            box = (round(x - 120), round(y - 14), round(x - 5), round(y + 14))
+            matches.extend((tx, ty) for label, tx, ty in read_label(*box)
+                           if label.strip() == "Reserves" and abs(tx - position[0]) <= 100
+                           and box[0] <= tx <= box[2] and box[1] <= ty <= box[3])
     if len(matches) <= 1:
         return unique(matches)
     return unique([point for point in matches if abs(point[0] - position[0]) <= 100])

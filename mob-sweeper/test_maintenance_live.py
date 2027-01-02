@@ -16,7 +16,8 @@ from maintenance_flow import MaintenanceFlow
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
     TRAINING_COSTS, balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb,
-    quote, training_progress, training_quote, treatment_plus_button, treatment_quote, treatment_rows, treatment_slider,
+    quote, reserve_near, training_progress, training_quote, treatment_plus_button, treatment_quote, treatment_rows,
+    treatment_slider,
 )
 from sweeper import Reader, pt, recognition_frame
 
@@ -76,6 +77,16 @@ class GoldLevyReplay(unittest.TestCase):
         bot.tap.assert_not_called()
 
 class MaintenanceReplay(unittest.TestCase):
+    def test_merged_training_reserve_recovers_the_exact_label_location(self):
+        tokens = [("Reserves3,300", 1069, 455), ("Reserves", 535, 392), ("6,919", 661, 391)]
+        narrow = Mock(return_value=[("Reserves", 1011, 456)])
+        self.assertEqual(reserve_near(tokens, (1018, 445), 3300, read_label=narrow), (1011, 456))
+        narrow.assert_called_once_with(949, 441, 1064, 469)
+        self.assertIsNone(reserve_near(tokens, (1018, 445), 6900, read_label=narrow))
+        self.assertIsNone(reserve_near(tokens, (650, 445), 3300, read_label=narrow))
+        narrow.return_value = [("Reserves", 1011, 456), ("Reserves", 1001, 456)]
+        self.assertIsNone(reserve_near(tokens, (1018, 445), 3300, read_label=narrow))
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)

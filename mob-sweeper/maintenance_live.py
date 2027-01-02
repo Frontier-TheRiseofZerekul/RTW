@@ -1317,7 +1317,7 @@ class GameMaintenance:
             return {**self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180),
                     "queue_snapshot": snapshot}
         quantity = quantities[troop] if remaining is None else min(quantities[troop], remaining)
-        anchor = reserve_near(self.reader.read(panel, 95, 100, 1395, 573), card["position"], card["stock"])
+        anchor = self.training_reserve_anchor(panel, card["position"], card["stock"])
         self.bot.annotate_decision_frame(panel, "conscript_selector", troop=troop, reserve=card["stock"],
                                          roster_position=card["position"], selector_position=anchor)
         if card["training"] is not None:
@@ -1344,6 +1344,10 @@ class GameMaintenance:
         return self.observation(ready=True, job={"id": subject, "state": "free"}, preview=details,
                                 resources=reserves, stock={troop: card["stock"]}, demand={},
                                 verified_ui=True, **evidence)
+
+    def training_reserve_anchor(self, frame, position, stock):
+        tokens = self.reader.read(frame, 95, 100, 1395, 573)
+        return reserve_near(tokens, position, stock, read_label=lambda *box: self.reader.read(frame, *box))
 
     def find_training_card(self, frame, candidates):
         if not candidates:
@@ -1558,8 +1562,7 @@ class GameMaintenance:
         slot = state["running_slots"].get(intent["queue_id"]) if state else None
         if slot is None or slot["remaining_seconds"] <= 0:
             return None
-        anchor = reserve_near(self.reader.read(con, 95, 100, 1395, 573),
-                              intent["training_position"], intent["training_stock_before"])
+        anchor = self.training_reserve_anchor(con, intent["training_position"], intent["training_stock_before"])
         if anchor is None:
             return None
         x, y = anchor
