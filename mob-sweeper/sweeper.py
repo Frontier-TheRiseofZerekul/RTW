@@ -3074,8 +3074,8 @@ class Sweeper:
     def navigation_header_changed(before, after):
         return np.count_nonzero(cv2.absdiff(before, after) > 20) > 35
 
-    def recover_owned_overworld(self, owner, home, *, frame=None):
-        """Reach the overworld and verify the configured settlement before claiming arrival."""
+    def recover_owned_overworld(self, owner, home, *, frame=None, allow_neutral_map=False):
+        """Reach the selected home, or a centered map that still needs native Search verification."""
         if not owner or home is None:
             return None
         frame = frame if self.is_current_frame(frame) else self.shot()
@@ -3087,7 +3087,8 @@ class Sweeper:
             return frame
         if self.journal["pending"] is not None or self.maintenance.pending is not None:
             return None
-        if self.r.castle_icon(frame):
+        shortcut = self.r.castle_icon(frame)
+        if shortcut:
             point = CASTLE
         else:
             label = self.r.centered_settlement_label(frame, owner)
@@ -3095,9 +3096,18 @@ class Sweeper:
                 return None
             point = pt(label[0], label[1] + 90)
         self.tap(point, verified_frame=frame)
-        return self.wait_for(lambda image: self.search_scene(image) == "map"
-                             and not self.r.army_order_footer_visible(image)
-                             and self.r.map_selection(image) == expected, limit=4)
+
+        def arrived(image):
+            if self.search_scene(image) != "map" or self.r.army_order_footer_visible(image):
+                return False
+            selection = self.r.map_selection(image)
+            if selection == expected:
+                return True
+            # The home shortcut can center the map without opening a settlement card.
+            return (allow_neutral_map and shortcut and selection == ("neutral", None)
+                    and self.r.world_map_menu_visible(image) and not self.r.castle_icon(image))
+
+        return self.wait_for(arrived, limit=4)
 
     def recover_with_visible_back(self, frame):
         read_back = getattr(self.r, "visible_back_control", None)
@@ -3268,11 +3278,12 @@ class Sweeper:
             a += [f"{s}{ring}" for s in ("east", "west", "north", "south")]
         return a
 
-    def go_anchor(self, a, *, frame=None, owner=None, expected_home=None):
+    def go_anchor(self, a, *, frame=None, owner=None, expected_home=None, allow_neutral_map=False):
         if (a == "home" and owner and expected_home is not None
                 and self.journal["pending"] is None and self.maintenance.pending is None
                 and getattr(self.r, "navigation_view", None) is not None):
-            return self.recover_owned_overworld(owner, expected_home, frame=frame) is not None
+            return self.recover_owned_overworld(
+                owner, expected_home, frame=frame, allow_neutral_map=allow_neutral_map) is not None
         im = (frame if frame is not None and self.frame_current and frame is self.last_im
               and self.r.screen(frame) == "map" else self.to_map())
         if im is None:
@@ -3408,7 +3419,7 @@ class Sweeper:
         if reanchor and actual_level is not None and origin is not None and not in_scope(origin):
             self.log(f"Native Mobs search is at {origin}; returning to the configured settlement at {home}")
             with self.watch_screen("reanchor out-of-scope local search", 16, independent=True):
-                if not self.go_anchor("home", frame=frame, owner=owner, expected_home=home):
+                if not self.go_anchor("home", frame=frame, owner=owner, expected_home=home, allow_neutral_map=True):
                     self.local_search_issue = "local search startup could not verify the settlement after leaving a distant scope"
                     return None
                 frame = self.open_search_panel(self.last_im)
@@ -7415,10 +7426,15 @@ class Sweeper:
             return self.run_continuous()
         self.local_home = home
         upper = max(rule["max_level"] for rule in self.rules())
-        with self.watch_screen("local Mobs search startup", 16):
-            if self.open_local_search(upper, home=home, owner=owner, reanchor=True) is None:
-                self.report(self.local_search_issue)
-                return 1
+        try:
+            with self.watch_screen("local Mobs search startup", 16):
+                opened = self.open_local_search(upper, home=home, owner=owner, reanchor=True)
+        except (ScreenStalled, WorkflowRecheck) as error:
+            self.report(str(error))
+            return 1
+        if opened is None:
+            self.report(self.local_search_issue)
+            return 1
         return self.run_continuous()
 
 

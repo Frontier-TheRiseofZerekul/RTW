@@ -2109,6 +2109,33 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.go_anchor("home", frame=self.bot.shot()))
         self.assertEqual(self.device.taps, [s.CASTLE, s.CASTLE])
 
+    def test_home_shortcut_allows_neutral_map_only_for_fresh_native_search(self):
+        self.bot.recover_native_map = lambda frame: frame
+        self.bot.search_scene = lambda frame: "map"
+        self.reader.castle_icon = lambda frame: frame == "far map"
+        self.reader.world_map_menu_visible = lambda frame: frame != "unsettled"
+        self.reader.map_selection = lambda frame: (
+            ("settlement", (1, 1)) if frame == "wrong settlement" else ("neutral", None))
+        for next_screen, allow_neutral, accepted in (
+            ("centered map", True, True), ("centered map", False, False),
+            ("unsettled", True, False), ("wrong settlement", True, False),
+        ):
+            with self.subTest(next_screen=next_screen, allow_neutral=allow_neutral):
+                self.device.taps.clear()
+                self.device.frame = "far map"
+                first = self.bot.shot()
+
+                def wait_after_home_shortcut(predicate, limit):
+                    self.device.frame = next_screen
+                    frame = self.bot.shot()
+                    return frame if predicate(frame) else None
+
+                self.bot.wait_for = wait_after_home_shortcut
+                self.assertEqual(self.bot.recover_owned_overworld(
+                    "Owner", FIXTURE_HOME, frame=first, allow_neutral_map=allow_neutral),
+                    next_screen if accepted else None)
+                self.assertEqual(self.device.taps, [s.CASTLE])
+
     def test_centered_maintenance_home_requires_exact_label_and_selected_coordinates(self):
         self.reader.screen = lambda frame, **_: "map"
         self.reader.world_map_menu_visible = lambda frame: True
@@ -2225,8 +2252,9 @@ class SweepTests(unittest.TestCase):
         self.bot.run_continuous = Mock(return_value=0)
         self.bot.report = Mock()
 
-        def verify_home(anchor, *, frame, owner, expected_home):
+        def verify_home(anchor, *, frame, owner, expected_home, allow_neutral_map=False):
             self.assertEqual((anchor, frame, owner, expected_home), ("home", far, "Owner", FIXTURE_HOME))
+            self.assertTrue(allow_neutral_map)
             self.device.frame = "verified home"
             self.bot.shot()
             return True
