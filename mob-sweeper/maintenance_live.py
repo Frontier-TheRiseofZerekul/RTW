@@ -27,6 +27,8 @@ class GameMaintenance:
         self.prepared = None
         self.opened = None
         self.home = home
+        self.treatment_frame = None
+        self.treatment_pages = {}
 
     def text(self, frame, label, box):
         return self.reader.find_text(frame, "^" + label + "$", box)
@@ -377,11 +379,20 @@ class GameMaintenance:
                 if select is None:
                     return self.defer("treatment draft controls unreadable")
                 self.bot.tap(self.point(*select))
-                frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_footer(im)["draft"])
-                                          and draft["grain_cost"] > 0
-                                          and self.read_treatment_rows(im, draft=True), limit=4)
+                quote_seen = False
+
+                def selected_roster_ready(image):
+                    nonlocal quote_seen
+                    quote = self.reader.treatment_footer(image)["draft"]
+                    if not quote or quote["grain_cost"] <= 0:
+                        return False
+                    quote_seen = True
+                    return self.read_treatment_rows(image, draft=True) is not None
+
+                frame = self.bot.wait_for(selected_roster_ready, limit=4)
                 if frame is None:
-                    return self.defer("Select all treatment quote or initial troop rows unreadable", 180)
+                    missing = "named wounded rows" if quote_seen else "exact treatment quote"
+                    return self.defer(f"Select all {missing} unreadable", 180)
         start_draft = self.reader.treatment_footer(frame)["draft"] if not restricted else None
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
         result = self.scan_treatment(
@@ -413,16 +424,42 @@ class GameMaintenance:
                                 verified_ui=True)
 
     def treatment_geometry(self, frame, *, draft):
-        def resolve_name(y):
-            if not self.title(frame, "Apothecary"):
-                return None
-            raw = self.reader.read_fixed_line(frame, (617, round(y) - 15, 727, round(y) + 15),
-                                              minimum_score=.88, scale=3)
-            label = troop_label(raw) if isinstance(raw, str) else None
-            return label if label in load_test5_catalog() else None
+        if frame is not self.treatment_frame:
+            self.treatment_frame = frame
+            self.treatment_pages.clear()
+        if draft in self.treatment_pages:
+            return self.treatment_pages[draft]
 
-        tokens = self.reader.read(frame, 520, 90, 1380, 597)
-        return treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
+        verified_title = None
+
+        def is_apothecary():
+            nonlocal verified_title
+            if verified_title is None:
+                verified_title = self.title(frame, "Apothecary")
+            return verified_title
+
+        def read_rows(image):
+            def resolve_name(y):
+                if not is_apothecary():
+                    return None
+                raw = self.reader.read_fixed_line(image, (617, round(y) - 15, 727, round(y) + 15),
+                                                  minimum_score=.88, scale=3)
+                label = troop_label(raw) if isinstance(raw, str) else None
+                return label if label in load_test5_catalog() else None
+
+            tokens = self.reader.read(image, 520, 90, 1380, 597)
+            return treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
+
+        rows = read_rows(frame)
+        if rows is None and isinstance(frame, np.ndarray) and frame.shape[1] > 640 and is_apothecary():
+            height, width = frame.shape[:2]
+            # A second scale on the same frame can disambiguate narrow glyphs.
+            # Apply the same row grammar and validate the full roster separately.
+            preview = cv2.resize(frame, (640, round(height * 640 / width)), interpolation=cv2.INTER_AREA)
+            rows = read_rows(preview)
+            self.bot.observe_event("treatment_row_retry", draft=draft, readable=rows is not None)
+        self.treatment_pages[draft] = rows
+        return rows
 
     def read_treatment_rows(self, frame, *, draft):
         geometry = self.treatment_geometry(frame, draft=draft)

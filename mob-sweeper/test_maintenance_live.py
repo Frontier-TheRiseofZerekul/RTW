@@ -912,6 +912,80 @@ class CapturedScreens(unittest.TestCase):
                 bot.tap.assert_called_once()
                 self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
 
+    def test_integrated_select_all_replays_named_row_rejection_at_second_scale(self):
+        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
+        if not evidence:
+            self.skipTest("saved integrated treatment frames were not supplied")
+        root = Path(evidence)
+        previous = root / "rtw4-heal-quote-refusal-fe360a0"
+        latest = root / "shire-integrated-fe360a0" / "heal-all-0209"
+        if not previous.is_dir() or not latest.is_dir():
+            self.skipTest("both archived integrated treatment replays were not supplied")
+
+        def capture(directory, index, *, width=1920):
+            image = cv2.imread(str(directory / f"frame-{index:02d}.jpg"))
+            self.assertIsNotNone(image)
+            return cv2.resize(image, (width, round(width * 9 / 16)), interpolation=cv2.INTER_CUBIC)
+
+        selection = {"guard of the tower": 9, "guardian": 126, "herald": 57, "dunedain": 13, "knight": 9}
+        # The refused visit never scrolled. Use a prior page of the same named
+        # roster and exact quote to exercise the remainder of the real path.
+        scrolled = capture(root / "shire-full-roster-1", 11, width=640)
+        for directory, idle_index, draft_index, second_read_works in (
+            (previous, 6, 8, True), (latest, 15, 16, True), (latest, 15, 17, True),
+            (latest, 15, 18, True), (latest, 15, 18, False),
+        ):
+            with self.subTest(directory=directory.name, frame=draft_index, second_read_works=second_read_works):
+                idle, draft = capture(directory, idle_index), capture(directory, draft_index)
+                bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100,
+                           plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
+                bot.tap.side_effect = lambda *args: setattr(bot, "last_im", draft)
+                bot.swipe.side_effect = lambda *args: setattr(bot, "last_im", scrolled)
+                bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
+                driver = GameMaintenance(bot, pt, (0, 0))
+                recognize, fixed_line = self.reader.read, self.reader.read_fixed_line
+                row_attempts = []
+
+                def read(image, *area, **kwargs):
+                    tokens = recognize(image, *area, **kwargs)
+                    if area != (520, 90, 1380, 597) or image is idle or image is scrolled:
+                        return tokens
+                    row_attempts.append(image.shape[1])
+                    if image is draft or not second_read_works:
+                        # Live events prove the missing-name path ran. The
+                        # observer JPEG does not retain the native OCR tokens.
+                        return [(text if not (570 <= x <= 765) else "Unreadable", x, y)
+                                for text, x, y in tokens]
+                    return tokens
+
+                def recover_name(image, box, **kwargs):
+                    is_row_name = box[0] == 617 and box[2] == 727
+                    if is_row_name and (image is draft or not second_read_works):
+                        return None
+                    return fixed_line(image, box, **kwargs)
+
+                with patch.object(self.reader, "read", side_effect=read), patch.object(
+                    self.reader, "read_fixed_line", side_effect=recover_name,
+                ):
+                    result = driver.observe("heal", None)
+
+                self.assertEqual(row_attempts, [1920, 640])
+                bot.observe_event.assert_called_once_with("treatment_row_retry", draft=True, readable=second_read_works)
+                bot.tap.assert_called_once()
+                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
+                if not second_read_works:
+                    self.assertEqual(result["reason"], "Select all named wounded rows unreadable")
+                    self.assertIsNone(driver.prepared)
+                    bot.swipe.assert_not_called()
+                    continue
+                self.assertTrue(result.get("ready"), result)
+                self.assertEqual(result["selection"], selection)
+                self.assertEqual((result["used"], result["heal_cost"], result["duration_seconds"]),
+                                 (2.23, {"grain": 2292}, 573))
+                self.assertEqual(driver.prepared[1]["units"], 214)
+                self.assertIs(driver.prepared[3], scrolled)
+                bot.swipe.assert_called_once()
+
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")
         bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100)
