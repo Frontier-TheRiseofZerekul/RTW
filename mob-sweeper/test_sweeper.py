@@ -2012,8 +2012,8 @@ class SweepTests(unittest.TestCase):
     def test_cancel_while_writing_intent_never_calls_android(self):
         original = self.bot.save_journal
 
-        def pause_after_save(pending, receipts, sessions=None):
-            original(pending, receipts, sessions)
+        def pause_after_save(pending, receipts, sessions=None, marches=None):
+            original(pending, receipts, sessions, marches)
             if pending:
                 s.write_json("plan.json", {**PLAN, "paused": True})
 
@@ -2164,6 +2164,37 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(restarted.journal["pending"]["commander"], "Balin")
         self.assertEqual(self.device.taps, [s.SEND, s.SEND])
 
+    def test_fresh_ready_army_requalifies_only_its_expired_prior_session_order(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "new",
+                                  "sweep": [{**PLAN["sweep"][0], "min_troops": 6000}]})
+        self.bot.reload()
+        self.bot.local_home = FIXTURE_HOME
+        old = {"binding": self.bot.binding, "session_id": "old", "commander": "Isildur",
+               "coordinates": [119, 340], "home": list(FIXTURE_HOME), "cost": 10,
+               "attempted_at": TIME - 450, "eta_at": TIME - 300, "march_seconds": 269}
+        self.bot.save_journal(None, [], {"old": {"binding": self.bot.binding, "reserved_stamina": 10}}, [old])
+        self.assertTrue(self.bot.can_inspect_sweeps())
+        self.reader.row = {**ROW, "troop_count": None}
+        self.assertEqual(self.commit(), "error")
+        self.reader.row = {**ROW, "troop_count": 6294}
+        self.now -= 2
+        self.assertFalse(self.bot.can_inspect_sweeps())
+        self.assertEqual(self.commit(), "pending")
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.journal()["marches"], [old])
+        self.now += 2
+
+        self.assertEqual(self.commit(), "pending")
+
+        self.assertEqual(self.device.taps, [s.SEND])
+        data = self.journal()
+        self.assertEqual(data["pending"]["session_id"], "new")
+        self.assertEqual(data["marches"], [])
+        self.assertEqual(data["receipts"], [])
+        saved, = data["sessions"]["old"]["unverified_battles"]
+        self.assertEqual(saved, {**old, "outcome": None, "losses": None, "requalified_at": TIME})
+        self.assertEqual(data["sessions"]["old"]["reserved_stamina"], 10)
+
     def test_outbound_budget_uses_the_report_without_replaying_the_order(self):
         s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
         self.bot.reload()
@@ -2239,6 +2270,17 @@ class SweepTests(unittest.TestCase):
         self.assertIsNotNone(portrait)
         self.assertEqual([reader.matching_return_shortcut(im, portrait) for im in images[:3]], [366, 445, 366])
         self.assertEqual([reader.report_badge(im) for im in images], [8, 8, 9, 10])
+
+    @unittest.skipUnless(os.getenv("RTW_DAIN_RETURN_FIXTURE"), "saved Dáin return was not supplied")
+    def test_saved_dain_return_reads_eleven_and_binds_exact_route(self):
+        reader = s.Reader(2, shared_order_ocr=True)
+        frame = s.cv2.imread(os.environ["RTW_DAIN_RETURN_FIXTURE"])
+        order = {"commander": "Dáin Ironfoot", "coordinates": [565, 942], "home": [566, 930],
+                 "report_badge_before": 10}
+        self.assertEqual(reader.report_badge(frame), 11)
+        self.assertTrue(reader.current_sweep_finished(frame, order))
+        self.assertFalse(reader.current_sweep_finished(frame, {**order, "coordinates": [565, 941]}))
+        self.assertFalse(reader.current_sweep_finished(frame, {**order, "report_badge_before": 11}))
 
     def test_loss_cap_requires_exact_casualties_before_releasing_either_order(self):
         for pending, edited in ((True, False), (False, False), (False, True)):

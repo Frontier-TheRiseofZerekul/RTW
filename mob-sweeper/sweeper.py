@@ -189,7 +189,7 @@ class Reader:
 
     def report_badge(self, im):
         """Read a positive red notification badge. Absence stays unknown."""
-        box = (1402, 485, 1438, 518)
+        box = (1405, 489, 1436, 516)
         x0, y0, x1, y1 = box
         h, w = im.shape[:2]
         region = im[round(fy(y0) * h):round(fy(y1) * h), round(fx(x0) * w):round(fx(x1) * w)]
@@ -1584,6 +1584,9 @@ class Sweeper:
         maintenance_schedule = self.maintenance.schedule(session_id, self.revision)["entries"]
         data = {"session_id": session_id, "verified_session": totals,
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
+                "unverified_past_sweeps": [entry for session in self.journal["sessions"].values()
+                                           for entry in session.get("unverified_battles", [])
+                                           if entry["binding"] == self.binding][-100:],
                 "verified_sweeps_per_session_minute": round(completions / run_minutes, 3) if run_minutes else None,
                 "premium_from_sweeps": {key: rewards[key] for key in ("mathom_coins", "gems")},
                 "maintenance": {"status": "pending verification" if self.maintenance.pending else
@@ -2455,6 +2458,32 @@ class Sweeper:
             return "insufficient profitable reward evidence", None
         return "", score
 
+    def requalifiable_order(self, commander):
+        """An expired prior-session march can be retired only on a fresh, sendable army quote."""
+        session_id, home = self.plan.get("session_id"), self.local_home
+        if not session_id or home is None or self.journal["pending"] is not None:
+            return None
+        matches = [march for march in self.journal["marches"] if plain(march["commander"]) == plain(commander)]
+        if len(matches) != 1:
+            return None
+        old = matches[0]
+        original = self.journal["sessions"].get(old.get("session_id"), {})
+        eta, travel = old.get("eta_at"), old.get("march_seconds")
+        if (old.get("home") != list(home) or old["binding"] != self.binding or old.get("session_id") == session_id
+                or original.get("binding") != self.binding or type(eta) not in (int, float)
+                or type(travel) is not int or travel <= 0 or self.now() <= eta + travel + 30):
+            return None
+        return old
+
+    def can_inspect_sweeps(self):
+        if self.journal["pending"] is not None:
+            return False
+        return bool(available_commands(self.concurrency(), self.journal["marches"], None)) or any(
+            self.requalifiable_order(march["commander"])
+            and not roster_status(self.plan, self.commander_reservations(), march["commander"])
+            for march in self.journal["marches"]
+        )
+
     def check_row(self, row, mob=None):
         """(rule, '') if the plan lets this army sweep this mob now, otherwise (rule or None, why not)."""
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
@@ -2464,7 +2493,9 @@ class Sweeper:
         if (pending and pending["kind"] in ("refill", "recall_speedup")
                 and plain(pending["commander"]) == plain(row["name"])):
             return None, "commander maintenance result pending"
-        if occupied(self.journal["marches"], row["name"], mob[1] if mob else None):
+        old = self.requalifiable_order(row["name"])
+        if (occupied(self.journal["marches"], coordinates=mob[1] if mob else None)
+                or (old is None and occupied(self.journal["marches"], commander=row["name"]))):
             return None, "commander or target already marching"
         rules = self.rules()
         rule = next((r for r in rules if "commander" in r and plain(r["commander"]) == plain(row["name"])), None)
@@ -2487,10 +2518,10 @@ class Sweeper:
                 why = "mob level"
             elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
                 why = "mob type"
-        if not why and "min_troops" in rule:
+        if not why and ("min_troops" in rule or old is not None):
             if row.get("troop_count") is None:
                 why = "current troop count unreadable"
-            elif row["troop_count"] < rule["min_troops"]:
+            elif row["troop_count"] < rule.get("min_troops", 1):
                 why = "current troop count below the plan minimum"
         c["waiting_for"] = why
         return rule, why
@@ -2499,7 +2530,7 @@ class Sweeper:
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
         self.badge_before_send = None
-        if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
+        if not self.can_inspect_sweeps():
             return "pending"
         if occupied(self.journal["marches"], coordinates=mob[1]):
             return "skip"
@@ -2526,7 +2557,8 @@ class Sweeper:
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         included, _ = selection_lists(self.plan)
         auto = self.plan.get("selection", {}).get("auto_fill", False)
-        checked = {normalized(march["commander"]) for march in self.journal["marches"]}
+        checked = {normalized(march["commander"]) for march in self.journal["marches"]
+                   if self.requalifiable_order(march["commander"]) is None}
         seen_pages = set()
         scrolls_left = 2
         x, y = mob[1]
@@ -2890,7 +2922,10 @@ class Sweeper:
         return None
 
     def commit_dispatch(self, im, mob, commander, preview_seconds):
-        if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
+        older = self.requalifiable_order(commander)
+        live_marches = self.journal["marches"]
+        remaining_marches = [march for march in live_marches if march is not older]
+        if not available_commands(self.concurrency(), remaining_marches, self.journal["pending"]):
             return "pending"
         if not self.is_current_frame(im):
             self.log("Dispatch skipped: preview frame is stale")
@@ -2945,6 +2980,9 @@ class Sweeper:
         session_id = self.plan.get("session_id")
         sessions = deepcopy(self.journal["sessions"])
         prior_sessions = self.journal["sessions"]
+        if older is not None:
+            past = sessions[older["session_id"]].setdefault("unverified_battles", [])
+            past.append({**older, "outcome": None, "losses": None, "requalified_at": self.now()})
         if session_id:
             session = sessions.setdefault(session_id, {"binding": self.binding, "started_at": self.now(),
                                                        "attempted_commanders": [], "reserved_stamina": 0, "totals": metrics()})
@@ -2965,12 +3003,12 @@ class Sweeper:
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
-        self.save_journal(intent, self.journal["receipts"], sessions)
+        self.save_journal(intent, self.journal["receipts"], sessions, marches=remaining_marches)
         try:
             self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im)
         except (ControlChanged, ScreenStalled):
             # The guard raised before the device input, so the reservation can be withdrawn.
-            self.save_journal(None, self.journal["receipts"], prior_sessions)
+            self.save_journal(None, self.journal["receipts"], prior_sessions, marches=live_marches)
             raise
         # Any device timeout or unfamiliar screen leaves the intent pending.
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
@@ -3665,7 +3703,7 @@ class Sweeper:
             if self.check_due_report(next_order, quick=quick):
                 self.report("battle verified")
                 return
-            must_wait = not available_commands(self.concurrency(), marches, None) or self.once
+            must_wait = not self.can_inspect_sweeps() or self.once
         self.start_session()
         self.restore_search()
         limit = self.cap_reason()
@@ -4082,10 +4120,17 @@ class Sweeper:
         self.local_owner = owner
         orders = [order for order in [self.journal["pending"], *self.journal["marches"]] if order]
         if orders:
-            if any(order["binding"] != self.binding or order.get("session_id") != self.plan.get("session_id")
-                   or order.get("home") != list(home) for order in orders):
-                self.report("existing sweeps do not belong to this settlement and session")
+            session_id = self.plan.get("session_id")
+            pending = self.journal["pending"]
+            if (any(order["binding"] != self.binding or order.get("home") != list(home) for order in orders)
+                    or (pending and pending.get("session_id") != session_id)):
+                self.report("existing sweeps belong to a different settlement or have an unresolved dispatch")
                 return 1
+            if any(order.get("session_id") != session_id for order in orders):
+                with self.watch_screen("verify settlement before a new session", 15):
+                    if not self.go_anchor("home", owner=owner, expected_home=home):
+                        self.report("could not verify the settlement for a fresh sweep session")
+                        return 1
             self.local_home = self.home_coordinates = home
             return self.run_continuous()
         upper = max(rule["max_level"] for rule in self.rules())
