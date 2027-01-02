@@ -2326,6 +2326,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.MOB])
         self.assertEqual(self.bot.report_due_at(order), TIME + 268)
 
+    def test_native_result_budget_comes_from_the_game(self):
+        first = (40, FIXTURE_HOME, 1, 43)
+        index = 1
+
+        def advance(scope):
+            nonlocal index
+            index = scope[2]
+            return scope
+
+        self.bot.restore_search_index = advance
+        self.bot.open_search_candidate = lambda scope: (40, (100 + index, 340), MOB[2])
+        self.assertEqual([mob[1] for mob in self.bot.search_candidates("home", first, set())],
+                         [(100 + slot, 340) for slot in range(1, 44)])
+        self.assertEqual(self.bot.search_remaining, 0)
+
     @unittest.skipUnless(os.getenv("RTW_ENGAGEMENT_REPLAY_DIR"), "saved engagement frames were not supplied")
     def test_saved_army_rows_preserve_king_identity_and_distinguish_fighting_from_returning(self):
         root = Path(os.environ["RTW_ENGAGEMENT_REPLAY_DIR"])
@@ -2863,7 +2878,7 @@ class SweepTests(unittest.TestCase):
         slot = ("training", "upper_left")
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
         self.bot.maintenance_driver = driver
-        self.bot.candidates = Mock(side_effect=AssertionError("searched before verifying requested troop composition"))
+        self.bot.candidates = Mock(return_value=())
 
         self.bot.cycle()
 
@@ -2879,9 +2894,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(actions["training"]["subjects"]["upper_left"], "maintenance verified")
         self.assertEqual(actions["heal"]["state"], "Disabled")
         self.assertEqual(actions["outfit"]["state"], "Disabled")
-        self.assertEqual(actions["sweep"]["state"], "Blocked")
-        self.assertIn("verified automatic refill", actions["sweep"]["reason"])
-        self.bot.candidates.assert_not_called()
+        self.assertNotEqual(actions["sweep"]["state"], "Blocked")
+        self.bot.candidates.assert_called_once()
+
+    def test_an_unavailable_named_refit_does_not_block_a_ready_army(self):
+        plan = {
+            **PLAN, "session_id": "isolated-refit",
+            "sweep": [*PLAN["sweep"], {"commander": "Balin"}],
+            "troops": {"auto_fill": True, "commanders": {"Balin": {"manual": {"Guardian": 100}}}},
+        }
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.assertEqual(self.bot.check_row({**ROW, "name": "Balin"}, MOB)[1],
+                         "configured troop composition needs a qualified refill adapter")
+        self.assertEqual(self.commit(), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
 
     def test_status_reports_loaded_adapter_and_effective_outfit_exclusions(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN
@@ -3166,6 +3193,16 @@ class SweepTests(unittest.TestCase):
             Path(s.P("plan.json")).write_text("[]", encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(s.main(["--dry-run"]), 1)
+
+    def test_dry_run_validates_the_exact_local_launch_plan_without_an_observer_or_emulator(self):
+        requested = {**PLAN, "plan_id": "live-plan-check", "local_search_radius": 40}
+        s.write_json("launch.json", requested)
+        output = io.StringIO()
+        with (patch.object(s, "Device", side_effect=AssertionError("connected")),
+              contextlib.redirect_stdout(output)):
+            self.assertEqual(s.main(["--dry-run", "--plan-file", s.P("launch.json"),
+                                     "--local-home", "Home", "315", "480"]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {**requested, "paused": False})
 
     def test_once_exits_after_one_verified_battle(self):
         self.replay_once()

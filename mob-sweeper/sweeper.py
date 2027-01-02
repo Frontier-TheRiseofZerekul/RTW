@@ -2730,7 +2730,8 @@ class Sweeper:
         observed = first
         seen_results, seen_coordinates = set(), set()
         unreadable_cards = False
-        for _ in range(min(40, budget * 3)):
+        count_changed = False
+        while True:
             level, origin, index, count = observed
             if not self.local_scope_allows(origin):
                 return "native search moved outside the configured settlement radius"
@@ -2798,11 +2799,13 @@ class Sweeper:
                         return self.search_cursor_issue
                     if panel[3] in (None, count):
                         return "next native search result could not be verified"
+                    if count_changed:
+                        return "native search count changed again before the list was exhausted"
+                    count_changed = True
                     frame = self.search_once(panel) if not panel[2] else frame
                     observed = self.r.panel(frame) if frame is not None else None
             if observed is None:
                 return "next native search result could not be verified"
-        return "native search changed before the result list was exhausted"
 
     def unresolved_dispatch_target(self, coordinates):
         return any(entry.get("dispatch_unverified") and entry.get("binding") == self.binding
@@ -3103,6 +3106,8 @@ class Sweeper:
         if (pending and pending["kind"] in ("refill", "recall_speedup")
                 and plain(pending["commander"]) == plain(row["name"])):
             return None, "commander maintenance result pending"
+        if self.requires_troop_composition(row["name"]) and "refill" not in self.maintenance_kinds()[0]:
+            return None, "configured troop composition needs a qualified refill adapter"
         old = self.requalifiable_order(row["name"])
         if (occupied(self.journal["marches"], coordinates=mob[1] if mob else None)
                 or (old is None and occupied(self.journal["marches"], commander=row["name"]))):
@@ -3655,11 +3660,9 @@ class Sweeper:
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
-        supported_maintenance, unsupported_maintenance = self.maintenance_kinds()
-        if self.plan.get("troops") and "refill" in unsupported_maintenance:
-            self.log("Dispatch skipped: requested troop composition cannot be verified")
-            return "skip"
-        if "refill" in supported_maintenance and (needs_refill or self.plan.get("troops")):
+        supported_maintenance, _ = self.maintenance_kinds()
+        needs_composition = self.requires_troop_composition(commander)
+        if "refill" in supported_maintenance and (needs_refill or needs_composition):
             readiness = self.qualify_refill(row["name"])
             if readiness:
                 return readiness
@@ -4208,6 +4211,16 @@ class Sweeper:
             supported = supported - {"refill"}
         return requested & supported, requested - supported
 
+    def requires_troop_composition(self, commander=None):
+        """Distinguish exact army requirements from optional reserve management."""
+        troops = self.plan.get("troops", {})
+        policies = (troops,)
+        if commander is not None:
+            override = next((rule for name, rule in troops.get("commanders", {}).items()
+                             if normalized(name) == normalized(commander)), {})
+            policies += (override,)
+        return any(policy.get(key) for policy in policies for key in ("manual", "ratios", "include", "exclude"))
+
     def action_status(self, requested, schedule, now, sweep_block):
         """Summarize the live runner's controls and its last verified observations."""
         mode = (self.run_context or {}).get("mode", "continuous")
@@ -4246,7 +4259,7 @@ class Sweeper:
             block = "The effective session belongs to another emulator"
         if not block and mode not in ("heal", "training"):
             block = self.cap_reason()
-        composition_block = self.plan.get("troops") and (
+        composition_block = self.requires_troop_composition() and (
             "refill" not in adapters or not self.plan.get("refill", {}).get("enabled"))
 
         result = {}
@@ -4438,6 +4451,8 @@ class Sweeper:
         pending = self.maintenance.pending
         self.next_maintenance_check = (pending.get("receipt_retry_at") if pending
                                        else min((due(task) for task in tasks), default=None))
+        if any(visit["outcome"] == "maintenance verified" for visit in visited):
+            self.report("maintenance verified")
         return False
 
     def leave_maintenance(self, driver):
@@ -4682,7 +4697,7 @@ class Sweeper:
             self.report(limit)
             self.finished_once = True
             return
-        if self.plan.get("troops") and "refill" in self.maintenance_kinds()[1]:
+        if self.requires_troop_composition() and "refill" in self.maintenance_kinds()[1]:
             if self.idle_maintenance():
                 return
             self.report("sweep waiting for verified troop composition; other configured maintenance can run")
@@ -4815,7 +4830,7 @@ class Sweeper:
             status = f"{status}. {self.search_remaining} search results unexamined"
         self.log(status)
         self.report(status, sweep_block=status)
-        if self.once or self.plan.get("scoring"):
+        if self.once:
             self.finished_once, self.exit_code = True, 1
         else:
             if not self.idle_maintenance():
@@ -5646,7 +5661,7 @@ def main(argv=None):
     local_home = None
     if args.local_home:
         owner, x, y = args.local_home
-        if (os.environ.get("RTW_SWEEPER_OBSERVER") != "1" or not args.plan_file
+        if ((not args.dry_run and os.environ.get("RTW_SWEEPER_OBSERVER") != "1") or not args.plan_file
                 or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y))):
             parser.error("--local-home requires an observer, a separate plan, and an owner with map coordinates")
         local_home = (owner, (int(x), int(y)))
@@ -5662,8 +5677,8 @@ def main(argv=None):
             recovery_targets.append(tuple(map(int, match.groups())))
         if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
             parser.error("specify one or two distinct casualty targets")
-    if args.plan_file and not (maintenance_once or survey or recovery_targets or local_home):
-        parser.error("--plan-file requires an observed maintenance mode, --recover-casualties, or --local-home")
+    if args.plan_file and not (args.dry_run or maintenance_once or survey or recovery_targets or local_home):
+        parser.error("--plan-file requires --dry-run, an observed maintenance mode, --recover-casualties, or --local-home")
     if args.train_once and not args.plan_file:
         parser.error("--train-once requires a separate --plan-file")
     if args.train_once and os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json")):
@@ -5672,7 +5687,8 @@ def main(argv=None):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
-    if local_home and (read_only or maintenance_once or survey or recovery_targets or args.allow_commands):
+    if local_home and ((read_only and not args.dry_run) or maintenance_once or survey or recovery_targets
+                       or args.allow_commands):
         parser.error("--local-home is for an observed sweep only")
     if args.allow_commands and (args.once or maintenance_once or survey or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
@@ -5687,7 +5703,7 @@ def main(argv=None):
             source = verify_startup_source(args.expect_revision)
         if args.dry_run:
             cfg = load_config()
-            plan = load_plan()
+            plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']} | "
                   f"effective plan {plan_revision(plan)} | config {plan_revision(cfg)}",
                   file=sys.stderr, flush=True)
