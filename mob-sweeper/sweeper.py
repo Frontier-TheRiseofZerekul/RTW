@@ -6607,7 +6607,7 @@ def show_status(watch=False):
         overnight = telemetry_lines(HERE)
         snapshot = report, outbound, overnight
         if snapshot != previous:
-            state = f"Last recorded run · {report.get('state', 'Unknown state')}" if report else "No local run recorded"
+            state = f"Last recorded run | {report.get('state', 'Unknown state')}" if report else "No local run recorded"
             print(f"{report.get('updated', '')}  {state}")
             if report.get("plan_error"):
                 print(f"Plan error: {report['plan_error']}")
@@ -6622,9 +6622,7 @@ def show_status(watch=False):
             if action_lines:
                 print()
                 print("Action status")
-                for line in action_lines:
-                    print(line)
-            for line in overnight:
+            for line in (*action_lines, *overnight):
                 print(line.replace(" · ", " | "))
             session = report.get("verified_session", {})
             print(f"Verified sweeps: {session.get('completed', 0)}  {session.get('outcomes', {})}")

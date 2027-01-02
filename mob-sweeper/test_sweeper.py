@@ -3649,7 +3649,7 @@ class SweepTests(unittest.TestCase):
         })
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(s.show_status(), 0)
-        self.assertIn("Fort staging · Unavailable · Commander transfers are unavailable in this runner",
+        self.assertIn("Fort staging | Unavailable | Commander transfers are unavailable in this runner",
                       output.getvalue())
         self.assertNotIn("land overview verified", output.getvalue())
 
