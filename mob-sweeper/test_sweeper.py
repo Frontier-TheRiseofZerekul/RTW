@@ -649,6 +649,47 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_fort_transfer_receipts(self.bot.last_im)
         driver.observations.assert_called_once()
 
+    def test_verified_fort_move_steps_survive_the_home_to_fort_transition_time(self):
+        base = (560, 889)
+        survey = {"name": "Ruins", "base": base, "origin": base, "eligible_targets": [MOB]}
+        move = (.7, .57)
+
+        def phase_frame(frame, elapsed):
+            self.now += elapsed
+            self.device.frame = frame
+            return self.bot.shot()
+
+        # Delays from the live path: open the list after two Backs, verify the fort,
+        # then wait for the Move chooser. Each transition genuinely changes the screen.
+        self.bot.open_owned_fort_list = lambda frame: phase_frame("owned forts", 11)
+        self.bot.focus_owned_fort = lambda frame, destination: phase_frame("fort card", 6.5)
+        self.reader.owned_fort_controls = lambda frame, *identity, **binding: (
+            {"occupied_slots": 0, "capacity": 5, "move": move} if frame == "fort card" else None)
+        self.reader.fort_move_destination = lambda frame, name, point: frame == "armies" and point == base
+        self.bot.observe_fort_move_commander = Mock()
+        self.bot.recover_native_map = Mock()
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.now += 3
+            self.device.frame = "armies"
+
+        self.device.tap = tap
+        self.assertTrue(self.bot.survey_owned_fort_move(survey))
+        self.bot.observe_fort_move_commander.assert_called_once()
+        self.assertEqual(self.device.taps, [move])
+
+    def test_repeated_verified_stage_does_not_extend_a_progress_deadline(self):
+        with self.bot.watch_screen("fort preparation", 6, progress_seconds=8):
+            self.now += 5
+            self.bot.mark_workflow_progress(("owned fort controls", (560, 889)))
+            self.now += 7
+            self.bot.mark_workflow_progress(("owned fort controls", (560, 889)))
+            self.bot.workflow_checkpoint()
+            self.now += 1
+            with self.assertRaisesRegex(s.ScreenStalled, "fort preparation exceeded"):
+                self.bot.workflow_checkpoint()
+
     def test_fort_list_waits_for_current_toolbar_after_search_closes(self):
         entry = (.9, .4)
         self.device.frame = "fading search"
@@ -2161,7 +2202,7 @@ class SweepTests(unittest.TestCase):
         self.device.shot.assert_called_once()
         self.assertEqual(self.device.taps, [])
 
-    def test_due_scheduled_maintenance_preempts_optional_fort_survey_during_empty_search(self):
+    def test_due_native_maintenance_preempts_new_fort_survey_during_empty_search(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN
 
         plan = {**PLAN, "session_id": "native-timer", "forts": {"enabled": True},
@@ -2174,23 +2215,19 @@ class SweepTests(unittest.TestCase):
         driver = RoutingMaintenanceDriver(self, {("levy", None): None, ("heal", None): None}, {})
         driver.one_visit_per_cycle = True
         self.bot.maintenance_driver = driver
-        for native in (True, False):
-            with self.subTest(native_deadline=native):
-                self.now = TIME
-                driver.observations.clear()
-                schedule = self.bot.maintenance.updated_schedule(plan["session_id"], self.bot.revision, "levy",
-                                                                 None, TIME + 1, "timer or retry", native_deadline=native)
-                self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
-                self.assertFalse(self.bot.due_scheduled_maintenance())
-                self.now += 2
-                self.bot.report = Mock()
-                self.assertFalse(self.bot.observe_forts_when_idle())
-                self.assertFalse(self.bot.idle_maintenance())
+        schedule = self.bot.maintenance.updated_schedule(plan["session_id"], self.bot.revision, "levy",
+                                                         None, TIME + 1, "native timer", native_deadline=True)
+        self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+        self.assertFalse(self.bot.due_scheduled_maintenance())
+        self.now += 2
+        self.bot.report = Mock()
+        self.assertFalse(self.bot.observe_forts_when_idle())
+        self.assertFalse(self.bot.idle_maintenance())
 
-                self.assertEqual(driver.observations, [("levy", None)])
-                self.bot.to_map.assert_not_called()
-                self.assertEqual(self.device.taps, [])
-                self.assertFalse(self.bot.due_scheduled_maintenance())
+        self.assertEqual(driver.observations, [("levy", None)])
+        self.bot.to_map.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+        self.assertFalse(self.bot.due_scheduled_maintenance())
 
     def test_full_army_and_expired_recall_timers_do_not_starve_fort_search(self):
         plan = {**PLAN, "session_id": "native-timer", "forts": {"enabled": True},

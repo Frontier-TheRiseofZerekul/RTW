@@ -2607,7 +2607,8 @@ class Sweeper:
         self.workflow_checkpoint()
 
     @contextmanager
-    def watch_screen(self, phase, seconds, *, failed_evidence=None, reconcile=False, independent=False):
+    def watch_screen(self, phase, seconds, *, failed_evidence=None, reconcile=False, independent=False,
+                     progress_seconds=None):
         previous = self.watch_phase
         now = self.monotonic()
         capture_at = self.capture_seconds
@@ -2615,6 +2616,7 @@ class Sweeper:
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
                             "parent": None if independent else previous, "progress_parent": previous,
+                            "progress_seconds": progress_seconds,
                             "reconcile": reconcile or bool(previous and previous["reconcile"]),
                             "fingerprint": None, "unchanged_since": now,
                             "progress_at": now, "progress_seen": set(),
@@ -2676,6 +2678,8 @@ class Sweeper:
             if identity not in phase["progress_seen"]:
                 phase["progress_seen"].add(identity)
                 phase["progress_at"] = self.monotonic()
+                if phase["progress_seconds"] is not None:
+                    phase["deadline"] = max(phase["deadline"], phase["progress_at"] + phase["progress_seconds"])
             phase = phase["progress_parent"]
 
     def mark_verified_army_progress(self, name):
@@ -6731,10 +6735,12 @@ class Sweeper:
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
                 or self.deferred_maintenance_at(10) is not None):
             return False
-        with self.watch_screen("observe owned fort Move", 18, failed_evidence=("fort-move-preview", {"base": base})):
+        with self.watch_screen("observe owned fort Move", 18, progress_seconds=8,
+                               failed_evidence=("fort-move-preview", {"base": base})):
             page = self.open_owned_fort_list(self.last_im)
             if not self.is_current_frame(page):
                 return False
+            self.mark_workflow_progress(("fort Move land list", base))
             self.observe_scene(page, "land overview")
             frame = self.focus_owned_fort(page, base)
             identity = survey["name"], self.local_owner, base
@@ -6743,6 +6749,7 @@ class Sweeper:
             if (controls is None or controls["move"] is None or controls["occupied_slots"] >= controls["capacity"]
                     or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
                 return False
+            self.mark_workflow_progress(("fort Move available", base))
             self.annotate_decision_frame(frame, "fort_move_source", base=base, controls=controls, keep_for_phase=True)
             fort = Fort(base, "owned", controls["capacity"] - controls["occupied_slots"], self.last_frame_at,
                         self.revision, tuple(self.binding))
