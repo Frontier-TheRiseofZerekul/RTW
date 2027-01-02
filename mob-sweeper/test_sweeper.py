@@ -5039,6 +5039,60 @@ class SweepTests(unittest.TestCase):
                            ("Unit numbers are low", 1260, 710)):
             read.order_text.return_value = [(text, x, y)]
             self.assertFalse(read.order_low_units(frame))
+    def test_expired_underfilled_army_can_reconcile_in_town_before_refill(self):
+        plan = {**PLAN, "session_id": "current",
+                "selection": {"include": ["Isildur", "Balin"]}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.local_home = FIXTURE_HOME
+        driver = self.bot.maintenance_driver = Mock(opened="Army", kinds={"refill"}, native_refill=True)
+        old = {"binding": self.bot.binding, "session_id": "current", "commander": "Isildur",
+               "coordinates": [119, 340], "home": list(FIXTURE_HOME), "cost": 10,
+               "attempted_at": TIME - 450, "eta_at": TIME - 300, "march_seconds": 269}
+        active = {**old, "commander": "Balin", "coordinates": [120, 340], "attempted_at": TIME - 5,
+                  "eta_at": TIME + 90}
+        self.bot.save_journal(None, [], {"current": {"binding": self.bot.binding, "reserved_stamina": 20}},
+                              [old, active])
+        self.assertEqual(self.bot.maintenance_roster()["named"], {"isildur"})
+        self.assertEqual(self.bot.qualify_refill("Isildur"), "maintenance")
+        self.assertEqual(self.bot.qualify_refill("Balin"), "skip")
+        self.bot.shot()
+
+        driver.inspect_in_town_army.return_value = None
+        self.assertFalse(self.bot.requalify_expired_refill(driver, "Isildur"))
+        driver.inspect_in_town_army.return_value = {"panel": "army_in_town", "commander": "Balin"}
+        self.assertFalse(self.bot.requalify_expired_refill(driver, "Isildur"))
+        self.assertEqual(self.journal()["marches"], [old, active])
+
+        driver.inspect_in_town_army.return_value = {"panel": "army_in_town", "commander": "Isildur"}
+        self.now += 2
+        self.assertFalse(self.bot.requalify_expired_refill(driver, "Isildur"))
+        self.bot.shot()
+        self.bot.leave_maintenance = Mock(return_value=True)
+        self.bot.report = Mock()
+
+        def check_native_refill(kind, plan, revision, adapter, control, *, subject, roster):
+            self.assertEqual((kind, subject), ("refill", "isildur"))
+            self.assertIs(adapter, driver)
+            self.assertEqual(self.journal()["marches"], [active])
+            return "fixture refill observed"
+
+        self.bot.maintenance.step = Mock(side_effect=check_native_refill)
+        self.assertFalse(self.bot.handle_maintenance(only="refill"))
+        self.bot.maintenance.step.assert_called_once()
+        driver.inspect_in_town_army.reset_mock()
+        self.assertFalse(self.bot.requalify_expired_refill(driver, "Balin"))
+        driver.inspect_in_town_army.assert_not_called()
+
+        data = self.journal()
+        self.assertEqual(data["marches"], [active])
+        self.assertEqual(data["receipts"], [])
+        self.assertEqual(data["sessions"]["current"]["reserved_stamina"], 20)
+        archive, = data["sessions"]["current"]["unverified_battles"]
+        self.assertEqual(archive, {**old, "outcome": None, "losses": None, "requalified_at": self.now,
+                                   "own_outfit_observed_at": self.now})
+        self.assertEqual(self.device.taps, [])
+
     def test_outbound_budget_uses_the_report_without_replaying_the_order(self):
         s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
         self.bot.reload()

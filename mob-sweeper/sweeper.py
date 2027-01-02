@@ -4113,7 +4113,7 @@ class Sweeper:
         return "", score
 
     def requalifiable_order(self, commander):
-        """An expired march can be retired only on a fresh, sendable army quote."""
+        """Find a past reservation that an authoritative current Army view may retire."""
         session_id, home = self.plan.get("session_id"), self.local_home
         if not session_id or home is None or self.journal["pending"] is not None:
             return None
@@ -4135,6 +4135,34 @@ class Sweeper:
                 or type(travel) is not int or travel <= 0 or self.now() <= eta + travel + 30):
             return None
         return old
+
+    def refill_has_active_march(self, commander):
+        return (occupied(self.journal["marches"], commander=commander)
+                and self.requalifiable_order(commander) is None)
+
+    def requalify_expired_refill(self, driver, commander):
+        """Release only the old order after the native named army is seen in town."""
+        old = self.requalifiable_order(commander)
+        if old is None:
+            return False
+        observe = getattr(driver, "inspect_in_town_army", None)
+        proof = observe(commander) if observe else None
+        if (not isinstance(proof, dict) or proof.get("panel") not in ("army_in_town", "outfit_reserves")
+                or not isinstance(proof.get("commander"), str)
+                or normalized(proof["commander"]) != normalized(commander)
+                or driver.opened not in ("Army", "Outfit") or not self.has_fresh_frame()):
+            return False
+        self.action_allowed()
+        if self.requalifiable_order(commander) is not old:
+            return False
+        sessions = deepcopy(self.journal["sessions"])
+        history = sessions[old["session_id"]].setdefault("unverified_battles", [])
+        history.append({**old, "outcome": None, "losses": None, "requalified_at": self.now(),
+                        "own_outfit_observed_at": self.last_frame_at})
+        self.save_journal(None, self.journal["receipts"], sessions,
+                          [march for march in self.journal["marches"] if march is not old])
+        self.log(f"{old['commander']} verified in town; past battle result remains unverified")
+        return True
 
     def can_inspect_sweeps(self):
         if self.journal["pending"] is not None:
@@ -4823,7 +4851,7 @@ class Sweeper:
         session_id = self.plan.get("session_id")
         if (self.once or not session_id or not self.maintenance_driver or "refill" not in self.maintenance_driver.kinds
                 or roster_status(self.plan, self.commander_reservations(), commander)
-                or occupied(self.journal["marches"], commander=commander)):
+                or self.refill_has_active_march(commander)):
             return "skip"
         key = normalized(commander)
         entry = self.maintenance.next_check(session_id, self.revision, "refill", key)
@@ -5260,8 +5288,11 @@ class Sweeper:
                             and (row.get("plan_revision") == self.revision or native_refill_enabled(self.plan, row["commander"])))
             verified.update(normalized(row["commander"]) for row in session.get("unverified_battles", [])
                             if row.get("own_outfit_observed_at") is not None and native_refill_enabled(self.plan, row["commander"]))
+            verified.update(normalized(row["commander"]) for row in self.journal["marches"]
+                            if row.get("session_id") == session_id and not row.get("dispatch_unverified")
+                            and self.requalifiable_order(row["commander"]) is row)
         available = {name for name in included | verified if not roster_status(self.plan, reserved, name)
-                     and not occupied(self.journal["marches"], commander=name)}
+                     and not self.refill_has_active_march(name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
     def observe_unqualified_recall_offer(self):
@@ -5574,8 +5605,16 @@ class Sweeper:
             inspected = True
             try:
                 self.workflow_checkpoint()
-                reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
-                                               subject=subject, roster=roster)
+                if (kind == "refill" and occupied(self.journal["marches"], commander=subject)
+                        and not self.requalify_expired_refill(driver, subject)):
+                    reason = "expired order still needs the named in-town Army"
+                    retry = getattr(driver, "unreadable_retry_seconds", 120)
+                    schedule = self.maintenance.updated_schedule(session_id, self.revision, kind, subject,
+                                                                 self.now() + retry, reason)
+                    self.maintenance.save({**self.maintenance.data, "schedule": schedule})
+                else:
+                    reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
+                                                   subject=subject, roster=roster)
             except ObserverUnavailable:
                 raise
             except WorkflowRecheck as error:
