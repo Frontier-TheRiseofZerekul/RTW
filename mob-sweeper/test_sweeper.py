@@ -1613,6 +1613,28 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [])
         self.assertEqual(self.bot.maintenance.next_check("one-visit", self.bot.revision, "heal", None)["at"], treatment_at)
 
+    def test_heal_once_can_verify_one_treatment_without_any_sweep(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, HEAL, HEAL_PROOF
+
+        plan = {**PLAN, "session_id": "heal-only", "apothecary": {**MAINTENANCE_PLAN["apothecary"],
+                "speedups": {"enabled": False}}}
+        s.write_json("heal-plan.json", plan)
+        self.bot.plan_path = s.P("heal-plan.json")
+        slot = ("heal", None)
+        driver = RoutingMaintenanceDriver(self, {slot: HEAL}, {slot: HEAL_PROOF})
+        self.bot.maintenance_driver = driver
+        self.bot.observer = Mock()
+        self.bot.observer.status.return_value = {"gap": None}
+        self.bot.try_send = Mock(side_effect=AssertionError("healing attempted a march"))
+
+        self.assertEqual(self.bot.heal_once(), 0)
+        self.assertEqual(driver.inputs, [slot])
+        self.assertEqual(self.bot.state, "maintenance verified")
+        self.assertIsNone(self.bot.maintenance.pending)
+        self.bot.try_send.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(read_object(s.P("plan.json"), {}), PLAN)
+
     def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
 

@@ -42,8 +42,8 @@ def load_config():
     return {**CONFIG, **validate_config(read_object(P("config.json"), {}))}
 
 
-def load_plan():
-    return validate_plan(read_object(P("plan.json"), {}))
+def load_plan(path=None):
+    return validate_plan(read_object(path or P("plan.json"), {}))
 
 
 def plan_revision(plan):
@@ -1170,6 +1170,7 @@ class Sweeper:
         self.used, self.empty, self.plan, self.low = {}, {}, {}, 1
         self.once, self.commands = once, commands
         self.stop_file = os.environ.get("RTW_SWEEPER_STOP_FILE")
+        self.plan_path = None
         self.revision = None
         self.plan_error = None
         self.last_snapshot = float("-inf")
@@ -1573,7 +1574,7 @@ class Sweeper:
 
     def reload(self):
         try:
-            plan = load_plan()
+            plan = load_plan(self.plan_path)
         except (ValueError, OSError) as error:
             self.plan, self.revision, self.plan_error = {}, None, str(error)
         else:
@@ -1587,7 +1588,7 @@ class Sweeper:
         if self.stop_requested():
             raise ControlChanged("Stop requested")
         try:
-            fresh = load_plan()
+            fresh = load_plan(self.plan_path)
         except (ValueError, OSError) as error:
             raise ControlChanged(f"Plan unreadable: {error}") from error
         if fresh.get("paused") or plan_revision(fresh) != self.revision or self.updated():
@@ -3703,10 +3704,41 @@ class Sweeper:
         self.report(f"target ready; no eligible army, next check in {seconds:.0f}s")
         self.nap_until_work(seconds)
 
-    def run(self):
+    def heal_once(self):
+        self.reload()
+        self.action_allowed()
+        heal = self.plan.get("apothecary", {})
+        other_actions = ("training", "refill", "recall_speedups", "levy")
+        if (not self.observer or not self.plan.get("session_id") or not heal.get("enabled")
+                or heal.get("speedups", {}).get("enabled") or self.plan.get("troops")
+                or any(self.plan.get(kind, {}).get("enabled") for kind in other_actions)):
+            self.report("one treatment requires an observed healing-only plan with a session ID")
+            return 1
+        pending = self.maintenance.pending
+        if (self.journal["pending"] or self.journal["marches"] or (pending and pending["kind"] != "heal")):
+            self.report("cannot start one treatment while earlier game actions are unresolved")
+            return 1
+        try:
+            with self.watch_screen("one Apothecary visit", 40):
+                if self.handle_maintenance():
+                    return 1
+        except (ScreenStalled, ControlChanged) as error:
+            self.report(str(error))
+            return 1
+        if self.maintenance.pending:
+            self.report("treatment awaits an exact receipt")
+            return 1
+        if self.maintenance_visits:
+            result = self.maintenance_visits[-1]["checks"][-1]["outcome"]
+            self.report(result)
+        elif not pending:
+            self.report("no treatment check is due")
+        return 0
+
+    def run(self, operation=None):
         incomplete = False
         try:
-            result = self.run_continuous()
+            result = (operation or self.run_continuous)()
         finally:
             if self.observer:
                 observer_closed = self.observer.close()
@@ -3968,10 +4000,12 @@ def main(argv=None):
     parser.add_argument("--window-runner-root", help="Absolute canonical RTW1 mob-sweeper directory for the window checkpoint")
     modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
+    modes.add_argument("--heal-once", action="store_true", help="Run one observed Apothecary visit from the healing plan")
     parser.add_argument("--jpeg-first-order", action="store_true",
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
     parser.add_argument("--early-report-badge", action="store_true",
                         help="Supervised trial of an early report check after the unread badge increases")
+    parser.add_argument("--plan-file", help="Use a separate plan file for an observed --heal-once visit")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -3984,13 +4018,17 @@ def main(argv=None):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     if args.early_report_badge and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--early-report-badge requires --once and RTW_SWEEPER_OBSERVER=1")
+    if args.heal_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
+        parser.error("--heal-once requires RTW_SWEEPER_OBSERVER=1")
+    if args.plan_file and not args.heal_once:
+        parser.error("--plan-file requires --heal-once")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
-    if args.allow_commands and (args.once or read_only):
+    if args.allow_commands and (args.once or args.heal_once or read_only):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or read_only):
+    if args.live_maintenance and (args.once or args.heal_once or read_only):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -4062,11 +4100,12 @@ def main(argv=None):
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             bot.jpeg_first_order = args.jpeg_first_order
             bot.early_report_badge = args.early_report_badge
-            if args.live_maintenance:
+            bot.plan_path = args.plan_file
+            if args.live_maintenance or args.heal_once:
                 from maintenance_live import GameMaintenance
 
                 bot.maintenance_driver = GameMaintenance(bot, pt, BACK)
-            return bot.run()
+            return bot.run(bot.heal_once if args.heal_once else None)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
         return 1
