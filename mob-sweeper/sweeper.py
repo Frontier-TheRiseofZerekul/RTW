@@ -115,6 +115,12 @@ BACK_ICON_HOOK_ROWS = (
 )
 
 
+def battle_report_rows(tokens, *, left_column=True):
+    outcomes = {"victory": "victory", "failure": "defeat", "defeat": "defeat", "draw": "draw"}
+    return [(y, outcomes[label]) for text, x, y in tokens
+            if (not left_column or x < 300) and (label := text.strip().casefold()) in outcomes]
+
+
 class Reader:
     shared_order_ocr = False
     fast_report_ocr = False
@@ -1728,25 +1734,40 @@ class Reader:
                 values.append(power[0])
         return values[0] if len(values) == 1 and values[0] > 0 else None
 
+    @staticmethod
+    def reward_amount(value):
+        """Read a complete amount; an isolated zero is the only zero spelling."""
+        if value is None or not re.fullmatch(r"0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+", value):
+            return None
+        return int(value.replace(",", ""))
+
     def battle_evidence(self, im):
-        """Read explicitly labelled amounts and qualified icon amounts."""
-        rewards = {}
+        """Read a single consistent amount for each labelled or recognized reward."""
         observations = self.read(im, 460, 478, 1438, 645)
-        text = [t.strip() for t, _, _ in observations]
+        text = [token.strip() for token, _, _ in observations]
         labels = {"Commander EXP": "commander_xp", "Fellowship EXP": "fellowship_xp",
-                  "Ring EXP": "ring_xp", "Mathom Coins": "mathom_coins",
+                  "Ring EXP": "ring_xp", "Mathom Coin": "mathom_coins", "Mathom Coins": "mathom_coins",
                   "Gems": "gems", "Wood": "wood", "Stone": "stone", "Ore": "ore", "Grain": "grain", "Gold": "gold"}
+        labelled = {}
         for label, key in labels.items():
-            matches = [match[1] for line in text if (match := re.fullmatch(
-                re.escape(label) + r"\s*[:+]?\s*([\d,]+)", line, re.IGNORECASE))]
-            if len(matches) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", matches[0]):
-                rewards[key] = int(matches[0].replace(",", ""))
-        if any(label == "Reward" for label in text):
-            for kind, amount in self.reward_tiles(im, observations).items():
-                rewards.setdefault(kind, amount)
-        losses = [match[1] for line in text if (match := re.fullmatch(r"Total troop losses\s*:\s*(\d+(?:,\d{3})*)",
-                                                                    line, re.IGNORECASE))]
-        return rewards, int(losses[0].replace(",", "")) if len(losses) == 1 else None
+            for line in text:
+                if match := re.fullmatch(re.escape(label) + r"\s*[:+]?\s*([0-9,.]+)", line, re.IGNORECASE):
+                    labelled.setdefault(key, []).append(self.reward_amount(match[1]))
+
+        tiles = self.reward_tiles(im, observations) if "Reward" in text else {}
+        rewards = {}
+        for key in sorted(labelled.keys() | tiles.keys()):
+            label_amounts = labelled.get(key, [])
+            tile_amounts = tiles.get(key, [])
+            if len(tile_amounts) > 1:
+                continue
+            amounts = {amount for amount in (*label_amounts, *tile_amounts) if amount is not None}
+            if len(amounts) == 1:
+                rewards[key] = amounts.pop()
+
+        losses = [self.reward_amount(match[1]) for line in text
+                  if (match := re.fullmatch(r"Total troop losses\s*:\s*([0-9,.]+)", line, re.IGNORECASE))]
+        return rewards, losses[0] if len(losses) == 1 else None
 
     def open_experience_tooltip(self, im):
         """Read a labelled EXP tooltip opened by the player on a confirmed battle report."""
@@ -1757,20 +1778,18 @@ class Reader:
         for title, x, y in tokens:
             if title not in keys or not 367 <= y <= 394:
                 continue
-            pattern = rf"(\d+(?:,\d{{3}})*) {title} gained"
-            gains = [match[1].replace(",", "") for text, tx, ty in tokens
+            pattern = rf"([0-9,.]+) {title} gained"
+            gains = [self.reward_amount(match[1]) for text, tx, ty in tokens
                      if abs(tx - x) <= 72 and 95 <= ty - y <= 125 and (match := re.fullmatch(pattern, text))]
-            if len(gains) != 1:
+            if len(gains) != 1 or gains[0] is None:
                 continue
-            count = int(gains[0])
-            tile = [text.strip() for text, tx, _ in amounts if 125 <= tx - x <= 215]
-            if len(tile) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", tile[0]) and int(tile[0].replace(",", "")) == count:
-                matches.append({"type": keys[title], "amount": count})
+            tile = [self.reward_amount(text.strip()) for text, tx, _ in amounts if 125 <= tx - x <= 215]
+            if tile == gains:
+                matches.append({"type": keys[title], "amount": gains[0]})
         return matches[0] if len(matches) == 1 else None
 
-    @staticmethod
-    def reward_tiles(im, observations):
-        """Require a unique qualified icon signature, color, and amount in the same tile."""
+    def reward_tiles(self, im, observations):
+        """Keep each qualified tile distinct, including tiles with unresolved amounts."""
         height, width = im.shape[:2]
         amounts = {}
         for x in (542, 665, 788, 911, 1033, 1156, 1279):
@@ -1783,17 +1802,22 @@ class Reader:
             differences = np.packbits((gray[:, 1:] > gray[:, :-1]).ravel())
             signature = int.from_bytes(differences.tobytes(), "big")
             blue, green, red = sampled.mean((0, 1))
-            kind = Reader.reward_signature(signature, green - blue, green - red)
+            kind = self.reward_signature(signature, green - blue, green - red)
             if kind is None:
                 continue
             if kind in {"commander_xp", "fellowship_xp"} and not any(
-                    t.strip().casefold().endswith("xp") and abs(x - tx) <= 42 and 545 <= ty <= 570
-                    for t, tx, ty in observations):
+                    token.strip().casefold().endswith("xp") and abs(x - tx) <= 42 and 545 <= ty <= 570
+                    for token, tx, ty in observations):
                 continue
-            candidates = [t.strip() for t, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
-            if len(candidates) == 1 and re.fullmatch(r"\d+(?:,\d{3})*", candidates[0]):
-                amounts.setdefault(kind, []).append(int(candidates[0].replace(",", "")))
-        return {key: values[0] for key, values in amounts.items() if len(values) == 1}
+            candidates = [token.strip() for token, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
+            amount = self.reward_amount(candidates[0]) if len(candidates) == 1 else None
+            if amount is None and len(candidates) <= 1:
+                # A full tile crop can recover a legible positive amount. It cannot promote a clipped zero.
+                box = (x - 44, 593, x + 44, 622)
+                narrow = self.read_fixed_line(im, box, scale=3 if width < 1000 else 2)
+                amount = self.reward_amount(narrow) or None
+            amounts.setdefault(kind, []).append(amount)
+        return amounts
 
     @staticmethod
     def reward_signature(signature, green_blue, green_red):
@@ -1803,6 +1827,9 @@ class Reader:
             ("gems", (0xF7FBF9F9F9F3E3E3,), (25, 55), (50, 85)),
             ("stone", (0xF6F7F9F0F0F0E064,), (4, 18), (7, 25)),
             ("grain", (0xF6F6E4A4A5AAAECC,), (16, 32), (1, 16)),
+            ("wood", (0xF3B773F8818EB086, 0xF3F773F8818EB086), (16, 26), (3, 12)),
+            ("ore", (0xF6D7E3E3C6CC8C8D,), (2, 7), (12, 23)),
+            ("gold", (0xF7F7F1D0F4F4F0E8, 0xF7F7F1F0F4F4F0E8), (38, 53), (-14, -2)),
         )
         matched = [key for key, bits, blue_bounds, red_bounds in signatures
                    if blue_bounds[0] <= green_blue <= blue_bounds[1]
@@ -4727,9 +4754,7 @@ class Sweeper:
         return casualties
 
     def report_rows(self, im):
-        outcomes = {"victory": "victory", "failure": "defeat", "defeat": "defeat", "draw": "draw"}
-        rows = self.r.read(im, 65, 145, 438, 650)
-        return [(y, outcomes[t.strip().lower()]) for t, x, y in rows if x < 300 and t.strip().lower() in outcomes]
+        return battle_report_rows(self.r.read(im, 65, 145, 438, 650))
 
     @staticmethod
     def report_highlighted(im, y):
