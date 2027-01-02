@@ -388,7 +388,8 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(self.bot.observe_forts_when_idle())
         self.assertEqual(self.device.taps, [(0.55, 0.08), entry])
         self.bot.recover_native_map.assert_called_once_with("search")
-        self.bot.mark_workflow_progress.assert_called_once_with(("owned-fort-catalog", self.bot.revision))
+        self.assertEqual([call.args[0] for call in self.bot.mark_workflow_progress.call_args_list],
+                         [("owned-fort-catalog", self.bot.revision), ("scene", "map")])
         self.assertEqual(self.bot.fort_catalog["survey"]["origin"], (320, 480))
         self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort search origin differs")
         self.assertIsNone(self.bot.journal["pending"])
@@ -1021,6 +1022,20 @@ class SweepTests(unittest.TestCase):
         self.bot.cycle()
         self.bot.observe_forts_when_idle.assert_called_once()
         self.bot.idle_maintenance.assert_called_once()
+
+    def test_a_verified_maintenance_receipt_gives_navigation_a_fresh_progress_deadline(self):
+        self.bot.run_context = {"mode": "continuous"}
+        self.bot.maintenance.data["receipts"].append({"at": self.now})
+        with self.bot.watch_screen("maintenance", 14):
+            self.now += 9
+            self.bot.last_game_input = self.now
+            self.now += 2
+            self.assertLess(self.bot.workflow_yield_at(), self.now)
+            self.bot.observe_maintenance("training", "upper_left", "maintenance verified")
+            self.bot.workflow_checkpoint()
+            self.assertGreaterEqual(self.bot.watch_phase["deadline"], self.now + 10)
+            self.now += 5
+            self.bot.workflow_checkpoint()
 
     def test_empty_search_retry_survives_a_maintenance_watchdog_yield(self):
         def empty_search(rules):

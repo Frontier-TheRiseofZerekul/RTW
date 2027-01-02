@@ -2361,9 +2361,10 @@ class Sweeper:
             if key != self.last_traced_scene and self.observer.scene(*key, at=self.now(), phase=phase):
                 self.last_traced_scene = key
 
-    def annotate_decision_frame(self, frame, key, **fields):
+    def annotate_decision_frame(self, frame, key, *, keep_for_phase=False, **fields):
         if self.decision_evidence and frame is self.last_im and self.frame_current:
-            self.decision_evidence.annotate(self.trace_epoch + self.capture_count, key, fields)
+            self.decision_evidence.annotate(self.trace_epoch + self.capture_count, key, fields,
+                                            keep_for_phase=keep_for_phase)
 
     def retain_decision_evidence(self, slot, reason, **fields):
         if not self.decision_evidence:
@@ -2381,6 +2382,10 @@ class Sweeper:
     def observe_maintenance(self, kind, subject, reason):
         if reason == "maintenance verified":
             receipt = self.maintenance.data["receipts"][-1]
+            self.mark_workflow_progress(("maintenance receipt", receipt["at"]))
+            if self.watch_phase and self.watch_phase["phase"] in ("maintenance", "maintenance reconciliation"):
+                # Native acceptance starts the bounded exit, independently of time spent preparing the action.
+                self.watch_phase["deadline"] = max(self.watch_phase["deadline"], self.monotonic() + 10)
             self.observe_event("progress", verified=True, id=f"maintenance:{receipt['at']}", reason=reason)
             self.retain_decision_evidence("maintenance-submitted", reason, kind=kind, subject=subject, receipt=receipt)
         else:
@@ -5656,8 +5661,9 @@ class Sweeper:
                               and not self.r.army_order_footer_visible(view)
                               and self.search_scene(view) == "map" and self.r.world_map_menu_visible(view), limit=5)
         if self.is_current_frame(frame):
-            self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"])
-            self.observe_scene(frame, "map after selecting fort")
+            self.annotate_decision_frame(frame, "fort_focus", base=base, name=entries[0]["name"],
+                                         keep_for_phase=True)
+            self.observe_scene(frame, "map")
             return frame
         return None
 

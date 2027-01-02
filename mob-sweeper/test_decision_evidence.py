@@ -112,6 +112,30 @@ class DecisionEvidenceTests(unittest.TestCase):
             self.assertEqual([row["frame"] for row in manifest["frames"]], [10, 12])
             self.assertEqual(manifest["frames_sampled_out"], 1)
 
+    def test_fort_focus_survives_the_frame_budget_until_search_observation(self):
+        native = np.zeros((64, 64, 3), dtype=np.uint8)
+        budget = native.nbytes * 2
+        with TemporaryDirectory() as directory, patch("decision_evidence.MAX_FRAME_BYTES", budget):
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            status = {"at": 10, "phase": "observe owned forts", "after_input": None}
+            evidence.capture(10, native, native.shape, **status)
+            evidence.annotate(10, "fort_focus", {"base": [30, 40]}, keep_for_phase=True)
+            for frame in range(11, 16):
+                evidence.capture(frame, native, native.shape, **status)
+            evidence.annotate(15, "fort_search", {"origin": [30, 40]})
+            self.assertLessEqual(evidence.frame_bytes, budget)
+            self.assertTrue(evidence.retain("fort-survey", {"reason": "native fort origin verified"},
+                                            first_frame=10, last_frame=15))
+            for frame in (16, 17):
+                evidence.capture(frame, native, native.shape, **status)
+            self.assertEqual([row["frame"] for _, row in evidence.frames], [16, 17])
+            self.assertLessEqual(evidence.frame_bytes, budget)
+            evidence.close()
+            with ZipFile(Path(directory) / "fort-survey.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual([row["frame"] for row in manifest["frames"]], [10, 15])
+
     def test_busy_archiver_cannot_queue_unbounded_frames(self):
         started, release = Event(), Event()
         with TemporaryDirectory() as directory:

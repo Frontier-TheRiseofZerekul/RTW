@@ -26,6 +26,7 @@ class DecisionEvidence:
         self.frames = deque()
         self.inputs = deque(maxlen=32)
         self.frame_bytes = 0
+        self.anchor = None
         self.queue = Queue(maxsize=1)
         self.lock = Lock()
         self.latest = {}
@@ -38,16 +39,28 @@ class DecisionEvidence:
         """Retain a reference to the decoded native image, which the runner treats as immutable."""
         if image.nbytes > MAX_FRAME_BYTES:
             return
+        if self.anchor is not None and self.anchor[1] != phase:
+            self.anchor = None
         self.frames.append((image, {"frame": frame_id, "at": at, "phase": phase,
                                     "after_input": after_input, "shape": list(image.shape),
                                     "recognition_shape": list(recognition_shape), "observations": {}}))
         self.frame_bytes += image.nbytes
         while len(self.frames) > MAX_FRAMES or self.frame_bytes > MAX_FRAME_BYTES:
-            self.frame_bytes -= self.frames.popleft()[0].nbytes
+            anchor_is_oldest = self.anchor is not None and self.frames[0][1]["frame"] == self.anchor[0]
+            if anchor_is_oldest and len(self.frames) > 2:
+                self.frame_bytes -= self.frames[1][0].nbytes
+                del self.frames[1]
+            else:
+                self.frame_bytes -= self.frames.popleft()[0].nbytes
+                if anchor_is_oldest:
+                    self.anchor = None
 
-    def annotate(self, frame_id, key, fields):
+    def annotate(self, frame_id, key, fields, *, keep_for_phase=False):
         if self.frames and self.frames[-1][1]["frame"] == frame_id:
-            self.frames[-1][1]["observations"][key] = fields
+            _, row = self.frames[-1]
+            row["observations"][key] = fields
+            if keep_for_phase:
+                self.anchor = (frame_id, row["phase"])
 
     def record_input(self, frame_id, **fields):
         self.inputs.append({"frame": frame_id, **fields})
@@ -66,6 +79,8 @@ class DecisionEvidence:
             return False
         frames = [(image, {**row, "observations": dict(row["observations"])}) for image, row in self.frames
                   if first_frame <= row["frame"] <= last_frame]
+        if self.anchor is not None and first_frame <= self.anchor[0] <= last_frame:
+            self.anchor = None
         not_buffered = last_frame - first_frame + 1 - len(frames)
         observed_count = len(frames)
         if slot == "dispatch-submitted":
