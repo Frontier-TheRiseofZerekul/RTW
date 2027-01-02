@@ -697,6 +697,28 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.FORT_MOVE_CONFIRM])
         self.assertIsNone(reloaded.journal["pending"])
 
+    def test_conflicting_fort_receipts_from_one_fresh_frame_cannot_release_the_commander(self):
+        from forts import Fort, FortMoveQuote, Transfer, TransferObservation
+
+        destination = (501, 1013)
+        binding = tuple(self.bot.binding)
+        fort = Fort(destination, "owned", 2, self.now, self.bot.revision, binding)
+        transfer = Transfer("Isildur", FIXTURE_HOME, destination, self.bot.revision, binding)
+        quote = FortMoveQuote(s.FORT_MOVE_CONFIRM, 60, 20, 150)
+        self.bot.fort_transfers.begin(transfer, fort, quote, "session", self.now)
+        self.now += 1
+        frame = self.bot.shot()
+        driver = self.bot.fort_transfer_driver = Mock()
+        arrived = TransferObservation("Isildur", FIXTURE_HOME, destination, "stationed", None, self.now, binding,
+                                      "native stationed fort roster")
+        route = TransferObservation("Isildur", FIXTURE_HOME, destination, "traveling", 58, self.now, binding,
+                                    "native commander transfer route")
+        driver.observations.return_value = arrived, route
+        self.bot.observe_fort_transfer_receipts(frame)
+        self.assertTrue(self.bot.fort_transfers.holds("Isildur"))
+        self.assertFalse(self.bot.fort_transfers.holds("Balin"))
+        self.assertEqual(self.bot.fort_transfers.orders()[0]["state"], "submission_unverified")
+
     def test_fort_commander_preview_uses_the_best_eligible_visible_row_without_mutation(self):
         survey = {"name": "Fort", "base": (319, 480), "eligible_targets": [MOB]}
         rejected = {**ROW, "name": "Excluded", "stamina": 150, "power": 99999}

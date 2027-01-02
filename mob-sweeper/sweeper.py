@@ -6664,11 +6664,20 @@ class Sweeper:
                 and self.is_current_frame(frame) and self.has_fresh_frame()):
             observed_at = self.last_frame_at
             self.last_fort_receipt_frame = frame_id
-            observations = self.fort_transfer_driver.observations(frame, due)
+            observations = tuple(self.fort_transfer_driver.observations(frame, due) or ())
             if self.is_current_frame(frame):
-                for proof in observations or ():
+                by_commander = {}
+                for proof in observations:
                     if (isinstance(proof, TransferObservation) and proof.observed_at == observed_at
-                            and self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id)):
+                            and proof.binding == tuple(self.binding)):
+                        by_commander.setdefault(normalized(proof.commander), []).append(proof)
+                for proof, *duplicates in by_commander.values():
+                    if any(other != proof for other in duplicates):
+                        self.retain_decision_evidence("fort-transfer-conflict", "conflicting native transfer receipts",
+                                                      current_only=True, commander=proof.commander,
+                                                      states=[item.state for item in (proof, *duplicates)])
+                        continue
+                    if self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id):
                         self.annotate_decision_frame(frame, "fort_transfer_receipt", keep_for_phase=True,
                                                      commander=proof.commander, state=proof.state,
                                                      origin=proof.origin, destination=proof.destination,
