@@ -395,42 +395,56 @@ class SweepTests(unittest.TestCase):
 
     def test_missing_card_refocuses_same_index_once_before_advancing(self):
         observed = (40, (1059, 1217), 1, 1)
-        attempted, restored = [], []
+        attempted = []
+        self.device.frame = observed
+        self.bot.shot()
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
 
         def open_candidate(current):
             attempted.append(current)
             return MOB if len(attempted) == 2 else None
 
-        def restore(current):
-            restored.append(current)
-            return current
-
         self.bot.open_search_candidate = open_candidate
-        self.bot.restore_search_index = restore
+        self.bot.restore_search_index = Mock()
         self.assertEqual(list(self.bot.search_candidates("home", observed, set())), [MOB])
         self.assertEqual(attempted, [observed, observed])
-        self.assertEqual(restored, [observed])
+        self.bot.restore_search_index.assert_not_called()
 
-    def test_card_reopen_reads_changed_origin_and_skips_previous_mob_without_pan(self):
+    def test_card_reopen_reports_changed_origin_without_searching_or_panning(self):
         first = (40, (1059, 1217), 1, 3)
         new_origin = (1065, 1200)
         new_scope = (40, new_origin, None, None)
-        second = (40, (121, 340), "Fallen")
-        requested = []
+        self.device.frame = new_scope
         self.reader.panel = lambda frame: frame
         self.reader.screen = lambda frame: "search"
-        self.bot.shot = lambda: new_scope
-
-        def restore(scope):
-            requested.append(scope)
-            return scope if scope[1] == new_origin else None
-
-        self.bot.restore_search_index = restore
-        self.bot.search_once = lambda before: (40, new_origin, 1, 2)
-        self.bot.open_search_candidate = lambda scope: second if scope == (40, new_origin, 2, 2) else MOB
-        self.assertEqual(list(self.bot.search_candidates("current", first, set())), [MOB, second])
-        self.assertEqual(requested, [(40, first[1], 2, 3), (40, new_origin, 2, 2)])
+        self.bot.open_search_candidate = Mock(return_value=MOB)
+        self.bot.search_once = Mock()
+        candidates = self.bot.search_candidates("current", first, set())
+        self.assertEqual(next(candidates), MOB)
+        with self.assertRaises(StopIteration) as stopped:
+            next(candidates)
+        self.assertEqual(stopped.exception.value,
+                         "native search changed from level 40 at (1059, 1217) to level 40 at (1065, 1200)")
+        self.assertEqual(self.bot.search_remaining, 2)
+        self.bot.open_search_candidate.assert_called_once_with(first)
+        self.bot.search_once.assert_not_called()
         self.assertEqual(self.bot.map_pans, 0)
+        self.assertEqual(self.device.taps, [])
+
+    def test_reopened_wrong_origin_refuses_to_adjust_the_filter(self):
+        self.device.frame = "map"
+        scope = (40, FIXTURE_HOME, 3, 4)
+        wrong_panel = (35, (575, 938), None, None)
+        self.reader.find_text = lambda frame, *args: (214, 80) if frame == "menu" else None
+        self.reader.screen = lambda frame: "search" if frame == wrong_panel else frame
+        self.reader.panel = lambda frame: frame
+        self.device.shot = Mock(side_effect=["map", "menu", wrong_panel])
+        self.bot.set_search_level = Mock(side_effect=AssertionError("wrong origin cannot adjust the filter"))
+        self.assertIsNone(self.bot.restore_search_index(scope))
+        self.assertEqual(self.device.taps, [s.SEARCH, s.MOBS])
+        self.assertEqual(self.bot.search_cursor_issue,
+                         "native search changed from level 40 at (315, 480) to level 35 at (575, 938)")
 
     def test_current_search_candidate_is_yielded_before_moving_to_a_higher_prior_anchor(self):
         self.bot.top_seen = 45
@@ -1616,6 +1630,60 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_SHIRE_SWEEP_FIXTURES"), "saved Shire sweep frames were not supplied")
+    def test_saved_shire_search_and_both_faded_order_quotes(self):
+        root = Path(os.environ["RTW_SHIRE_SWEEP_FIXTURES"])
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+
+        def frame(name):
+            image = s.cv2.imread(str(root / name))
+            self.assertIsNotNone(image)
+            return image
+
+        first = frame("observed-1798861589545003.jpg")
+        second = frame("observed-1798861589545017.jpg")
+        self.assertEqual(reader.panel(first), (40, (570, 933), 1, 4))
+        self.assertEqual(reader.panel(second), (40, (570, 933), 2, 4))
+        for frame_id, point, seconds in ((1798861589545008, [571, 934], 194),
+                                         (1798861589545021, [576, 939], 409)):
+            with self.subTest(target=point):
+                actual = frame(f"early-preview-{frame_id}.jpg")
+                self.assertTrue(reader.army_screen(actual))
+                self.assertEqual(reader.sweep_target(actual), (40, point))
+                self.assertEqual(reader.order(actual), (True, seconds, 10))
+                self.assertEqual(reader.target_power(actual), 51810)
+                self.assertEqual(reader.encounter_difficulty(actual), "evenly matched")
+                before = reader.ocr_calls
+                self.assertEqual(reader.encounter_difficulty(actual), "evenly matched")
+                self.assertEqual(reader.ocr_calls, before)
+        drift = frame("observed-1798861589545026.jpg")
+        self.assertEqual(reader.panel(drift), (40, (575, 938), None, None))
+        self.assertIsNone(reader.encounter_difficulty(drift))
+        self.assertIsNone(reader.encounter_difficulty(frame("observed-1798861589545007.jpg")))
+
+    def test_faded_banner_requires_exact_confident_phrase_on_a_full_size_frame(self):
+        reader = object.__new__(s.Reader)
+        reader.frame, reader.crops = None, {}
+        reader.ocr_seconds = reader.ocr_calls = 0
+        image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        cases = (
+            ("Evenly matched", .94, "evenly matched"),
+            ("Evenly matched", .83, None),
+            ("Not Evenly matched", .99, None),
+            ("Evenly natched", .99, None),
+            ("Hard", .99, None),
+        )
+        for text, confidence, expected in cases:
+            with self.subTest(text=text, confidence=confidence):
+                reader.ocr = Mock(return_value=SimpleNamespace(txts=(text,), scores=(confidence,)))
+                fresh = image.copy()
+                self.assertEqual(reader.faded_order_banner(fresh), expected)
+                self.assertEqual(reader.faded_order_banner(fresh), expected)
+                reader.ocr.assert_called_once()
+        reader.ocr.reset_mock()
+        self.assertIsNone(reader.faded_order_banner(image[::3, ::3].copy()))
+        reader.ocr.assert_not_called()
+
     @unittest.skipUnless(os.getenv("RTW_HOME_PREFLIGHT_FIXTURES"), "saved home preflight frames were not supplied")
     def test_saved_preflight_land_remains_the_same_nonsettlement(self):
         root = Path(os.environ["RTW_HOME_PREFLIGHT_FIXTURES"])

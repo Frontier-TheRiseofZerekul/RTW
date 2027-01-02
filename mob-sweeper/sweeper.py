@@ -460,6 +460,10 @@ class Reader:
     def order_banner(self, im):
         """Read only the transient difficulty banner on the supplied frame."""
         words = sorted(self.read(im, 690, 473, 1185, 542), key=lambda token: token[1])
+        fragment = normalized(words[0][0]) if len(words) == 1 else ""
+        incomplete = not words or (1 <= len(fragment) <= 3 and fragment not in {"no", "not", "too"})
+        if incomplete and isinstance(im, np.ndarray):
+            return self.faded_order_banner(im)
         if len(words) == 1:
             label = normalized(words[0][0])
         elif len(words) == 2:
@@ -470,6 +474,36 @@ class Reader:
         else:
             return None
         return label if label in VERIFIED_DIFFICULTIES else None
+
+    def faded_order_banner(self, im):
+        """Recover exact text lost to the banner's transparency over the map."""
+        self.use_frame(im)
+        key = ("faded order banner",)
+        if key in self.crops:
+            return self.crops[key]
+        height, width = im.shape[:2]
+        if width < 1920 or height < 1080:
+            self.crops[key] = None
+            return None
+        x0, y0, x1, y1 = 786, 516, 1120, 558
+        crop = im[int(fy(y0) * height):int(fy(y1) * height), int(fx(x0) * width):int(fx(x1) * width)]
+        size = round((x1 - x0) * 1.33), round((y1 - y0) * 1.33)
+        gray = cv2.cvtColor(cv2.resize(crop, size, interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2GRAY)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+        letters = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
+        contrast = cv2.normalize(letters, None, 0, 255, cv2.NORM_MINMAX)
+        padded = cv2.copyMakeBorder(contrast, 6, 6, 6, 6, cv2.BORDER_REPLICATE)
+        started = time.perf_counter()
+        result = self.ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False, use_rec=True)
+        self.ocr_seconds += time.perf_counter() - started
+        self.ocr_calls += 1
+        label = None
+        if result.txts and len(result.txts) == 1 and result.scores[0] >= .84:
+            recognized = normalized(result.txts[0])
+            if recognized in VERIFIED_DIFFICULTIES:
+                label = recognized
+        self.crops[key] = label
+        return label
 
     @staticmethod
     def panel_capacity(tokens, decimal=False, limit=None):
@@ -1059,6 +1093,7 @@ class Sweeper:
         self.search_probe_reason = ""
         self.search_probe_empty = False
         self.search_issue = None
+        self.search_cursor_issue = None
         self.search_observed_empty = False
         self.search_observed_results = False
         self.search_remaining = None
@@ -1570,7 +1605,7 @@ class Sweeper:
     def selected_settlement(self, frame):
         return self.r.screen(frame) == "map" and self.r.map_selection(frame)[0] == "settlement"
 
-    def open_search(self, requested=None, *, frame=None):
+    def open_search(self, requested=None, *, frame=None, expected_origin=None):
         def mob_tab(im):
             return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
 
@@ -1588,6 +1623,8 @@ class Sweeper:
         self.tap(MOBS)
         im = self.wait_for_screen("search")
         if im is None:
+            return None
+        if expected_origin is not None and self.r.panel(im)[1] != expected_origin:
             return None
         return self.set_search_level(im, requested)
 
@@ -1748,6 +1785,7 @@ class Sweeper:
 
     def restore_search_index(self, scope):
         level, origin, index, budget = scope
+        self.search_cursor_issue = None
         view = self.last_im if self.frame_current else self.shot()
         screen = self.search_scene(view)
         if screen == "other":
@@ -1755,11 +1793,17 @@ class Sweeper:
             view = self.shot()
             screen = self.search_scene(view)
         if screen != "search":
-            if screen != "map" or self.open_search(level) != level:
+            if screen != "map":
                 return None
+            restored = self.open_search(level, frame=view, expected_origin=origin)
             view = self.last_im
+            if restored != level:
+                if self.frame_current and self.search_scene(view) == "search":
+                    self.record_search_cursor_drift(scope, self.r.panel(view))
+                return None
         panel = self.r.panel(view)
         if panel[:2] != (level, origin):
+            self.record_search_cursor_drift(scope, panel)
             return None
         if panel[3] not in (None, budget):
             return None
@@ -1775,6 +1819,11 @@ class Sweeper:
             if view is None or (panel := self.r.panel(view))[3] != budget:
                 return None
         return panel if panel == scope else None
+
+    def record_search_cursor_drift(self, scope, panel):
+        if panel[:2] != scope[:2]:
+            self.search_cursor_issue = (f"native search changed from level {scope[0]} at {scope[1]} "
+                                        f"to level {panel[0]} at {panel[1]}")
 
     def open_search_candidate(self, scope):
         level, _, _, _ = scope
@@ -1818,7 +1867,8 @@ class Sweeper:
             else:
                 with self.watch_screen("search result focus", 15):
                     candidate = self.open_search_candidate(observed)
-                    if candidate is None and self.restore_search_index(observed) == observed:
+                    if (candidate is None and self.frame_current and self.search_scene(self.last_im) == "search"
+                            and self.r.panel(self.last_im) == observed):
                         candidate = self.open_search_candidate(observed)
                 if candidate is None:
                     unreadable_cards = True
@@ -1845,13 +1895,17 @@ class Sweeper:
             with self.watch_screen("next search result", 18):
                 observed = self.restore_search_index((level, origin, index % count + 1, count))
                 if observed is None:
-                    # Opening a card can shift the client's starting point. Read the new scope in
-                    # place. Its first result may be the card already read; visited deduplicates it.
+                    if self.search_cursor_issue:
+                        return self.search_cursor_issue
+                    # A changed count in the same verified scope can still provide an exact result.
                     frame = self.last_im if self.frame_current else self.shot()
                     if self.search_scene(frame) != "search":
                         return "next native search result could not be verified"
                     panel = self.r.panel(frame)
-                    if panel[0] != level or panel[1] is None or (panel[1] == origin and panel[3] in (None, count)):
+                    if panel[:2] != (level, origin):
+                        self.record_search_cursor_drift((level, origin, index, count), panel)
+                        return self.search_cursor_issue
+                    if panel[3] in (None, count):
                         return "next native search result could not be verified"
                     frame = self.search_once(panel) if not panel[2] else frame
                     observed = self.r.panel(frame) if frame is not None else None
