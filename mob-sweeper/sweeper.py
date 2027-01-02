@@ -2574,7 +2574,7 @@ class Sweeper:
         ocr_at = getattr(self.r, "ocr_seconds", 0.0)
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
-                            "parent": None if independent else previous,
+                            "parent": None if independent else previous, "progress_parent": previous,
                             "reconcile": reconcile or bool(previous and previous["reconcile"]),
                             "fingerprint": None, "unchanged_since": now,
                             "progress_at": now, "progress_seen": set(),
@@ -2636,7 +2636,7 @@ class Sweeper:
             if identity not in phase["progress_seen"]:
                 phase["progress_seen"].add(identity)
                 phase["progress_at"] = self.monotonic()
-            phase = phase["parent"]
+            phase = phase["progress_parent"]
 
     def mark_verified_army_progress(self, name):
         phase = self.watch_phase

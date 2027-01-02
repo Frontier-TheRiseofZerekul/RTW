@@ -5247,6 +5247,22 @@ class SweepTests(unittest.TestCase):
                 self.bot.wait_for(lambda frame: False)
         self.assertEqual(self.device.taps, [s.BACK] * 4)
 
+    def test_verified_independent_recovery_updates_the_callers_workflow_progress(self):
+        self.device.frame = "map"
+        self.bot.run_context = {"mode": "continuous"}
+        self.bot.shot()
+        with self.bot.watch_screen("local Mobs startup", 16):
+            self.now += 3
+            with self.bot.watch_screen("recover native map", 10, independent=True):
+                self.bot.tap(s.BACK)
+                self.now += 4
+                self.bot.tap(s.BACK)
+                self.now += 4
+                image = self.bot.shot()
+                self.bot.observe_scene(image, "map")
+            self.bot.tap(s.SEARCH, verified_frame=image)
+        self.assertEqual(self.device.taps, [s.BACK, s.BACK, s.SEARCH])
+
     def test_nested_screen_budget_does_not_hide_an_earlier_parent_deadline(self):
         with self.bot.watch_screen("maintenance", 6):
             self.now += 5
