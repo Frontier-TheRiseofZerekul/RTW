@@ -647,6 +647,68 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_fort_transfer_receipts(self.bot.last_im)
         driver.observations.assert_called_once()
 
+    def test_native_fort_quote_progresses_from_named_town_source_to_durable_move(self):
+        from fort_live import NativeFortTransfer
+        from forts import Fort, FortMoveQuote
+
+        base = (501, 1013)
+        self.bot.local_home, self.bot.observer = FIXTURE_HOME, Mock()
+        self.bot.plan["forts"] = {"enabled": True}
+        town = Mock()
+        town.inspect_in_town_army.return_value = {"panel": "army_in_town", "commander": "Isildur"}
+        self.bot.fort_transfer_driver = NativeFortTransfer(self.bot, town, s.pt)
+        self.reader.fort_move_destination = lambda *args: True
+        self.reader.fort_move_quote = lambda *args: FortMoveQuote(s.FORT_MOVE_CONFIRM, 250, 20, 150)
+        self.reader.focused_march_route = lambda frame: None
+        self.bot.highlighted_army_rows = lambda frame: [ROW]
+        self.bot.visible_army_rows = lambda frame: [ROW]
+        self.bot.scheduled_work_due = lambda: False
+        self.bot.search_scene = lambda frame: "armies"
+        self.bot.report = Mock()
+        survey = {"name": "300 Iron", "base": base, "origin": base, "eligible_targets": [MOB],
+                  "cursor": (40, base, 1, 3), "capacity": 2, "occupied_slots": 0}
+        frame = self.bot.shot()
+        fort = Fort(base, "owned", 2, self.now, self.bot.revision, tuple(self.bot.binding))
+
+        self.bot.observe_fort_move_commander(frame, survey, fort=fort, started_at=self.now)
+        self.assertTrue(survey["move_origin_needed"])
+        self.assertEqual(self.device.taps, [])
+        self.assertTrue(self.bot.resume_owned_fort_preparation({"surveys": [survey]}))
+        town.inspect_in_town_army.assert_called_once_with("Isildur")
+        self.assertEqual(survey["state"], "native named settlement army verified")
+        self.assertEqual(self.device.taps, [])
+
+        self.bot.observe_fort_move_commander(frame, survey, fort=fort, started_at=self.now)
+        self.assertEqual(self.device.taps, [s.FORT_MOVE_CONFIRM])
+        order, = self.bot.fort_transfers.active()
+        self.assertEqual(order["origin"], list(FIXTURE_HOME))
+        self.assertEqual(order["destination"], list(base))
+        self.assertEqual(order["state"], "submission_unverified")
+        self.bot.observe_fort_move_commander(self.bot.last_im, survey, fort=fort, started_at=self.now)
+        self.assertEqual(self.device.taps, [s.FORT_MOVE_CONFIRM])
+
+    def test_native_fort_readback_requires_exact_named_route_or_garrison(self):
+        from fort_live import NativeFortTransfer
+
+        driver = NativeFortTransfer(self.bot, Mock(), s.pt)
+        base = (501, 1013)
+        order = {"commander": "Isildur", "origin": list(FIXTURE_HOME), "destination": list(base)}
+        frame = self.bot.shot()
+        route = {"commander": "Isildur", "source": list(FIXTURE_HOME), "destination": list(base)}
+        self.reader.focused_march_route = Mock(return_value=route)
+        self.reader.focused_march_countdown = Mock(return_value=200)
+        self.reader.stationed_fort_commander = Mock(return_value=False)
+        receipt, = driver.observations(frame, [order])
+        self.assertEqual((receipt.state, receipt.remaining_seconds), ("traveling", 200))
+
+        self.reader.focused_march_route.return_value = {**route, "destination": [502, 1013]}
+        self.assertEqual(list(driver.observations(frame, [order])), [])
+        driver.arrival_names[base] = "300 Iron"
+        self.assertEqual(list(driver.observations(frame, [order])), [])
+        self.reader.stationed_fort_commander.return_value = True
+        receipt, = driver.observations(frame, [order])
+        self.assertEqual((receipt.state, receipt.evidence), ("stationed", "native stationed fort roster"))
+
     def station_for_sweep(self, commander="Isildur", base=(501, 1013), *, origin=FIXTURE_HOME, arrival=True):
         from forts import Fort, FortMoveQuote, Transfer, TransferObservation
 
@@ -3988,6 +4050,26 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(s.main([]), 1)
         self.assertIn("Published RTA is newer or diverged", output.getvalue())
         device.assert_not_called()
+
+    def test_live_cli_wires_concrete_fort_driver_for_enabled_local_session(self):
+        from fort_live import NativeFortTransfer
+
+        arguments = ["--plan-file", s.P("fort-plan.json"), "--local-home", "Owner", "566", "930"]
+        with patch.dict(s.os.environ, {"RTW_SWEEPER_OBSERVER": "1"}), patch.object(s, "Device"), \
+             patch.object(s, "Reader"), patch.object(s, "runner_source", return_value={"git_revision": "a" * 40}), \
+             patch.object(s.Sweeper, "run_local", return_value=0) as local, \
+             patch.object(s.Sweeper, "run", autospec=True) as run, contextlib.redirect_stdout(io.StringIO()):
+            run.side_effect = lambda bot, operation: operation()
+            s.write_json("fort-plan.json", {**PLAN, "session_id": "fixture", "forts": {"enabled": True}})
+            self.assertEqual(s.main(arguments), 0)
+            holder = run.call_args.args[0]
+            self.assertIsInstance(holder.fort_transfer_driver, NativeFortTransfer)
+            self.assertEqual(holder.fort_transfer_driver.town.home, ("Owner", (566, 930)))
+            local.assert_called_with("Owner", (566, 930))
+
+            s.write_json("fort-plan.json", {**PLAN, "session_id": "fixture", "forts": {"enabled": False}})
+            self.assertEqual(s.main(arguments), 0)
+            self.assertIsNone(run.call_args.args[0].fort_transfer_driver)
 
     def test_cli_runs_only_the_scoped_maintenance_survey(self):
         s.write_json("survey.json", {"session_id": "fixture"})

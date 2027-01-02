@@ -516,6 +516,21 @@ class Reader:
         differences = [(left, right) for left, right in zip(label, name) if left != right]
         return len(differences) == 1 and set(differences[0]) == {"I", "l"}
 
+    def stationed_fort_commander(self, im, name, owner, base, commander):
+        """Require an exact army label inside the owned fort card's garrison band."""
+        controls = self.owned_fort_controls(im, name, owner, base, catalog_owner_verified=True)
+        if not controls or not controls["occupied_slots"] or not self.world_map_menu_visible(im):
+            return False
+        tokens = self.read(im, 120, 132, 680, 720)
+        titles = [y for label, x, y in tokens if 250 <= x <= 470 and 145 <= y <= 325
+                  and self.fort_name_matches(label, name)]
+        locations = [y for label, x, y in tokens if 265 <= x <= 475 and 435 <= y <= 675
+                     and self.land_overview_point(label) == base]
+        if len(titles) != 1 or len(locations) != 1 or locations[0] - titles[0] < 275:
+            return False
+        return sum(normalized(self.commander_label(label)) == normalized(commander)
+                   for label, x, y in tokens if 280 <= x <= 575 and titles[0] + 184 <= y < locations[0] - 15) == 1
+
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""
         return self.fort_move_marker(im, name, base) is not None
@@ -6555,6 +6570,8 @@ class Sweeper:
         preferred = configured_coordinates(self.plan["forts"].get("preferred", []), "forts.preferred")
         preference = {base: index for index, base in enumerate(preferred)}
         surveys = sorted(catalog.get("surveys", ()), key=lambda survey: preference.get(survey["base"], len(preference)))
+        inspect_origin = getattr(self.fort_transfer_driver, "observe_origin", None)
+        transfer_unconfirmed = any(order["state"] == "submission_unverified" for order in self.fort_transfers.active())
         for survey in surveys:
             scope = survey.get("cursor")
             base = survey["base"]
@@ -6567,8 +6584,20 @@ class Sweeper:
                     self.report(survey["state"])
                     return True
                 continue
-            if (len(survey["eligible_targets"]) < minimum or "move_seconds" in survey
-                    or now < survey.get("move_retry_at", 0)):
+            if (len(survey["eligible_targets"]) < minimum or transfer_unconfirmed
+                    or now < survey.get("move_retry_at", 0) or survey.get("move_observation") == "transfer attempted"):
+                continue
+            if inspect_origin and survey.get("move_origin_needed"):
+                catalog["survey"] = survey
+                source = inspect_origin(survey["move_commander"])
+                if source is None:
+                    survey.update(state="native named settlement army unavailable", move_retry_at=now + SEARCH_RETRY_SECONDS)
+                else:
+                    survey.pop("move_origin_needed", None)
+                    survey.update(state="native named settlement army verified", move_origin_at=source.observed_at)
+                self.report(survey["state"])
+                return True
+            if "move_seconds" in survey and "move_origin_at" not in survey:
                 continue
             catalog["survey"] = survey
             before_input = self.previous_input
@@ -6578,10 +6607,12 @@ class Sweeper:
                 if self.previous_input != before_input:
                     survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
                 raise
-            survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
+            survey["move_retry_at"] = now if survey.get("move_origin_needed") else now + SEARCH_RETRY_SECONDS
             if observed:
                 if survey.get("move_observation") == "transfer attempted":
                     survey["state"] = "native fort Move attempt awaiting receipt"
+                elif survey.get("move_origin_needed"):
+                    survey["state"] = "native fort Move quote ready for named origin check"
                 else:
                     survey["state"] = ("native fort Move quote verified" if "move_seconds" in survey
                                        else "native army chooser observed after fort Move")
@@ -6735,9 +6766,18 @@ class Sweeper:
                               move_control="verified native fort Move")
             self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"],
                                          seconds=survey.get("move_seconds"), stamina_cost=survey.get("move_stamina_cost"))
-            if (fort is not None and quote is not None
-                    and self.commit_fort_transfer(frame, survey, commander, fort, started_at)):
-                survey["move_observation"] = "transfer attempted"
+            if fort is not None and quote is not None:
+                driver = self.fort_transfer_driver
+                if getattr(driver, "observe_origin", None):
+                    source = driver.origin(frame, commander)
+                    if source is None:
+                        survey.pop("move_origin_at", None)
+                        survey["move_origin_needed"] = True
+                        return
+                    started_at = min(started_at, source.observed_at)
+                if self.commit_fort_transfer(frame, survey, commander, fort, started_at):
+                    survey["move_observation"] = "transfer attempted"
+                    self.log(f"{commander}: submitted one native fort Move to {fort.base}; awaiting exact receipt")
 
 
 
@@ -6814,9 +6854,21 @@ class Sweeper:
         due = [row for row in active if row["state"] != "traveling" or row["due_at"] <= now]
         if (due and self.fort_transfer_driver is not None and frame_id != self.last_fort_receipt_frame
                 and self.is_current_frame(frame) and self.has_fresh_frame()):
-            observed_at = self.last_frame_at
             self.last_fort_receipt_frame = frame_id
-            observations = tuple(self.fort_transfer_driver.observations(frame, due) or ())
+            driver = self.fort_transfer_driver
+            observations = tuple(driver.observations(frame, due) or ())
+            if not observations and hasattr(driver, "focus_arrival"):
+                order = min(due, key=lambda row: row["due_at"] if row["due_at"] is not None else now)
+                if order["state"] == "submission_unverified" and now < order["due_at"]:
+                    observed = driver.focus_departure(frame, order)
+                else:
+                    observed = driver.focus_arrival(frame, order)
+                if self.is_current_frame(observed):
+                    frame = observed
+                    frame_id = self.trace_epoch + self.capture_count
+                    self.last_fort_receipt_frame = frame_id
+                    observations = tuple(driver.observations(frame, (order,)) or ())
+            observed_at = self.last_frame_at
             if self.is_current_frame(frame):
                 by_commander = {}
                 for proof in observations:
@@ -8292,10 +8344,17 @@ def main(argv=None):
                                "config_sha256": plan_revision(cfg), "config": cfg}
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
-            if args.live_maintenance or maintenance_once or survey:
+            planned_forts = local_home and not args.once and plan.get("forts", {}).get("enabled")
+            if args.live_maintenance or maintenance_once or survey or planned_forts:
                 from maintenance_live import GameMaintenance
 
-                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=maintenance_home or local_home)
+                if args.live_maintenance or maintenance_once or survey:
+                    bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=maintenance_home or local_home)
+                if planned_forts:
+                    from fort_live import NativeFortTransfer
+
+                    town = GameMaintenance(bot, pt, BACK, home=local_home)
+                    bot.fort_transfer_driver = NativeFortTransfer(bot, town, pt)
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
             if local_home:
