@@ -11,6 +11,7 @@ class NavigationView:
 
 
 LOCAL_TITLES = frozenset(("Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"))
+LOCAL_BACK_SCENES = frozenset(title.lower() for title in LOCAL_TITLES - {"Conscript"}) | {"settlement"}
 MODAL_TITLES = frozenset(("Tip", "Confirm", "Confirmation", "Connection Lost", "Network Error", "Notice"))
 
 

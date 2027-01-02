@@ -4902,16 +4902,36 @@ class OcrTests(unittest.TestCase):
         reader.scene_ocr = None
         self.assertEqual(reader.navigation_view(frame, lambda: "map"), s.NavigationView("map"))
 
+    def test_pending_navigation_skips_only_a_matching_heading_without_live_controls(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.visible_back_control = Mock(return_value=None)
+        reader.overworld_modal_close = Mock(return_value=None)
+        reader.local_navigation_heading = Mock(return_value="Settlement")
+        frame = object()
+        self.assertTrue(reader.navigation_still_closing(frame, "settlement"))
+        self.assertFalse(reader.navigation_still_closing(frame, "outfit"))
+        reader.visible_back_control.return_value = (0.04, 0.04)
+        self.assertFalse(reader.navigation_still_closing(frame, "settlement"))
+        reader.visible_back_control.return_value = None
+        reader.overworld_modal_close.return_value = (0.95, 0.12)
+        self.assertFalse(reader.navigation_still_closing(frame, "settlement"))
+        reader.overworld_modal_close.return_value = None
+        reader.local_navigation_heading.return_value = "Conscript"
+        self.assertFalse(reader.navigation_still_closing(frame, "conscript"))
+
     @unittest.skipUnless(os.getenv("RTW_SETTLEMENT_EXIT_CAPTURE"), "retained settlement exit bundle not supplied")
     def test_actual_settlement_exit_distinguishes_fading_city_and_settled_map(self):
         reader = s.Reader(2)
         with ZipFile(os.environ["RTW_SETTLEMENT_EXIT_CAPTURE"]) as replay:
             views = {}
+            closing = []
             for name in sorted(n for n in replay.namelist() if n.endswith(".png")):
                 image = s.cv2.imdecode(np.frombuffer(replay.read(name), dtype=np.uint8), s.cv2.IMREAD_COLOR)
                 frame = s.recognition_frame(image, 1920)
                 views[name] = reader.navigation_view(frame, lambda: reader.screen(frame))
+                closing.append(reader.navigation_still_closing(frame, "settlement"))
         self.assertEqual(list(views.values()), [s.NavigationView("settlement", "back"), s.NavigationView("map")])
+        self.assertEqual(closing, [True, False])
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_EXIT_CAPTURE"), "retained navigation exit bundle not supplied")
     def test_actual_departing_army_title_has_no_actionable_back(self):
@@ -4919,13 +4939,16 @@ class OcrTests(unittest.TestCase):
         with ZipFile(os.environ["RTW_NAVIGATION_EXIT_CAPTURE"]) as replay:
             entries = sorted(name for name in replay.namelist() if name.endswith(".png"))
             views = []
+            closing = []
             for name in entries:
                 image = s.cv2.imdecode(np.frombuffer(replay.read(name), dtype=np.uint8), s.cv2.IMREAD_COLOR)
                 frame = s.recognition_frame(image, 1920)
                 views.append(reader.navigation_view(frame, lambda: reader.screen(frame)))
+                closing.append(reader.navigation_still_closing(frame, "army"))
         self.assertEqual([view.screen for view in views], ["army", "army"])
         self.assertIsNotNone(views[0].point)
         self.assertIsNone(views[1].point)
+        self.assertEqual(closing, [False, True])
 
     def test_native_land_overview_has_the_same_guarded_map_exit(self):
         capture = os.environ.get("RTW_FORT_CATALOG_CAPTURE")

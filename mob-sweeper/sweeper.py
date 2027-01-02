@@ -32,7 +32,7 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
-from navigation import (LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
+from navigation import (LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
                         recognized_recovery_transition)
 from overnight_telemetry import telemetry_lines
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
@@ -252,18 +252,31 @@ class Reader:
         d = re.sub(r"\D", "", t)
         return int(d) if d else None
 
+    def local_navigation_heading(self, im):
+        local = self.read_fixed_line(im, (115, 25, 290, 83), minimum_score=.96)
+        if local in LOCAL_TITLES:
+            return local
+        if (self.read_fixed_line(im, (665, 207, 822, 241), minimum_score=.95) == "Main Hall"
+                and self.read_fixed_line(im, (884, 190, 1053, 231), minimum_score=.95) == "Apothecary"):
+            return "Settlement"
+        return None
+
+    def navigation_still_closing(self, im, source):
+        """A surviving source heading can keep an issued Back pending, without authorizing input."""
+        if (source not in LOCAL_BACK_SCENES or self.visible_back_control(im) is not None
+                or self.overworld_modal_close(im) is not None):
+            return False
+        heading = self.local_navigation_heading(im)
+        return heading is not None and heading.lower() == source
+
     def navigation_view(self, im, scene):
         """Read exact local controls before asking for the broader scene."""
         if title := self.overworld_modal(im):
             action = "close treatment speedup" if title == "treatment speedup" else "close native map panel"
             return NavigationView(title, action, self.overworld_modal_close(im))
         back = self.visible_back_control(im)
-        local = self.read_fixed_line(im, (115, 25, 290, 83), minimum_score=.96)
-        if local in LOCAL_TITLES:
+        if local := self.local_navigation_heading(im):
             return self.local_navigation_view(im, back, local)
-        if (self.read_fixed_line(im, (665, 207, 822, 241), minimum_score=.95) == "Main Hall"
-                and self.read_fixed_line(im, (884, 190, 1053, 231), minimum_score=.95) == "Apothecary"):
-            return self.local_navigation_view(im, back, "Settlement")
         scene = scene() if callable(scene) else scene
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
             return NavigationView("closing order")
@@ -2617,8 +2630,13 @@ class Sweeper:
         if classify is None or not self.is_current_frame(frame):
             return None
         accepted = {"map", "search"} if preserve_search else {"map"}
+        still_closing = getattr(self.r, "navigation_still_closing", None)
 
         def observe(image):
+            if self.navigation_edge is not None:
+                source, _ = self.navigation_edge
+                if still_closing is not None and still_closing(image, source):
+                    return NavigationView(source)
             return classify(image, lambda: self.search_scene(image))
 
         def matches_parent(image, view, source, header):
