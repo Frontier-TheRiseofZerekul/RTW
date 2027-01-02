@@ -187,9 +187,10 @@ class GameMaintenance:
             if not visible or not complete(visible) or any(chosen != total for chosen, total in visible.values()):
                 self.bot.tap(self.point(*select))
                 frame = self.bot.wait_for(lambda im: (draft := self.reader.treatment_footer(im)["draft"])
-                                          and draft["grain_cost"] > 0, limit=4)
+                                          and draft["grain_cost"] > 0
+                                          and self.read_treatment_rows(im, draft=True), limit=4)
                 if frame is None:
-                    return self.defer("Select all treatment quote or duration unreadable", 180)
+                    return self.defer("Select all treatment quote or initial troop rows unreadable", 180)
         start_draft = self.reader.treatment_footer(frame)["draft"] if not restricted else None
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
         result = self.scan_treatment(

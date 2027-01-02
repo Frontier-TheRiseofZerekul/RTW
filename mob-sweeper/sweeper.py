@@ -1100,8 +1100,29 @@ class Reader:
                 contrast = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
                 amount = read_amount(cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR))
             if amount is None:
-                return None
+                return self.chart_cell_contrast(im, center_y)
             readings.append(amount)
+        return int(readings[0].replace(",", "")) if readings[0] == readings[1] else None
+
+    def chart_cell_contrast(self, im, center_y):
+        h, w = im.shape[:2]
+        cell = im[round(fy(center_y - 17) * h):round(fy(center_y + 18) * h),
+                  round(fx(743) * w):round(fx(791) * w)]
+        if not cell.size:
+            return None
+        readings = []
+        for gray in (cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY), cell[:, :, 0]):
+            contrast = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
+            enlarged = cv2.resize(contrast, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            padded = cv2.copyMakeBorder(enlarged, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
+            started = time.perf_counter()
+            result = self.ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False, use_rec=True)
+            self.ocr_seconds += time.perf_counter() - started
+            self.ocr_calls += 1
+            if (not result.txts or len(result.txts) != 1 or not result.scores or result.scores[0] < .98
+                    or not re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
+                return None
+            readings.append(result.txts[0])
         return int(readings[0].replace(",", "")) if readings[0] == readings[1] else None
 
     def battle_chart_losses(self, im, summary=None):
@@ -1113,8 +1134,13 @@ class Reader:
             enemy = self.read(im, 1030, 312, 1250, 363)
             if not any(normalized(self.commander_label(t)) == normalized(summary["commander"]) for t, _, _ in ally):
                 return None
-            level = re.compile(rf"^{summary['level']}(?:\s|$)")
-            if not any(level.match(t.strip()) for t, _, _ in enemy):
+            levels = {int(match[1]) for text, _, _ in enemy
+                      if (match := re.fullmatch(r"(\d{1,2})(?:\s+[^\d].*)?", text.strip()))}
+            if not levels and isinstance(im, np.ndarray):
+                value = self.read_fixed_line(im, (1037, 327, 1085, 353), minimum_score=.98, scale=5)
+                if value and re.fullmatch(r"\d{1,2}", value):
+                    levels.add(int(value))
+            if levels != {summary["level"]}:
                 return None
         rows = self.read(im, 410, 520, 820, 603)
         result = {}

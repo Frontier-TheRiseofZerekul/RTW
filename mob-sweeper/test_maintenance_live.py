@@ -142,6 +142,24 @@ class MaintenanceReplay(unittest.TestCase):
                          "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
 
+    def test_select_all_waits_for_roster_when_quote_appears_first(self):
+        self.simulate_heal("receipt")
+        footer = self.reader.treatment_footer.side_effect
+        self.reader.treatment_footer.side_effect = lambda frame: footer(
+            "draft" if frame == "quote without rows" else frame)
+        self.bot.tap.side_effect = lambda *_: self.scene("quote without rows")
+
+        def wait_for(predicate, limit):
+            if predicate(self.bot.last_im):
+                self.fail("Quote was accepted before the initial roster was readable")
+            self.scene("draft")
+            return self.bot.last_im if predicate(self.bot.last_im) else None
+
+        self.bot.wait_for.side_effect = wait_for
+        observed = self.driver.observe("heal", None)
+        self.assertEqual(observed["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.bot.tap.assert_called_once_with((820, 740))
+
     def test_restricted_healing_selects_only_allowed_rows(self):
         self.simulate_heal("receipt")
         self.plan["apothecary"]["include"] = ["Herald"]
