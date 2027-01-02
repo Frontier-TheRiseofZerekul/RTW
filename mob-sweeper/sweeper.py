@@ -601,7 +601,15 @@ class Reader:
         blue, green, red = np.moveaxis(sample, -1, 0)
         foreground = (blue > 105) & (green > 140) & (red > 145) & (red - blue < 86)
         seen = cv2.resize(foreground.astype(np.float32), (20, 17), interpolation=cv2.INTER_AREA) > .55
-        return np.count_nonzero(seen & FORT_MOVE_GLYPH) / np.count_nonzero(seen | FORT_MOVE_GLYPH) >= .78
+        if np.count_nonzero(seen & FORT_MOVE_GLYPH) / np.count_nonzero(seen | FORT_MOVE_GLYPH) >= .78:
+            return True
+        # The same native arrow can dim after selecting an army while its gold button remains visible.
+        blue = cv2.resize(glyph[:, :, 0], (20, 17), interpolation=cv2.INTER_AREA).astype(np.float32)
+        contrast = np.median(blue[FORT_MOVE_GLYPH]) - np.median(blue[~FORT_MOVE_GLYPH])
+        if contrast < 30:
+            return False
+        score = cv2.matchTemplate(blue, FORT_MOVE_GLYPH.astype(np.float32), cv2.TM_CCOEFF_NORMED)[0, 0]
+        return bool(score >= .60)
 
     @staticmethod
     def fort_preview_route_visible(im, marker):

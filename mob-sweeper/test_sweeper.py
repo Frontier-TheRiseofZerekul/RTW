@@ -7132,6 +7132,28 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_dim_fort_move_button_keeps_exact_control_route_and_identity(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        with ZipFile(directory / "rta-overnight-0427/0755-ruins-king-move-preview.zip") as archive:
+            selected, map_view = [
+                s.cv2.imdecode(np.frombuffer(archive.read(filename), np.uint8), s.cv2.IMREAD_COLOR)
+                for filename in ("frame-1798897812502132.png", "frame-1798897812502129.png")
+            ]
+        identity = ("Ruins", (560, 889))
+        for width in (960, 1920, 3840):
+            with self.subTest(width=width):
+                quote = reader.fort_move_quote(s.recognition_frame(selected, width), *identity)
+                self.assertIsNotNone(quote)
+                self.assertEqual((quote.seconds, quote.stamina_cost, quote.available_stamina), (250, 20, 150))
+        self.assertIsNone(reader.fort_move_quote(map_view, *identity))
+        self.assertIsNone(reader.fort_move_quote(selected, "Ruins", (560, 888)))
+        blank_gold = selected.copy()
+        blank_gold[1900:2080, 3500:3756] = (106, 162, 179)
+        self.assertTrue(reader.order_button_is_gold(blank_gold))
+        self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_actual_fort_iron_spelling_requires_the_same_native_owner_and_coordinate(self):
         root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"]).parent
         folder = root / "rta-integration-handoff/commander-roster/fort-staging"
