@@ -717,6 +717,7 @@ class SweepTests(unittest.TestCase):
 
     def test_icon_merged_three_digit_stamina_needs_matching_digits_crop(self):
         reader = object.__new__(s.Reader)
+        reader.frame = None
         reader.crops = {}
         reader.ocr_seconds = reader.ocr_calls = 0
         frame = np.zeros((360, 640, 3), dtype=np.uint8)
@@ -1590,6 +1591,24 @@ class OcrTests(unittest.TestCase):
         tokens[:1] = [("X51,810", 620, 711), ("X52,000", 680, 711)]
         self.assertIsNone(reader.target_power(None))
 
+    def test_defender_power_accepts_only_an_exact_merged_defender_line(self):
+        reader = s.Reader.__new__(s.Reader)
+        tokens = []
+        reader.order_text = lambda frame: tokens
+        for label, x, y, expected in (
+            ("×51,810 Lv.40 1/1", 710, 715, 51810),
+            ("￥51,810 Lv.40 1/1", 710, 715, 51810),
+            ("×51,810 Lv.40 1/1 damaged", 710, 715, None),
+            ("×51,810 Lv.401/1", 710, 715, None),
+            ("×51,810 Lv.40 1/1", 710, 778, None),
+            ("×51,810 Lv.40 1/1", 810, 715, None),
+        ):
+            with self.subTest(label=label, x=x, y=y):
+                tokens[:] = [(label, x, y)]
+                self.assertEqual(reader.target_power(None), expected)
+        tokens[:] = [("×51,810 Lv.40 1/1", 710, 715), ("X51,811", 625, 715)]
+        self.assertIsNone(reader.target_power(None))
+
     def test_chart_uses_only_matching_aligned_single_digit_casualties(self):
         reader = s.Reader.__new__(s.Reader)
         reader.battle_chart = lambda frame: True
@@ -1842,10 +1861,37 @@ class OcrTests(unittest.TestCase):
                 reader.read = lambda im, *box: words
                 self.assertEqual(reader.encounter_difficulty(None), expected)
 
+    def test_fixed_order_headers_use_only_exact_confident_reads_on_the_current_frame(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.frame, reader.crops = None, {}
+        reader.ocr_calls = reader.ocr_seconds = 0
+        reader.scene_ocr = None
+        reader.ocr = Mock(side_effect=[
+            SimpleNamespace(txts=("Choose Army",), scores=(.995,)),
+            SimpleNamespace(txts=("Sweep",), scores=(.998,)),
+            SimpleNamespace(txts=("Choose Army",), scores=(.97,)),
+            SimpleNamespace(txts=("Choose Army",), scores=(.998,)),
+            SimpleNamespace(txts=("Sweep Squad",), scores=(.999,)),
+        ])
+        reader.read = Mock(return_value=[])
+        initial = np.zeros((360, 640, 3), dtype=np.uint8)
+        self.assertTrue(reader.shared_order_header(initial))
+        self.assertTrue(reader.shared_order_header(initial))
+        reader.read.assert_not_called()
+        self.assertEqual(reader.ocr_calls, 2)
+        self.assertFalse(reader.shared_order_header(initial.copy()))
+        self.assertEqual(reader.ocr_calls, 3)
+        self.assertFalse(reader.shared_order_header(initial.copy()))
+        self.assertEqual(reader.ocr_calls, 5)
+        self.assertEqual(reader.read.call_count, 2)
+        self.assertTrue(all(call.kwargs == {"use_det": False, "use_cls": False, "use_rec": True}
+                            for call in reader.ocr.call_args_list))
+
     def test_shared_headers_require_both_exact_labels_in_their_zones(self):
         reader = s.Reader.__new__(s.Reader)
         reader.shared_order_ocr = True
         reader.scene_ocr = None
+        reader.read_fixed_line = lambda frame, box: None
         headers = [("Choose Army", 195, 63), ("Sweep", 871, 64)]
         reader.read = lambda frame, *box, scene=False: headers
         self.assertTrue(reader.shared_order_header(None))

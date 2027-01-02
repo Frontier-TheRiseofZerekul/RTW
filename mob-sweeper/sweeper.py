@@ -111,10 +111,13 @@ class Reader:
                 return wide
         return self._read(im, *box, scene=scene)
 
-    def _read(self, im, x0, y0, x1, y1, *, scene=False):
+    def use_frame(self, im):
         if im is not self.frame:
             self.frame = im
             self.crops.clear()
+
+    def _read(self, im, x0, y0, x1, y1, *, scene=False):
+        self.use_frame(im)
         area = x0, y0, x1, y1
         key = area, scene
         if key not in self.crops:
@@ -180,8 +183,33 @@ class Reader:
             return self.map_screen(im)
         return "other"
 
+    def read_fixed_line(self, im, box, *, minimum_score=.98, scale=1):
+        """Recognize a single fixed line at high confidence without text detection."""
+        self.use_frame(im)
+        key = "fixed_line", box, minimum_score, scale
+        if key not in self.crops:
+            x0, y0, x1, y1 = box
+            h, w = im.shape[:2]
+            region = im[round(fy(y0) * h):round(fy(y1) * h), round(fx(x0) * w):round(fx(x1) * w)]
+            result = None
+            if region.size:
+                if scale != 1:
+                    region = cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                start = time.perf_counter()
+                reading = self.ocr(region, use_det=False, use_cls=False, use_rec=True)
+                self.ocr_seconds += time.perf_counter() - start
+                self.ocr_calls += 1
+                if (reading.txts and reading.scores and len(reading.txts) == len(reading.scores) == 1
+                        and reading.scores[0] >= minimum_score):
+                    result = reading.txts[0].strip()
+            self.crops[key] = result
+        return self.crops[key]
+
     def shared_order_header(self, im):
-        """Read both order headings once. Only an exact label in its own region can qualify."""
+        """Check the two fixed headings, with detection if their layout or text is unclear."""
+        if (self.read_fixed_line(im, (139, 36, 351, 84)) == "Choose Army"
+                and self.read_fixed_line(im, (880, 35, 1040, 84)) == "Sweep"):
+            return True
         tokens = self.read(im, 95, 28, 1250, 95, scene=self.scene_ocr is not None)
         army = sum(text.strip() == "Choose Army" and 95 <= x <= 450 and 28 <= y <= 88 for text, x, y in tokens)
         sweep = sum(text.strip() == "Sweep" and 600 <= x <= 1250 and 28 <= y <= 95 for text, x, y in tokens)
@@ -358,23 +386,8 @@ class Reader:
 
     def read_stamina_digits(self, im, y):
         """Read the digits alone, after the lightning icon, in the same captured card."""
-        key = "stamina_digits", y
-        if key not in self.crops:
-            h, w = im.shape[:2]
-            region = im[round(fy(y + 22) * h):round(fy(y + 48) * h),
-                        round(fx(376) * w):round(fx(427) * w)]
-            result = None
-            if region.size:
-                enlarged = cv2.resize(region, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-                start = time.perf_counter()
-                reading = self.ocr(enlarged, use_det=False, use_cls=False, use_rec=True)
-                self.ocr_seconds += time.perf_counter() - start
-                self.ocr_calls += 1
-                if (reading.txts and reading.scores and len(reading.txts) == 1 and reading.scores[0] >= .95
-                        and re.fullmatch(r"[0-9]{3}", reading.txts[0])):
-                    result = int(reading.txts[0])
-            self.crops[key] = result
-        return self.crops[key]
+        digits = self.read_fixed_line(im, (376, y + 22, 427, y + 48), minimum_score=.95, scale=4)
+        return int(digits) if digits and re.fullmatch(r"[0-9]{3}", digits) else None
 
     def order(self, im):
         """After picking an army: (can send, march seconds, stamina cost)."""
@@ -762,8 +775,10 @@ class Reader:
             if not (504 <= x <= 743 and 690 <= y <= 738):
                 continue
             # OCR can render the crossed weapons beside defender power as X, × or ¥.
-            match = re.fullmatch(r"[Xx×¥]?\s*(\d+(?:,\d{3})*)(?:\s+Lv\.?\s*\d{1,2}(?:\s+\d+/\d+)?)?",
-                                 token.strip())
+            match = re.fullmatch(
+                r"[Xx×¥￥]?\s*(\d+(?:,\d{3})*)(?:\s+Lv\.\s*[1-9]\d?\s+[1-9]\d?/[1-9]\d?)?",
+                token.strip(),
+            )
             if match:
                 values.append(int(match[1].replace(",", "")))
         return values[0] if len(values) == 1 and values[0] > 0 else None
