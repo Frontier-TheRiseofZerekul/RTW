@@ -513,16 +513,21 @@ def confirmation(intent, observed):
                 or observed.get("commander") != intent["commander"]
                 or ("origin" in intent and job.get("origin") != intent["origin"])
                 or not isinstance(applied, dict) or not name(applied.get("id"))
-                or applied.get("job_id") != intent["job_id"] or type(after) is not int):
+                or applied.get("job_id") != intent["job_id"]):
             return None
         if intent.get("payment") == "gems":
-            if (job.get("state") == "arrived" and after == 0
+            if (job.get("state") == "arrived" and type(after) is int and after == 0
                     and applied.get("payment") == "gems" and type(applied.get("gem_cost")) is int
                     and applied["gem_cost"] == intent["gem_cost"]
                     and type(observed.get("gems_owned")) is int
                     and observed["gems_owned"] == intent["gems_before"] - intent["gem_cost"]):
                 return {"application_id": applied["id"], "remaining_seconds": 0, "gems_spent": intent["gem_cost"]}
             return None
+        if (exact_job(job, "returning") and after is None and elapsed <= 5
+                and observed.get("native_item_notice") == applied.get("item") == intent["item"]
+                and applied.get("seconds") == intent["item_seconds"]):
+            return {"application_id": applied["id"], "remaining_seconds": None,
+                    "source": "native item-use notice", "inventory_delta_verified": False}
         if ((exact_job(job, "returning") or (job.get("state") == "arrived" and after == 0))
                 and applied.get("item") == intent["item"]
                 and type(applied.get("seconds")) is int and applied["seconds"] == intent["item_seconds"]

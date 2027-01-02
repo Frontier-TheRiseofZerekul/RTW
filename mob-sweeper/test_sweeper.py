@@ -4688,6 +4688,21 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_native_recall_accepted_notice_matches_only_the_used_item(self):
+        import cv2
+
+        capture = os.environ.get("RTW_RECALL_USED_CAPTURE")
+        if not capture:
+            self.skipTest("set RTW_RECALL_USED_CAPTURE to the retained recall use archive")
+        reader = s.Reader()
+        with ZipFile(capture) as evidence:
+            manifest = json.loads(evidence.read("manifest.json"))
+            frames = [s.recognition_frame(cv2.imdecode(np.frombuffer(evidence.read(row["file"]), np.uint8),
+                                                       cv2.IMREAD_COLOR), 1920) for row in manifest["frames"]]
+        item = "Recall Speed+ (5 minutes)"
+        self.assertEqual(sum(reader.recall_item_used(frame, item) for frame in frames), 1)
+        self.assertFalse(any(reader.recall_item_used(frame, "Universal Speed+ (5 minutes)") for frame in frames))
+
     def test_native_land_overview_has_the_same_guarded_map_exit(self):
         capture = os.environ.get("RTW_FORT_CATALOG_CAPTURE")
         if not capture:

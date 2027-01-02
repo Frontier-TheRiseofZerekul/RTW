@@ -617,30 +617,37 @@ class GameMaintenance:
         if self.recall_intent != intent or intent.get("payment") is not None:
             return None
 
+        accepted = None
+
         def adjusted(frame):
+            nonlocal accepted
             offer = self.reader.recall_owned_offer(frame)
             if (offer is not None and offer["item"] == intent["item"] and offer["seconds"] == intent["item_seconds"]
                     and offer["count"] == intent["owned_before"] - 1):
-                return offer
-            return None
+                accepted = offer
+            elif offer is None and self.reader.recall_item_used(frame, intent["item"]) is True:
+                accepted = {"item": intent["item"], "seconds": intent["item_seconds"], "count": None,
+                            "remaining_seconds": None, "native_notice": True}
+            return accepted is not None
 
         frame = self.frame()
-        offer = adjusted(frame)
-        if offer is None:
+        if not adjusted(frame):
             frame = self.bot.wait_for(adjusted, limit=3)
-            offer = adjusted(frame) if frame is not None else None
-        if offer is None or not self.bot.is_current_frame(frame):
+        if accepted is None or not self.bot.is_current_frame(frame):
             self.bot.retain_decision_evidence("recall-survey", "owned recall item has no exact post-use receipt")
             return None
-        remaining = offer["remaining_seconds"]
+        remaining = accepted["remaining_seconds"]
         job = {"id": intent["queue_id"], "job_id": intent["job_id"], "origin": intent["origin"],
-               "destination": intent["destination"], "state": "returning" if remaining else "arrived",
+               "destination": intent["destination"], "state": "arrived" if remaining == 0 else "returning",
                "remaining_seconds": remaining}
         applied = {"id": f"{job['job_id']}:{intent['at']:.6f}", "job_id": job["job_id"],
-                   "item": offer["item"], "seconds": offer["seconds"]}
-        self.bot.annotate_decision_frame(frame, "return_receipt", job=job, applied=applied, owned=offer["count"])
-        self.bot.retain_decision_evidence("recall-survey", "native recall timer and item inventory observed after Use")
-        return self.observation(job=job, applied=applied, commander=intent["commander"], owned_speedups=offer["count"])
+                   "item": accepted["item"], "seconds": accepted["seconds"]}
+        notice = accepted["item"] if accepted.get("native_notice") else None
+        self.bot.annotate_decision_frame(frame, "return_receipt", job=job, applied=applied, owned=accepted["count"], notice=notice)
+        reason = "native item-use notice" if notice else "native recall timer and item inventory observed after Use"
+        self.bot.retain_decision_evidence("recall-survey", reason)
+        return self.observation(job=job, applied=applied, commander=intent["commander"],
+                                owned_speedups=accepted["count"], native_item_notice=notice)
 
     def open_conscript(self, frame):
         button = self.text(frame, "Conscript", (1250, 766, 1425, 815))

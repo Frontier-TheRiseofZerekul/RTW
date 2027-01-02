@@ -599,6 +599,14 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "remaining_seconds": 98}}))
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [5, 6]}}))
         self.assertIsNone(confirmation(intent, {**proof, "owned_speedups": 4}))
+        notice = {**proof, "job": {**job, "remaining_seconds": None},
+                  "native_item_notice": "Return 1m", "owned_speedups": None}
+        self.assertEqual(confirmation(intent, notice), {
+            "application_id": "apply-1", "remaining_seconds": None,
+            "source": "native item-use notice", "inventory_delta_verified": False,
+        })
+        self.assertIsNone(confirmation(intent, {**notice, "native_item_notice": "Return 5m"}))
+        self.assertIsNone(confirmation(intent, {**notice, "observed_at": 1008}))
         plan["recall_speedups"] = config
         scope = {"named": set(), "verified_auto": set(), "reserved": [],
                  "return_routes": {"isildur": {"origin": [120, 340], "destination": job["destination"]}}}

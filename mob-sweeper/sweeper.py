@@ -398,6 +398,11 @@ class Reader:
         return {"item": titles[0], "count": counts[0], "seconds": item_seconds,
                 "remaining_seconds": remaining, "point": pt(*use) if use is not None else None}
 
+    def recall_item_used(self, im, item):
+        """Read the native notice when Use immediately closes the return offer."""
+        notice = self.read_fixed_line(im, (515, 386, 945, 434), scale=2, minimum_score=.92)
+        return notice == f"Used [{item}]" and self.world_map_menu_visible(im)
+
     @staticmethod
     def overworld_modal_close(im):
         """Match the native gold diagonal cross shared by overworld panels."""
