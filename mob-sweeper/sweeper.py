@@ -92,6 +92,8 @@ MARCH_SHORTCUT_TIMER_TOLERANCE = 3
 REPORT_RETURN_WINDOW = 18
 MAX_MAINTENANCE_VISIT = 32
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
+SWEEP_HEADING_BOX = (880, 35, 1040, 84)
+MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
 INCOMING_MARCH = object()
 
 
@@ -264,7 +266,7 @@ class Reader:
     def shared_order_header(self, im):
         """Check the two fixed headings, with detection if their layout or text is unclear."""
         if (self.read_fixed_line(im, (139, 36, 351, 84)) == "Choose Army"
-                and self.read_fixed_line(im, (880, 35, 1040, 84)) == "Sweep"):
+                and self.read_fixed_line(im, SWEEP_HEADING_BOX) == "Sweep"):
             return True
         tokens = self.read(im, 95, 28, 1250, 95, scene=self.scene_ocr is not None)
         army = sum(text.strip() == "Choose Army" and 95 <= x <= 450 and 28 <= y <= 88 for text, x, y in tokens)
@@ -2519,7 +2521,10 @@ class Sweeper:
             card = self.r.card(image)
             return card is not None and 1 <= card[0] <= level
 
-        frame = self.wait_for(card_ready, limit=3)
+        ready = card_ready
+        if getattr(self.r, "shared_order_ocr", False):
+            ready = self.after_heading_changes(frame, MOB_CARD_HEADING_BOX, card_ready, tolerance=6)
+        frame = self.wait_for(ready, limit=3)
         if not self.is_current_frame(frame):
             self.log(f"Search skipped result {index}/{count}: mob card unreadable after one focus tap")
             return None
@@ -2900,7 +2905,7 @@ class Sweeper:
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
         self.tap(SWEEP, verified_frame=frame)
-        im = self.wait_for_screen("armies")
+        im = self.wait_for_screen("armies", after_sweep=frame)
         if im is None:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
             return "unreadable"
@@ -3457,14 +3462,37 @@ class Sweeper:
         write_json("dispatch.json", journal)
         self.journal = journal
 
-    def wait_for_screen(self, expected, limit=5):
+    def wait_for_screen(self, expected, limit=5, *, after_sweep=None):
         predicate = {"armies": self.is_army_screen, "search": self.is_search_screen}.get(expected)
         if predicate is None:
             predicate = lambda im: self.r.screen(im) == expected
+        if expected == "armies" and after_sweep is not None and getattr(self.r, "shared_order_ocr", False):
+            predicate = self.after_heading_changes(after_sweep, SWEEP_HEADING_BOX, predicate)
         frame = self.wait_for(predicate, limit)
         if frame is not None:
             self.observe_scene(frame, expected)
         return frame
+
+    @staticmethod
+    def after_heading_changes(previous, box, predicate, *, tolerance=0):
+        """Skip OCR once when the expected heading still resembles its pre-tap state."""
+        if not isinstance(previous, np.ndarray):
+            return predicate
+        h, w = previous.shape[:2]
+        x0, y0, x1, y1 = box
+        x, y = slice(round(fx(x0) * w), round(fx(x1) * w)), slice(round(fy(y0) * h), round(fy(y1) * h))
+        before = previous[y, x]
+        first = True
+
+        def ready(frame):
+            nonlocal first
+            initial, first = first, False
+            if initial and before.size and isinstance(frame, np.ndarray) and frame.shape == previous.shape:
+                if cv2.absdiff(frame[y, x], before).mean() <= tolerance:
+                    return False
+            return predicate(frame)
+
+        return ready
 
     def is_search_screen(self, frame):
         return self.search_scene(frame) == "search"

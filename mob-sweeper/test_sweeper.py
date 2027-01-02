@@ -1514,6 +1514,50 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.SWEEP])
         self.assertNotIn("pending", self.journal())
 
+    @unittest.skipUnless(os.getenv("RTW_ARMY_ENTRY_FIXTURES"), "saved Sweep transition was not supplied")
+    def test_army_entry_waits_on_unchanged_heading_then_verifies_the_new_screen(self):
+        root = Path(os.environ["RTW_ARMY_ENTRY_FIXTURES"])
+        before, closing, armies = (s.cv2.imread(str(root / f"frame-{i:02d}.jpg")) for i in (17, 18, 19))
+        self.assertTrue(all(frame is not None for frame in (before, closing, armies)))
+        self.bot.r = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.assertFalse(self.bot.is_army_screen(closing))
+        self.bot.r.invalidate()
+        self.device.shot = Mock(side_effect=(closing, armies))
+        with patch.object(self.bot, "is_army_screen", wraps=self.bot.is_army_screen) as checked:
+            self.assertIs(self.bot.wait_for_screen("armies", after_sweep=before), armies)
+        self.assertEqual(self.device.shot.call_count, 2)
+        checked.assert_called_once()
+        self.assertIs(checked.call_args.args[0], armies)
+        self.assertEqual(self.device.taps, [])
+
+    def test_army_entry_checks_unfamiliar_layout_after_the_first_unchanged_frame(self):
+        before = np.zeros((360, 640, 3), dtype=np.uint8)
+        unchanged = before.copy()
+        self.bot.is_army_screen = Mock(return_value=True)
+        ready = self.bot.after_heading_changes(before, s.SWEEP_HEADING_BOX, self.bot.is_army_screen)
+        self.assertFalse(ready(unchanged))
+        self.bot.is_army_screen.assert_not_called()
+        self.assertTrue(ready(unchanged))
+        changed = before.copy()
+        changed[10:40, 380:500] = 255
+        self.assertTrue(self.bot.after_heading_changes(before, s.SWEEP_HEADING_BOX, self.bot.is_army_screen)(changed))
+
+    @unittest.skipUnless(os.getenv("RTW_ARMY_ENTRY_FIXTURES"), "saved mob card transition was not supplied")
+    def test_search_focus_skips_fading_panel_and_reads_exact_mob_card(self):
+        root = Path(os.environ["RTW_ARMY_ENTRY_FIXTURES"])
+        panel, closing, card = (s.cv2.imread(str(root / f"frame-{i:02d}.jpg")) for i in (15, 16, 17))
+        self.assertTrue(all(frame is not None for frame in (panel, closing, card)))
+        self.bot.r = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.device.frame = panel
+        self.bot.shot()
+        self.device.shot = Mock(side_effect=(closing, card))
+        with patch.object(self.bot.r, "card", wraps=self.bot.r.card) as read_card:
+            self.assertEqual(self.bot.open_search_candidate((40, (566, 930), 1, 1)), (40, (552, 936), "Swan Knight"))
+        read_card.assert_called_once()
+        self.assertIs(read_card.call_args.args[0], card)
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual(self.device.taps, [s.MOB])
+
     def prepare_jpeg_order_capture(self):
         before, jpeg, raw = (np.full((90, 160, 3), value, dtype=np.uint8) for value in (25, 50, 75))
         self.device.frame = before
