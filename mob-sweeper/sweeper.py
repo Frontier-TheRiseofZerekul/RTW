@@ -3052,7 +3052,7 @@ class Sweeper:
         if not start or not budget or start > budget:
             return "search result count or cursor unreadable"
         observed = first
-        seen_results, seen_coordinates = set(), set()
+        seen_results = set()
         unreadable_cards = False
         count_changed = False
         while True:
@@ -3096,11 +3096,10 @@ class Sweeper:
                 if len(self.search_targets) > 128:
                     self.search_targets.popitem(last=False)
                 blocked = self.search_target_blocked(coordinates)
-                if (scope, coordinates) in seen_coordinates and not blocked:
-                    return "native search repeated a target before the result list was exhausted"
-                seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
+                if not fresh:
+                    self.reused_search_skips += 1
                 if (fresh and not blocked and candidate[0] is not None and self.low <= candidate[0] <= level):
                     self.anchor = anchor
                     yield candidate

@@ -715,6 +715,17 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(list(self.bot.search_candidates("current", occupied_scope, set())), [MOB])
         self.assertEqual(opened[1], occupied_scope)
 
+    def test_a_repeated_physical_mob_does_not_hide_a_later_distinct_result(self):
+        other = (40, (121, 341), "Swan Knight")
+        self.bot.open_search_candidate = Mock(side_effect=(MOB, MOB, other))
+        self.bot.restore_search_index = Mock(side_effect=lambda scope: scope)
+        cursor = (40, FIXTURE_HOME, 1, 3)
+        self.assertEqual(list(self.bot.search_candidates("current", cursor, set())), [MOB, other])
+        self.assertEqual([call.args[0][2] for call in self.bot.restore_search_index.call_args_list], [2, 3])
+        self.assertEqual(self.bot.search_remaining, 0)
+        self.assertEqual(self.bot.reused_search_skips, 1)
+        self.assertEqual(self.device.taps, [])
+
     def test_due_report_observation_does_not_restart_native_search(self):
         first = (40, FIXTURE_HOME, 1, 2)
         second = (40, FIXTURE_HOME, 2, 2)
