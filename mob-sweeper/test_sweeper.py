@@ -276,19 +276,17 @@ class SweepTests(unittest.TestCase):
         start = (40, (1059, 1217), 3, 3)
         coordinates = {1: (110, 220), 2: (120, 240), 3: (130, 260)}
         self.bot.journal["marches"] = [{"commander": "Other", "coordinates": list(coordinates[1]), "eta_at": self.now + 60}]
-        stage = {"search": start}
+        self.device.frame = start
         self.reader.card = lambda frame: (40, coordinates[frame[2]], "Marshal")
         self.reader.panel = lambda frame: frame
         self.reader.screen = lambda frame: "search"
-        self.bot.shot = lambda: stage["search"]
-        self.bot.wait_for = lambda predicate, limit: stage["search"]
         searches = []
 
         def advance(panel, *, same_count):
             self.assertTrue(same_count)
             searches.append(panel[2])
-            stage["search"] = (*panel[:2], panel[2] % panel[3] + 1, panel[3])
-            return stage["search"]
+            self.device.frame = (*panel[:2], panel[2] % panel[3] + 1, panel[3])
+            return self.bot.shot()
 
         self.bot.search_once = advance
         results = list(self.bot.search_candidates("home", start, set()))
@@ -332,12 +330,16 @@ class SweepTests(unittest.TestCase):
         self.reader.panel = lambda frame: frame[0]
         self.reader.search_focus_ready = lambda frame: frame[1]
         self.reader.card = lambda frame: frame[2]
-        self.bot.shot = lambda: (scope, False, None)
+        self.device.frame = (scope, False, None)
         frames = iter([[(other_scope, True, None), (scope, True, None)],
                        [(scope, False, (45, (2, 3), "Wrong")), (scope, False, MOB)]])
 
         def ready(predicate, limit):
-            return next((frame for frame in next(frames) if predicate(frame)), None)
+            for frame in next(frames):
+                self.device.frame = frame
+                if predicate(self.bot.shot()):
+                    return frame
+            return None
 
         self.bot.wait_for = ready
         self.assertEqual(self.bot.open_search_candidate(scope), MOB)
@@ -349,7 +351,7 @@ class SweepTests(unittest.TestCase):
         self.reader.panel = lambda frame: frame[0]
         self.reader.search_focus_ready = lambda frame: True
         self.reader.visible_route_at = lambda frame, point: frame[0] == occupied and point == s.MOB
-        self.bot.shot = lambda: (occupied, None)
+        self.device.frame = (occupied, None)
         actual_open_candidate = self.bot.open_search_candidate
         self.bot.open_search_candidate = lambda result: (
             actual_open_candidate(result) if result == occupied else MOB)
@@ -516,6 +518,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.pt(243, 315 + 75)])
         self.assertNotIn("pending", self.journal())
 
+    def test_mutation_cannot_execute_without_the_latest_verified_frame(self):
+        self.device.frame = "first quote"
+        first = self.bot.shot()
+        with self.assertRaisesRegex(ControlChanged, "missing or stale"):
+            self.bot.tap(s.SEND, mutation=True)
+        self.bot.tap(s.SWEEP, verified_frame=first)
+        with self.assertRaisesRegex(ControlChanged, "missing or stale"):
+            self.bot.tap(s.SEND, mutation=True, verified_frame=first)
+        fresh = self.bot.shot()
+        with self.assertRaisesRegex(ControlChanged, "missing or stale"):
+            self.bot.tap(s.SEND, mutation=True, verified_frame=first)
+        self.assertEqual(self.device.taps, [s.SWEEP])
+        self.bot.tap(s.SEND, mutation=True, verified_frame=fresh)
+        self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
+
     def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
         self.bot.reload()
@@ -571,9 +588,9 @@ class SweepTests(unittest.TestCase):
     def test_card_level_can_be_below_search_bound_but_must_meet_plan_minimum(self):
         scope = (40, (1059, 1217), 1, 1)
         card = (35, (121, 340), "Fallen")
-        self.bot.shot = lambda: scope
+        self.device.frame = scope
+        self.reader.panel = lambda frame: frame
         self.reader.card = lambda frame: card
-        self.bot.wait_for = lambda predicate, limit: scope if predicate(scope) else None
         self.bot.low = 40
         self.assertEqual(list(self.bot.search_candidates("current", scope, set())), [])
         self.bot.low = 35
@@ -597,9 +614,13 @@ class SweepTests(unittest.TestCase):
         self.reader.card = lambda frame: MOB
         self.reader.panel = lambda frame: frame
         self.reader.screen = lambda frame: "search"
-        self.bot.shot = lambda: (40, origin, 1, 4)
-        self.bot.wait_for = lambda predicate, limit: (40, origin, 1, 4)
-        self.bot.search_once = lambda panel, *, same_count: next(frames)
+        self.device.frame = (40, origin, 1, 4)
+
+        def advance(panel, *, same_count):
+            self.device.frame = next(frames)
+            return self.bot.shot()
+
+        self.bot.search_once = advance
         self.assertEqual(list(self.bot.search_candidates("home", (40, origin, 1, 4), set())), [MOB])
         self.assertEqual(self.device.taps, [s.MOB, s.MOB])
 

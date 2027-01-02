@@ -485,7 +485,7 @@ class GameMaintenance:
         if (ready is None or ready[0] != kind or not self.bot.frame_current or self.bot.last_im is not ready[3]
                 or any(intent.get(key) != value for key, value in ready[1].items())):
             raise ControlChanged("Maintenance intent no longer matches its prepared controls")
-        self.bot.tap(ready[2], mutation=True)
+        self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
 
     def observe_receipt(self, kind, intent):
         if intent.get("verified_ui") is not True:

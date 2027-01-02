@@ -1071,11 +1071,16 @@ class Sweeper:
                               "screen_fingerprint": phase["fingerprint"]}
         raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
 
-    def input(self, operation, *args, ready=None, mutation=False):
+    def is_current_frame(self, frame):
+        return frame is not None and self.frame_current and frame is self.last_im
+
+    def input(self, operation, *args, ready=None, mutation=False, verified_frame=None):
         if ready is None:
             ready = time.perf_counter_ns()
         self.action_allowed()
         self.check_dwell()
+        if (mutation or verified_frame is not None) and not self.is_current_frame(verified_frame):
+            raise ControlChanged("Verified input frame is missing or stale")
         invalidate = getattr(self.r, "invalidate_frame", getattr(self.r, "invalidate", None))
         if invalidate is not None:
             invalidate()
@@ -1143,8 +1148,8 @@ class Sweeper:
         else:
             self.observe_event("maintenance_observation", reason=reason)
 
-    def tap(self, p, delay=0, *, mutation=False):
-        self.input(self.d.tap, *p, mutation=mutation)
+    def tap(self, p, delay=0, *, mutation=False, verified_frame=None):
+        self.input(self.d.tap, *p, mutation=mutation, verified_frame=verified_frame)
         if delay:
             self.wait(delay)
 
@@ -1650,15 +1655,14 @@ class Sweeper:
         def focused(frame):
             return self.r.panel(frame) == scope and (marker_ready is None or marker_ready(frame))
 
-        if marker_ready is not None:
-            frame = self.last_im if self.frame_current else self.shot()
-            if not focused(frame):
-                frame = self.wait_for(focused, limit=3)
-            if frame is None:
-                return None
-            if self.visible_march_at_target(frame):
-                return INCOMING_MARCH
-        self.tap(MOB)
+        frame = self.last_im if self.frame_current else self.shot()
+        if not focused(frame):
+            frame = self.wait_for(focused, limit=3)
+        if not self.is_current_frame(frame):
+            return None
+        if self.visible_march_at_target(frame):
+            return INCOMING_MARCH
+        self.tap(MOB, verified_frame=frame)
         frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and 1 <= card[0] <= level,
                               limit=3)
         return self.r.card(frame) if frame is not None else None
@@ -1953,7 +1957,7 @@ class Sweeper:
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
-        self.tap(SWEEP)
+        self.tap(SWEEP, verified_frame=frame)
         im = self.wait_for_screen("armies")
         if im is None:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
@@ -2082,7 +2086,7 @@ class Sweeper:
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
     def select_order(self, frame, commander, y):
-        if not self.frame_current or frame is not self.last_im:
+        if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
             return None
         reason = "army screen unreadable"
@@ -2112,7 +2116,7 @@ class Sweeper:
             return frame
         previous_highlight = names
         if state != "pending":
-            self.tap(pt(243, y + 75))
+            self.tap(pt(243, y + 75), verified_frame=frame)
         resolved = "unreadable"
         samples = 0
 
@@ -2123,7 +2127,7 @@ class Sweeper:
             return resolved == "ready" or (resolved == "wrong" and names != previous_highlight) or samples >= 2
 
         current = self.wait_for(settled, limit=1.5)
-        if current is not None and current is self.last_im and self.frame_current and resolved == "ready":
+        if self.is_current_frame(current) and resolved == "ready":
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
         return None
@@ -2131,7 +2135,7 @@ class Sweeper:
     def commit_dispatch(self, im, mob, commander, preview_seconds):
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
-        if not self.frame_current or im is not self.last_im:
+        if not self.is_current_frame(im):
             self.log("Dispatch skipped: preview frame is stale")
             return "error"
         level, coordinates, name = mob
@@ -2184,7 +2188,7 @@ class Sweeper:
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
         self.save_journal(intent, self.journal["receipts"], sessions)
         try:
-            self.input(self.d.tap, *SEND, ready=ready, mutation=True)
+            self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im)
         except (ControlChanged, ScreenStalled):
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions)
