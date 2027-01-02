@@ -64,6 +64,12 @@ class Reader:
     def card(self, frame):
         return MOB if frame == "map" else None
 
+    def map_selection(self, frame):
+        return "neutral", None
+
+    def castle_icon(self, frame):
+        return False
+
     def sweep_target(self, frame):
         return self.target if frame == "armies" else None
 
@@ -458,15 +464,86 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(next(self.bot.find(45)), MOB)
         self.assertEqual(checked, ["current", "home"])
 
-    def test_folded_map_shortcut_opens_the_centered_home_only_with_exact_enter(self):
+    def test_folded_map_on_selected_land_does_not_tap_map_center_or_march(self):
+        self.device.frame = "map"
         self.bot.to_map = lambda: "map"
-        self.reader.castle_icon = lambda frame: False
-        self.reader.find_text = lambda frame, pattern, box: (1000, 370) if frame == "own castle" else None
-        self.bot.wait_for = lambda predicate, limit: "own castle" if predicate("own castle") else None
-        self.assertTrue(self.bot.go_anchor("home"))
-        self.bot.wait_for = lambda predicate, limit: None
+        self.reader.map_selection = lambda frame: ("land", (570, 933))
         self.assertFalse(self.bot.go_anchor("home"))
-        self.assertEqual(self.device.taps, [s.HOME_CENTER, s.HOME_CENTER])
+        self.assertEqual(self.device.taps, [])
+
+    def test_recognized_castle_shortcut_requires_the_owned_settlement_after_tap(self):
+        self.reader.screen = lambda frame, **_: "map"
+        self.reader.map_selection = lambda frame: ("settlement", FIXTURE_HOME) if frame == "home" else ("neutral", None)
+        self.reader.castle_icon = lambda frame: frame == "map"
+        self.device.frame = "map"
+        initial = self.bot.shot()
+        self.bot.wait_for = lambda predicate, limit: predicate("home") and "home"
+        self.assertTrue(self.bot.go_anchor("home", frame=initial))
+        self.assertEqual(self.device.taps, [s.CASTLE])
+        self.bot.wait_for = lambda predicate, limit: None
+        self.device.frame = "map"
+        self.assertFalse(self.bot.go_anchor("home", frame=self.bot.shot()))
+        self.assertEqual(self.device.taps, [s.CASTLE, s.CASTLE])
+
+    def test_home_search_uses_native_search_and_validates_origin_from_land_or_neutral_map(self):
+        for state, origin, expected in (
+            ("land", FIXTURE_HOME, 40),
+            ("neutral", FIXTURE_HOME, 40),
+            ("land", (570, 933), None),
+            ("land", None, None),
+        ):
+            with self.subTest(state=state, origin=origin):
+                bot = self.make_bot()
+                bot.home_coordinates = None
+                self.reader.map_selection = lambda frame: (state, (570, 933) if state == "land" else None)
+                self.device.frame = "map"
+                self.device.taps.clear()
+                self.reader.panel = lambda frame: frame
+
+                def native_search(requested, *, frame):
+                    self.assertEqual(frame, "map")
+                    bot.tap(s.SEARCH, verified_frame=frame)
+                    if origin is None:
+                        return None
+                    self.device.frame = (40, origin, None, None)
+                    bot.shot()
+                    return 40
+
+                bot.open_search = native_search
+                self.assertEqual(bot.open_home_search(40, expected_home=FIXTURE_HOME), expected)
+                self.assertEqual(self.device.taps, [s.SEARCH])
+                self.assertEqual(bot.home_coordinates, FIXTURE_HOME if expected else None)
+                self.assertFalse(self.journal().get("pending"))
+
+    def test_wrong_map_and_unresolved_selection_send_no_inputs(self):
+        self.bot.home_coordinates = None
+        for scene, selection in (("other", "neutral"), ("map", "unresolved"), ("map", "land")):
+            with self.subTest(scene=scene, selection=selection):
+                self.device.frame = scene
+                self.bot.shot()
+                self.reader.map_selection = lambda frame: (selection, None)
+                self.bot.open_search = Mock(side_effect=AssertionError("unverified map cannot start search"))
+                expected_home = None if selection == "land" else FIXTURE_HOME
+                self.assertIsNone(self.bot.open_home_search(40, expected_home=expected_home))
+                self.assertEqual(self.device.taps, [])
+
+    def test_already_verified_home_search_keeps_its_current_result_cursor(self):
+        self.device.frame = "search"
+        panel = (40, FIXTURE_HOME, 2, 5)
+        self.reader.panel = lambda frame: panel
+        self.bot.open_search = Mock(side_effect=AssertionError("the correct search must stay open"))
+        self.assertEqual(self.bot.open_home_search(40, expected_home=FIXTURE_HOME), 40)
+        self.assertEqual(self.reader.panel(self.bot.last_im), panel)
+        self.assertEqual(self.device.taps, [])
+
+    def test_selected_land_cannot_open_sweep_or_send_a_march(self):
+        self.reader.card = lambda frame: None
+        self.reader.map_selection = lambda frame: ("land", (570, 933))
+        self.device.frame = "map"
+        self.bot.shot()
+        self.assertEqual(self.bot.try_send(MOB), "unreadable")
+        self.assertEqual(self.device.taps, [])
+        self.assertNotIn("pending", self.journal())
 
     def test_open_search_reuses_the_verified_frame_that_reaches_requested_level(self):
         self.reader.find_text = lambda frame, pattern, box: (210, 80)
@@ -1501,10 +1578,11 @@ class SweepTests(unittest.TestCase):
         restarted.restore_search()
         self.assertTrue(restarted.same_scope_was_empty(FIXTURE_HOME, 40))
         self.assertIn(("isildur", 120, 340), restarted.travel_observations)
-        restarted.go_anchor = lambda anchor: anchor == "home"
+        self.device.frame = "map"
+        self.reader.map_selection = lambda frame: ("settlement", (704, 126))
         self.reader.panel = lambda frame: frame
 
-        def open_shire_search(upper_bound):
+        def open_shire_search(upper_bound, *, frame):
             restarted.last_im = (40, (704, 126), None, None)
             return 40
 
@@ -1538,6 +1616,38 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_HOME_PREFLIGHT_FIXTURES"), "saved home preflight frames were not supplied")
+    def test_saved_preflight_land_remains_the_same_nonsettlement(self):
+        root = Path(os.environ["RTW_HOME_PREFLIGHT_FIXTURES"])
+        reader = s.Reader(inference_threads=4, shared_order_ocr=True)
+        for name in ("preflight-before.jpg", "preflight-after-tap.jpg", "preflight-timeout.jpg"):
+            with self.subTest(frame=name):
+                frame = s.cv2.imread(str(root / name))
+                self.assertIsNotNone(frame)
+                self.assertEqual(reader.screen(frame), "map")
+                self.assertEqual(reader.map_selection(frame), ("land", (570, 933)))
+                self.assertFalse(reader.castle_icon(frame))
+
+    def test_map_selection_uses_distinct_actions_and_exact_coordinates(self):
+        reader = object.__new__(s.Reader)
+        detail = [("(566,930)", 410, 560)]
+        actions = [("Enter", 1000, 380), ("Summon", 1000, 475)]
+        reader.read = lambda im, *box: actions if box[0] == 815 else detail
+        self.assertEqual(reader.map_selection(None), ("settlement", (566, 930)))
+        actions[:] = [("Enter", 1000, 380)]
+        self.assertEqual(reader.map_selection(None), ("unresolved", None))
+        actions[:] = [("March", 1000, 380)]
+        self.assertEqual(reader.map_selection(None), ("unresolved", None))
+        detail.append(("1 Power Land", 410, 250))
+        self.assertEqual(reader.map_selection(None), ("land", (566, 930)))
+        detail.append(("(570,933)", 410, 560))
+        self.assertEqual(reader.map_selection(None), ("unresolved", None))
+        actions[:] = [("Sweep", 1100, 420)]
+        reader.card = lambda frame: MOB
+        self.assertEqual(reader.map_selection(None), ("mob", MOB[1]))
+        actions.clear()
+        self.assertEqual(reader.map_selection(None), ("neutral", None))
+
     @unittest.skipUnless(os.getenv("RTW_SWEEP_PREVIEW_FIXTURES"), "saved sweep preview frames were not supplied")
     def test_retained_fading_preview_and_exit_frames(self):
         root = Path(os.environ["RTW_SWEEP_PREVIEW_FIXTURES"])

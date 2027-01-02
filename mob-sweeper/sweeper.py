@@ -60,7 +60,6 @@ fx = lambda x: (x - 18) / 1420
 fy = lambda y: (y - 23) / 796
 pt = lambda x, y: (fx(x), fy(y))
 BACK, CASTLE, SEARCH, MOBS, REPORTS = pt(80, 55), pt(62, 165), pt(147, 153), pt(214, 80), pt(1396, 525)
-HOME_CENTER = (.5, .48)
 BATTLE_CHART, BATTLE_CHART_CLOSE = pt(1228, 692), pt(1368, 120)
 MOB_TAB = pt(67, 181)
 PLUS = pt(595, 437)
@@ -320,6 +319,24 @@ class Reader:
             return None
         name = " ".join(t for t, _, y in txt if 185 < y < 222)
         return int(m.group(1)), (int(c.group(1)), int(c.group(2))), name
+
+    def map_selection(self, im):
+        """Identify the selected map object from its labelled actions and detail card."""
+        actions = {text.strip() for text, _, _ in self.read(im, 815, 315, 1330, 519)}
+        if actions & {"Enter", "Summon", "March"}:
+            detail = self.read(im, 230, 150, 645, 697)
+            coordinates = [tuple(map(int, match.groups())) for text, _, _ in detail
+                           if (match := re.fullmatch(r"\s*\((\d{1,4})\s*[,.:]\s*(\d{1,4})\)\s*", text))]
+            if len(coordinates) == 1 and "Enter" in actions and "Summon" in actions and "March" not in actions:
+                return "settlement", coordinates[0]
+            if (len(coordinates) == 1 and "March" in actions and not actions & {"Enter", "Summon"}
+                    and any(re.fullmatch(r"(?:\d+\s+)?Power Land", text.strip()) for text, _, _ in detail)):
+                return "land", coordinates[0]
+            return "unresolved", None
+        if "Sweep" in actions:
+            candidate = self.card(im)
+            return ("mob", candidate[1]) if candidate is not None else ("unresolved", None)
+        return "neutral", None
 
     def find_text(self, im, pattern, box=(18, 23, 1438, 819)):
         """Position of the first text matching the pattern, or None."""
@@ -972,8 +989,8 @@ class Reader:
         c = im[int(fy(140) * h):int(fy(190) * h), int(fx(37) * w):int(fx(87) * w)]
         c = cv2.resize(cv2.cvtColor(c, cv2.COLOR_BGR2GRAY), (48, 48)).astype(np.float32)
         ref = cv2.imread(P("castle.png"), 0)
-        return ref is None or float(cv2.matchTemplate(c, cv2.resize(ref, (48, 48)).astype(np.float32),
-                                                       cv2.TM_CCOEFF_NORMED)[0][0]) > 0.6
+        return ref is not None and float(cv2.matchTemplate(c, cv2.resize(ref, (48, 48)).astype(np.float32),
+                                                           cv2.TM_CCOEFF_NORMED)[0][0]) > 0.6
 
 
 # ---------------------------------------------------------------- bot
@@ -1037,6 +1054,7 @@ class Sweeper:
         self.travel_observations = {}
         self.cache_key = None
         self.home_coordinates = None
+        self.home_search_issue = None
         self.search_result = None
         self.search_probe_reason = ""
         self.search_probe_empty = False
@@ -1535,17 +1553,11 @@ class Sweeper:
 
             self.tap(ICONS[int(a[4]) - 1])
             return self.wait_for(has_army_card, limit=3) is not None
-        def own_settlement_card(frame):
-            return self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420))
-
-        if self.r.castle_icon(im):
-            self.tap(CASTLE)
-            if self.wait_for(own_settlement_card, limit=3) is None:
+        if self.r.map_selection(im)[0] != "settlement":
+            if not self.r.castle_icon(im):
                 return False
-        elif not own_settlement_card(im):
-            # At home the shortcut shows the folded map and would jump away.
-            self.tap(HOME_CENTER)
-            if self.wait_for(own_settlement_card, limit=3) is None:
+            self.tap(CASTLE, verified_frame=im)
+            if self.wait_for(self.selected_settlement, limit=4) is None:
                 return False
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
@@ -1555,14 +1567,17 @@ class Sweeper:
                 self.wait(1.2)
         return True
 
-    def open_search(self, requested=None):
+    def selected_settlement(self, frame):
+        return self.r.screen(frame) == "map" and self.r.map_selection(frame)[0] == "settlement"
+
+    def open_search(self, requested=None, *, frame=None):
         def mob_tab(im):
             return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
 
         def finder(im):
             return mob_tab(im) or self.r.find_text(im, r"^(?:Wood|Stone|Ore|Grain)$", (70, 23, 315, 590))
 
-        self.tap(SEARCH)
+        self.tap(SEARCH, verified_frame=frame)
         im = self.wait_for(finder, limit=3)
         if im is None:
             return None
@@ -1574,6 +1589,9 @@ class Sweeper:
         im = self.wait_for_screen("search")
         if im is None:
             return None
+        return self.set_search_level(im, requested)
+
+    def set_search_level(self, im, requested):
         level = self.r.panel(im)[0]
         if requested is None:
             self.swipe(SL_LEFT, SL_RIGHT)
@@ -1593,21 +1611,53 @@ class Sweeper:
         adjusted = self.wait_for(lambda frame: self.is_search_screen(frame) and self.r.panel(frame)[0] is not None)
         return self.r.panel(adjusted)[0] if adjusted is not None else None
 
-    def open_home_search(self, upper_bound):
-        """Read the search origin after the Castle shortcut has opened our own settlement."""
-        if not self.go_anchor("home"):
-            return None
-        level = self.open_search(upper_bound)
-        if level is None:
-            return None
-        _, origin, _, _ = self.r.panel(self.last_im)
-        if origin is None:
-            return None
+    def open_home_search(self, upper_bound, *, expected_home=None):
+        """Open native mob search and verify the origin against an owned or known home."""
+        self.home_search_issue = None
+        known_home = expected_home if expected_home is not None else self.home_coordinates
+        frame = self.last_im if self.frame_current else self.shot()
+        scene = self.search_scene(frame)
+        if scene == "search" and known_home is not None:
+            _, origin, _, _ = self.r.panel(frame)
+            if origin != known_home:
+                return self.unverified_home("open mob search does not show the expected home and a readable level")
+            level = self.set_search_level(frame, upper_bound)
+            if level is None or self.r.panel(self.last_im)[1] != known_home:
+                return self.unverified_home("open mob search could not verify the level at the expected home")
+        else:
+            if scene in ("armies", "reports"):
+                frame = self.leave_known_screen(frame)
+                scene = self.search_scene(frame) if frame is not None else None
+            if scene != "map":
+                return self.unverified_home("world map could not be verified")
+            selection, coordinates = self.r.map_selection(frame)
+            if selection != "settlement" and self.r.castle_icon(frame):
+                if not self.go_anchor("home", frame=frame):
+                    return self.unverified_home("home shortcut did not reveal an owned settlement")
+                frame = self.last_im
+                selection, coordinates = self.r.map_selection(frame)
+            if selection == "settlement":
+                if coordinates is None or (expected_home is not None and coordinates != expected_home):
+                    return self.unverified_home("selected settlement did not match the requested home")
+                known_home = coordinates
+            elif selection not in ("neutral", "land", "mob") or known_home is None:
+                return self.unverified_home(f"home position could not be verified from the {selection} map state")
+            level = self.open_search(upper_bound, frame=frame)
+            if level is None:
+                return self.unverified_home("mob search panel or level could not be verified")
+            _, origin, _, _ = self.r.panel(self.last_im)
+            if origin != known_home:
+                return self.unverified_home(f"mob search origin {origin} does not match expected home {known_home}")
         if origin != self.home_coordinates:
             self.home_coordinates = origin
             self.anchor, self.top_seen = None, 0
             self.restore_search()
         return level
+
+    def unverified_home(self, reason):
+        self.home_search_issue = reason
+        self.log(f"Home search stopped. {reason}.")
+        return None
 
     def probe(self, a, top):
         """Search once at a verified upper bound. No smaller query can add results."""
@@ -1633,7 +1683,8 @@ class Sweeper:
                 return None
             lv = self.open_search(top)
         if lv is None or lv < self.low:
-            self.search_probe_reason = "search upper bound could not be set within the plan"
+            self.search_probe_reason = (self.home_search_issue if a == "home" and self.home_search_issue
+                                        else "search upper bound could not be set within the plan")
             return None
         _, origin, _, _ = self.r.panel(self.last_im)
         if self.same_scope_was_empty(origin, min(lv, top)):
@@ -2636,17 +2687,7 @@ class Sweeper:
 
     # -- looking at and outfitting armies
     def open_city_card(self):
-        if not self.go_anchor("home"):
-            return False
-        for _ in range(3):
-            im = self.shot()
-            if self.r.find_text(im, r"^Enter$", (850, 340, 1300, 420)):
-                return True
-            if self.r.screen(im) != "map":
-                self.tap(BACK, 2)
-            else:
-                self.tap(pt(728, 470), 3)        # the city fills the middle of the screen
-        return False
+        return self.go_anchor("home")
 
     def open_army_screen(self):
         if not self.open_city_card():
@@ -3012,7 +3053,8 @@ class Sweeper:
         if self.home_coordinates is None:
             with self.watch_screen("home search origin", 14):
                 if self.open_home_search(max(rule["max_level"] for rule in rules)) is None:
-                    self.report("home search origin could not be verified")
+                    reason = self.home_search_issue or "home search origin could not be verified"
+                    self.report(reason)
                     self.nap_until_work(15)
                     return
         self.search_issue = None
