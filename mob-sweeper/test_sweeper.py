@@ -1021,6 +1021,34 @@ class SweepTests(unittest.TestCase):
                          "next native search result could not be verified. 4 search results unexamined")
         self.assertEqual(self.device.taps, [])
 
+    def test_army_timeout_recovers_native_search_and_tries_the_next_target(self):
+        first, second = MOB, (40, (121, 340), "Marshal")
+        self.bot.candidates = lambda rules: iter((first, second))
+        self.device.frame = "armies"
+        self.bot.shot()
+        self.bot.is_army_screen = lambda frame: frame == "armies"
+        self.bot.leave_army_search = Mock(return_value="map")
+        self.bot.try_send = Mock(side_effect=[s.ScreenStalled("army selection timed out"), "pending"])
+
+        self.bot.cycle()
+
+        self.bot.leave_army_search.assert_called_once_with("armies")
+        self.assertEqual([call.args[0] for call in self.bot.try_send.call_args_list], [first, second])
+        self.assertEqual(self.bot.state, "awaiting a matching battle report")
+
+    def test_over_limit_quote_skips_difficulty_ocr_at_exact_selected_target(self):
+        self.device.frame = "map"
+        self.reader.order = Mock(return_value=(True, 871, 20))
+        self.reader.encounter_difficulty = Mock(side_effect=AssertionError("unnecessary difficulty read"))
+        self.bot.is_army_screen = lambda frame: frame == "armies"
+        self.bot.leave_army_search = Mock()
+        self.bot.commit_dispatch = Mock(side_effect=AssertionError("over-limit order attempted"))
+
+        self.assertEqual(self.bot.try_send(MOB), "far")
+        self.reader.encounter_difficulty.assert_not_called()
+        self.bot.commit_dispatch.assert_not_called()
+        self.assertNotIn(s.SEND, self.device.taps)
+
     def test_army_selection_accepts_a_fresh_highlight_after_one_stale_capture(self):
         self.bot.is_army_screen = lambda frame: frame in ("before tap", "stale", "selected")
         self.reader.armies = lambda _frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
@@ -1198,7 +1226,7 @@ class SweepTests(unittest.TestCase):
 
     def test_preview_refusal_closes_army_order_so_the_search_cursor_can_resume(self):
         self.device.frame = "map"
-        self.bot.select_order = lambda frame, commander, mob: frame
+        self.bot.select_order = lambda frame, commander, mob, **quote_limits: frame
         self.bot.commit_dispatch = Mock(return_value="error")
         self.bot.leave_army_search = Mock()
         self.assertEqual(self.bot.try_send(MOB), "error")
@@ -1633,7 +1661,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.try_send(MOB), "pending")
 
         self.bot.scroll_armies.assert_called_once_with({"Isildur"}, up=False, needed_counts={"isildur"})
-        self.bot.select_order.assert_called_once_with("settled", "Isildur", MOB)
+        self.bot.select_order.assert_called_once_with("settled", "Isildur", MOB, travel_limit=300)
         self.bot.commit_dispatch.assert_called_once_with("settled", MOB, "Isildur", 279)
 
     def test_repeated_coordinates_end_scope_instead_of_looping(self):

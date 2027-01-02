@@ -2596,7 +2596,8 @@ class Sweeper:
                 if why and not self.can_prepare_low_troop_refill(why):
                     unsuited += why in ("mob level", "mob type")
                     continue
-                selected = self.select_order(im, row["name"], mob)
+                travel_limit = rule["max_march_minutes"] * 60
+                selected = self.select_order(im, row["name"], mob, travel_limit=travel_limit)
                 if selected is None:
                     self.cmd[rule["commander"]]["waiting_for"] = "selected army or march preview unreadable"
                     blocked += 1
@@ -2618,8 +2619,10 @@ class Sweeper:
                         blocked += 1
                 elif row["stamina"] < cost:
                     self.cmd[rule["commander"]]["waiting_for"] = "low stamina"
-                elif secs > rule["max_march_minutes"] * 60:
+                elif secs > travel_limit:
                     far += 1
+                    self.cmd[rule["commander"]]["waiting_for"] = "march exceeds configured travel time"
+                    self.log(f"Sweep skipped for {rule['commander']}: displayed travel {secs}s exceeds {travel_limit}s")
                 else:
                     self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
                     power = self.r.target_power(im)
@@ -2806,7 +2809,7 @@ class Sweeper:
             return None
         return frame
 
-    def select_order(self, frame, commander, mob):
+    def select_order(self, frame, commander, mob, *, travel_limit=None):
         if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
             return None
@@ -2861,6 +2864,9 @@ class Sweeper:
                 if not can_send or not 0 < cost <= row["stamina"] or row["power"] <= 0:
                     reason = "selected army cannot send the order"
                     return "unavailable"
+            if not authoritative and can_send and travel_limit is not None and seconds > travel_limit:
+                # The caller skips this exact preview. It cannot reach Send without a complete quote.
+                return "too_far"
             if can_send:
                 # All fields, including the transient banner, come from this one capture.
                 if not authoritative and read_difficulty:
@@ -2889,7 +2895,8 @@ class Sweeper:
             return "ready"
 
         state = observe(frame)
-        if state == "ready":
+        resolved_quotes = ("ready", "too_far")
+        if state in resolved_quotes:
             return frame
         terminal = ("other", "target_changed", "difficulty_conflict", "quote_conflict")
         forming = ("pending", "difficulty_unreadable")
@@ -2915,7 +2922,7 @@ class Sweeper:
             nonlocal resolved, samples
             resolved = observe(im)
             samples += 1
-            return (resolved in ("ready", *terminal)
+            return (resolved in (*resolved_quotes, *terminal)
                     or (resolved == "wrong" and names != previous_highlight) or samples >= 2)
 
         current = self.wait_for(settled, limit=1.5)
@@ -2925,7 +2932,7 @@ class Sweeper:
             self.action_allowed()
             current = self.shot()
             resolved = observe(current)
-        if self.is_current_frame(current) and resolved == "ready":
+        if self.is_current_frame(current) and resolved in resolved_quotes:
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
         return None
@@ -3774,8 +3781,29 @@ class Sweeper:
                 self.report("scheduled work due; yielding target search")
                 return
             self.maintenance_yield = False
-            with self.watch_screen("army selection", 18):
-                outcome = self.try_send(mob)
+            try:
+                with self.watch_screen("army selection", 18):
+                    outcome = self.try_send(mob)
+            except ScreenStalled as error:
+                if self.journal["pending"] is not None:
+                    raise
+                self.log(str(error))
+                try:
+                    with self.watch_screen("close timed-out army preview", 10):
+                        frame = self.last_im if self.is_current_frame(self.last_im) else self.shot()
+                        if self.is_army_screen(frame):
+                            settled = self.leave_army_search(frame)
+                        elif self.search_scene(frame) in ("map", "search") and not self.r.army_order_footer_visible(frame):
+                            settled = frame
+                        else:
+                            settled = self.wait_for_search_surface()
+                except ScreenStalled:
+                    settled = None
+                if settled is None:
+                    self.report(f"stopped: {error}; search surface recovery unverified")
+                    self.finished_once, self.exit_code = True, 1
+                    return
+                outcome = "unreadable"
             if outcome == "pending":
                 self.mark_idle(False)
                 self.report("awaiting a matching battle report")
