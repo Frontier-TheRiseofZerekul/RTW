@@ -3973,6 +3973,7 @@ class Sweeper:
         deadline = attempted + limit
         while True:
             im = self.shot()
+            self.refresh_stalled_workflow(im)
             if predicate(im):
                 self.readiness_ms.append((time.perf_counter_ns() - started) / 1_000_000)
                 return im
@@ -4885,12 +4886,13 @@ class Sweeper:
     def workflow_check_at(self):
         return max(self.last_game_input, self.last_workflow_check) + 10
 
-    def refresh_stalled_workflow(self):
+    def refresh_stalled_workflow(self, frame=None):
         """Wake the scheduler from a long idle without issuing an input to test readiness."""
         if self.monotonic() < self.workflow_check_at():
             return
         self.action_allowed()
-        frame = self.last_im if self.has_fresh_frame() else self.shot()
+        if not self.is_current_frame(frame):
+            frame = self.last_im if self.has_fresh_frame() else self.shot()
         scene = self.search_scene(frame)
         self.last_workflow_check = self.monotonic()
         self.observe_scene(frame, scene)
