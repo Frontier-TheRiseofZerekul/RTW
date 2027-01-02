@@ -1406,25 +1406,39 @@ class GameMaintenance:
         return self.observation(job=job, accepted_quote=True)
 
     def training_receipt(self, intent):
+        frame = self.frame()
+        receipt = self.conscript_receipt(frame, intent)
+        if receipt is not None:
+            self.opened = "Conscript"
+            return receipt
         if self.opened == "Conscript":
-            frame = self.bot.wait_for(lambda im: self.title(im, "Barracks"), limit=5)
-            if frame is not None:
-                self.opened = "Barracks"
-        else:
-            frame = self.open("Barracks")
+            if not self.title(frame, "Barracks"):
+                def submitted(image):
+                    nonlocal receipt
+                    receipt = self.conscript_receipt(image, intent)
+                    return receipt is not None or self.title(image, "Barracks")
+
+                frame = self.bot.wait_for(submitted, limit=3)
+                if receipt is not None:
+                    return receipt
+                if frame is None:
+                    return None
+            self.opened = "Barracks"
+        frame = self.open("Barracks") if self.opened != "Barracks" else frame
         if frame is None:
             return None
-        troop = intent["troop"]
-        card = barracks_card(self.reader.read(frame, 55, 110, 1405, 615), troop)
+        card = barracks_card(self.reader.read(frame, 55, 110, 1405, 615), intent["troop"])
         if card is None or card["training"] != intent["quantity"] or card["stock"] != intent["training_stock_before"]:
             return None
-        con = self.open_conscript(frame)
+        return self.conscript_receipt(self.open_conscript(frame), intent)
+
+    def conscript_receipt(self, con, intent):
         state = self.reader.conscript_status(con) if con is not None else None
         slot = state["running_slots"].get(intent["queue_id"]) if state else None
         if slot is None or slot["remaining_seconds"] <= 0:
             return None
         anchor = reserve_near(self.reader.read(con, 95, 100, 1395, 573),
-                              intent["training_position"], card["stock"])
+                              intent["training_position"], intent["training_stock_before"])
         if anchor is None:
             return None
         x, y = anchor
@@ -1433,7 +1447,7 @@ class GameMaintenance:
         if not training_progress(tokens, intent["quantity"]) or not matched_timer:
             return None
         job = self.busy_job(intent["queue_id"], slot["remaining_seconds"])
-        job.update(job_id=f"{intent['queue_id']}:{intent['at']:.6f}", troop=troop, quantity=intent["quantity"])
+        job.update(job_id=f"{intent['queue_id']}:{intent['at']:.6f}", troop=intent["troop"], quantity=intent["quantity"])
         return self.observation(job=job, accepted_quote=True)
 
     def speedup_receipt(self, intent):

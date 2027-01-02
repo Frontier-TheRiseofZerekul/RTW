@@ -1,5 +1,6 @@
 """Replay maintenance transitions without an emulator or account."""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1157,6 +1158,30 @@ class CapturedScreens(unittest.TestCase):
         timer = self.frame("train_timer")
         self.assertEqual(self.reader.conscript_status(timer)["running_slots"], {"upper_left": ACTIVE_SLOT})
         self.assertEqual(conscript_queue_troop(timer, "upper_left"), "guardian")
+
+    def test_saved_training_submit_is_verified_on_the_existing_conscript_screen(self):
+        archive = os.getenv("RTW_TRAIN_RECEIPT_REPLAY")
+        if not archive:
+            self.skipTest("saved Conscript submission was not supplied")
+        with ZipFile(archive) as replay:
+            manifest = json.loads(replay.read("manifest.json"))
+            intent = manifest["decision"]["pending"]
+            record = manifest["frames"][0]
+            raw = cv2.imdecode(np.frombuffer(replay.read(record["file"]), dtype=np.uint8), cv2.IMREAD_COLOR)
+        frame = recognition_frame(raw, record["recognition_shape"][1])
+        bot = Mock(r=self.reader, last_im=frame, last_frame_at=record["at"], frame_current=True)
+        bot.wait_for.side_effect = AssertionError("verified receipt should not reopen Barracks")
+        driver = GameMaintenance(bot, pt, (0, 0))
+        driver.opened = "Conscript"
+
+        observed = driver.training_receipt(intent)
+
+        self.assertTrue(observed["accepted_quote"])
+        self.assertEqual((observed["job"]["id"], observed["job"]["troop"], observed["job"]["quantity"],
+                          observed["job"]["remaining_seconds"]), ("upper_left", "Guardian", 50, 63))
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "queue_id": "upper_right"}))
+        self.assertIsNone(driver.conscript_receipt(frame, {**intent, "quantity": 100}))
+        bot.tap.assert_not_called()
 
     def test_active_guardian_does_not_block_allowed_idle_troop(self):
         frame = self.frame("refill_stock")
