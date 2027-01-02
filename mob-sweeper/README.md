@@ -45,6 +45,8 @@ The Troops, Apothecary, and Barracks tabs save the same settings used by the hea
 
 The supervised surveys use the regular runner lock and require `RTW_SWEEPER_OBSERVER=1`, a separate unpaused `--plan-file`, and `--maintenance-home OWNER X Y`. `--survey-refill COMMANDER` opens the named Outfit view and prints partial reserve counts, the command gauge, and applicable verified Test 5 unit costs. `--survey-levy` locates the city’s Gold Levy entry without tapping it. If the Gold Levy panel is already open and recognized, the survey prints its scoped screen text for review. `--survey-recall COMMANDER` focuses at most one matching shortcut and reports the exact returning commander, route and countdown. Its survey plan must use the same session ID as the recorded sweep. A successful survey confirms the observed view and lists what still needs verification for a submit-and-reconcile adapter.
 
+`--return-to-map` verifies the world map or leaves the exact Conscript exit prompt for an unsubmitted draft, then stops. It uses the same supervised requirements and refuses to proceed while a march submission or maintenance receipt is unresolved.
+
 ## Headless commands
 
 Run these from the sweeper folder. None opens the settings window.
