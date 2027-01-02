@@ -442,9 +442,9 @@ class Reader:
 
     def owned_fort_controls(self, im, name, owner, base, *, catalog_owner_verified=False):
         """Read the selected fort's own slots and Move control beside its matching details."""
-        tokens = self.read(im, 120, 185, 680, 665)
-        titles = [y for label, x, y in tokens if label.strip() == name and 250 <= x <= 470 and 229 <= y <= 325]
-        coordinates = [(point, y) for label, x, y in tokens if 265 <= x <= 475 and 472 <= y <= 590
+        tokens = self.read(im, 120, 132, 680, 720)
+        titles = [y for label, x, y in tokens if label.strip() == name and 250 <= x <= 470 and 145 <= y <= 325]
+        coordinates = [(point, y) for label, x, y in tokens if 265 <= x <= 475 and 435 <= y <= 675
                        and (point := self.land_overview_point(label)) is not None]
         if len(titles) != 1 or len(coordinates) != 1 or coordinates[0][0] != base:
             return None
@@ -453,7 +453,7 @@ class Reader:
         if not any(500 <= x <= 570 and abs(y - title_y) <= 12 and re.fullmatch(r"Lv\.\s*\d+", label.strip())
                    for label, x, y in tokens):
             return None
-        if 275 <= height <= 325:
+        if 275 <= height <= 440:
             owners = [label.strip() for label, x, y in tokens if 265 <= x <= 475 and 70 <= y - title_y <= 128]
             if owners != [owner]:
                 return None
@@ -470,12 +470,12 @@ class Reader:
         occupied_slots, capacity = map(int, slots.groups())
         if not 0 <= occupied_slots <= capacity or capacity == 0:
             return None
-        actions = self.read(im, 880, 340, 1140, 516)
-        upgrade = [x for label, x, y in actions if label.strip() == "Upgrade" and 350 <= y <= 413]
-        move = [(x, y) for label, x, y in actions if label.strip() == "Move" and 431 <= y <= 503]
-        if len(upgrade) != 1 or len(move) != 1 or abs(move[0][0] - upgrade[0]) > 45:
-            return None
-        return {"occupied_slots": occupied_slots, "capacity": capacity, "move": pt(*move[0])}
+        # The native card changes height with the slot rows. Fully upgraded forts can
+        # show Move on its own, where the stacked Upgrade and Move buttons are absent.
+        moves = [(x, y) for label, x, y in self.read(im, 880, 350, 1140, 516)
+                 if label.strip() == "Move" and 942 <= x <= 1105 and 365 <= y <= 503]
+        return {"occupied_slots": occupied_slots, "capacity": capacity,
+                "move": pt(*moves[0]) if len(moves) == 1 else None}
 
     @staticmethod
     def centered_owned_tile(im):
@@ -5828,7 +5828,7 @@ class Sweeper:
                     self.observe_fort_transfer_preparation(survey)
                     state = survey["state"]
                     if state in {"native fort origin verified", "native fort search count verified",
-                                 "native fort Move screen observed"}:
+                                 "native army chooser observed after fort Move"}:
                         self.report(state)
                         return True
                     page = self.last_im
@@ -5950,6 +5950,8 @@ class Sweeper:
                     self.mark_workflow_progress(("fort-search-origin", origin))
                     if type(index) is int and type(count) is int and (index == count == 0 or 1 <= index <= count):
                         survey["result_count"] = count
+                        survey["result_count_observed_at"] = self.last_frame_at
+                        self.mark_workflow_progress(("fort-search-count", origin, count))
                         if count:
                             survey["cursor"] = (level, origin, index, count)
                         state = "native fort search count verified"
@@ -5968,9 +5970,8 @@ class Sweeper:
             survey["eligible_targets"] = self.read_fort_targets(scope, minimum)
         if len(survey["eligible_targets"]) < minimum:
             return
-        with self.watch_screen("observe owned fort Move", 18, failed_evidence=("fort-move-preview", {})):
-            if self.survey_owned_fort_move(survey):
-                survey["state"] = "native fort Move screen observed"
+        if self.survey_owned_fort_move(survey):
+            survey["state"] = "native army chooser observed after fort Move"
 
     def read_fort_targets(self, scope, minimum):
         """Use the same native cursor and exclusions as sweeping, without issuing an order."""
@@ -5999,28 +6000,36 @@ class Sweeper:
                 or self.journal["pending"] is not None or self.maintenance.pending is not None
                 or self.deferred_maintenance_at(10) is not None):
             return False
-        frame = self.to_map()
-        entry = self.r.land_overview_entry(frame) if self.is_current_frame(frame) else None
-        if entry is None:
-            return False
-        self.tap(entry, verified_frame=frame)
-        page = self.wait_for(self.r.land_overview_title, limit=4)
-        frame = self.focus_owned_fort(page, base) if self.is_current_frame(page) else None
-        identity = survey["name"], self.local_owner, base
-        controls = self.r.owned_fort_controls(frame, *identity, catalog_owner_verified=True) if self.is_current_frame(frame) else None
-        if (controls is None or controls["occupied_slots"] >= controls["capacity"]
-                or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
-            return False
-        self.tap(controls["move"], verified_frame=frame)
-        preview = self.wait_for(lambda view: self.r.owned_fort_controls(
-            view, *identity, catalog_owner_verified=True) is None, limit=4)
-        if not self.is_current_frame(preview):
-            return False
-        self.annotate_decision_frame(preview, "fort_move_preview", base=base, keep_for_phase=True)
-        self.retain_decision_evidence("fort-move-preview", "observed the screen after the verified native Move control",
-                                      base=base, current_only=True)
-        self.recover_native_map(preview)
-        return True
+        with self.watch_screen("observe owned fort Move", 18, failed_evidence=("fort-move-preview", {"base": base})):
+            frame = self.to_map()
+            entry = self.r.land_overview_entry(frame) if self.is_current_frame(frame) else None
+            if entry is None:
+                return False
+            self.tap(entry, verified_frame=frame)
+            page = self.wait_for(self.r.land_overview_title, limit=4)
+            frame = self.focus_owned_fort(page, base) if self.is_current_frame(page) else None
+            identity = survey["name"], self.local_owner, base
+            controls = (self.r.owned_fort_controls(frame, *identity, catalog_owner_verified=True)
+                        if self.is_current_frame(frame) else None)
+            if (controls is None or controls["move"] is None or controls["occupied_slots"] >= controls["capacity"]
+                    or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
+                return False
+            self.annotate_decision_frame(frame, "fort_move_source", base=base, controls=controls, keep_for_phase=True)
+            self.tap(controls["move"], verified_frame=frame)
+            survey["move_observation"] = "unclassified"
+            preview = self.wait_for(self.is_army_screen, limit=4)
+            observed = self.is_current_frame(preview)
+            if observed:
+                self.mark_workflow_progress(("fort Move opened army chooser", base))
+                survey["move_observation"] = "army chooser"
+            current = self.last_im
+            if self.is_current_frame(current):
+                self.annotate_decision_frame(current, "fort_move_arrival", base=base, scene=survey["move_observation"])
+                reason = ("native army chooser after verified fort Move" if observed else "post-Move screen unclassified")
+                self.retain_decision_evidence("fort-move-preview", reason, base=base)
+        if self.is_current_frame(current):
+            self.recover_native_map(current)
+        return observed
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]

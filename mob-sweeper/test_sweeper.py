@@ -515,31 +515,59 @@ class SweepTests(unittest.TestCase):
     def test_fort_move_survey_only_opens_the_exact_owned_preview_without_submitting(self):
         self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
         base = (319, 480)
-        survey = {"name": "Fort", "base": base, "origin": base, "result_count": 6,
+        survey = {"base": base, "name": "Fort", "origin": base, "result_count": 6,
                   "eligible_targets": [(40, (320, 481), "Marshal")]}
         self.bot.to_map = lambda: self.bot.shot()
         self.reader.land_overview_entry = lambda frame: (.9, .4) if frame == "map" else None
         self.reader.land_overview_title = lambda frame: frame == "owned forts"
         self.bot.focus_owned_fort = Mock(side_effect=lambda page, coordinates: self.bot.shot())
         controls = {"occupied_slots": 2, "capacity": 2, "move": (.7, .57)}
-        self.reader.owned_fort_controls = lambda frame, *identity, **binding: (
-            None if frame == "movement preview" else controls)
+        self.reader.owned_fort_controls = lambda frame, *identity, **binding: controls if frame == "owned forts" else None
         self.bot.retain_decision_evidence = Mock()
+        self.bot.recover_native_map = Mock()
 
         def tap(x, y):
             self.device.taps.append((x, y))
-            self.device.frame = "owned forts" if (x, y) == (.9, .4) else "movement preview"
+            self.device.frame = "owned forts" if (x, y) == (.9, .4) else response
 
         self.device.tap = tap
-        for occupied_slots in (2, 0):
-            self.device.frame = "map"
-            self.device.taps.clear()
-            controls["occupied_slots"] = occupied_slots
-            self.assertEqual(self.bot.survey_owned_fort_move(survey), occupied_slots == 0)
-            self.assertEqual(self.device.taps, [(.9, .4)] + ([(.7, .57)] if occupied_slots == 0 else []))
-            self.assertIsNone(self.bot.journal["pending"])
-        self.assertEqual(self.bot.last_im, "movement preview")
-        self.bot.retain_decision_evidence.assert_called_once()
+        for occupied_slots, response, expected in ((2, "armies", False), (0, "map", False), (0, "armies", True)):
+            with self.subTest(occupied=occupied_slots, response=response):
+                self.device.frame = "map"
+                self.device.taps.clear()
+                self.bot.retain_decision_evidence.reset_mock()
+                self.bot.recover_native_map.reset_mock()
+                controls["occupied_slots"] = occupied_slots
+                self.assertEqual(self.bot.survey_owned_fort_move(survey), expected)
+                self.assertEqual(self.device.taps, [(.9, .4)] + ([(.7, .57)] if occupied_slots == 0 else []))
+                self.assertIsNone(self.bot.journal["pending"])
+                if occupied_slots:
+                    self.bot.retain_decision_evidence.assert_not_called()
+                else:
+                    self.bot.retain_decision_evidence.assert_called_once()
+                    self.bot.recover_native_map.assert_called_once_with(response)
+                    self.assertEqual(survey["move_observation"], "army chooser" if expected else "unclassified")
+
+    def test_owned_fort_card_accepts_native_slot_rows_when_the_card_is_taller(self):
+        reader = s.Reader.__new__(s.Reader)
+        frame = object()
+        card = [("Fort", 306, 168), ("Lv.4", 532, 169), ("Owner", 363, 265),
+                ("0/5", 326, 335), ("(319,480)", 356, 580)]
+        actions = [("Move", 1023, 402)]
+
+        def tokens(_frame, left, top, right, bottom):
+            return [item for item in card + actions if left <= item[1] <= right and top <= item[2] <= bottom]
+
+        reader.read = tokens
+        expected = {"occupied_slots": 0, "capacity": 5, "move": s.pt(1023, 402)}
+        self.assertEqual(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)), expected)
+        self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Different owner", (319, 480)))
+        self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 481)))
+        actions.append(("Move", 1001, 465))
+        self.assertEqual(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)),
+                         {**expected, "move": None})
+        card.append(("2/5", 330, 345))
+        self.assertIsNone(reader.owned_fort_controls(frame, "Fort", "Owner", (319, 480)))
 
     def test_fort_target_verification_and_move_preview_have_separate_progress_windows(self):
         base = (319, 480)
@@ -555,10 +583,11 @@ class SweepTests(unittest.TestCase):
             return [(40, (320, 481), "Marshal")]
 
         def inspect(current):
-            phases.append(self.bot.watch_phase["phase"])
-            self.assertIs(current, survey)
-            self.now += 4
-            self.bot.workflow_checkpoint()
+            with self.bot.watch_screen("observe owned fort Move", 18):
+                phases.append(self.bot.watch_phase["phase"])
+                self.assertIs(current, survey)
+                self.now += 4
+                self.bot.workflow_checkpoint()
             return True
 
         self.bot.read_fort_targets = read
@@ -566,7 +595,7 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_fort_transfer_preparation(survey)
 
         self.assertEqual(phases, ["verify owned fort targets", "observe owned fort Move"])
-        self.assertEqual(survey["state"], "native fort Move screen observed")
+        self.assertEqual(survey["state"], "native army chooser observed after fort Move")
 
     def test_wrong_fort_search_origin_recovers_without_recording_progress(self):
         self.bot.observer = Mock()

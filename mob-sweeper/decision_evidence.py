@@ -19,7 +19,7 @@ MAX_EXAMINED_REGIONS = 8
 MAX_ANNOTATED_FRAMES = 2
 SLOTS = {"heal-refused", "training-refused", "maintenance-refused", "maintenance-submitted",
          "dispatch-refused", "dispatch-submitted", "outbound-refused", "navigation-refused", "recall-survey",
-         "levy-entry", "fort-catalog", "fort-survey", "return-refused"}
+         "levy-entry", "fort-catalog", "fort-survey", "fort-targets", "fort-move-preview", "return-refused"}
 
 
 def mark_examined_regions(image, frame, gate):
@@ -127,8 +127,9 @@ class DecisionEvidence:
         elif slot == "maintenance-submitted":
             offer = next((row["frame"] for _, row in reversed(frames) if "maintenance_offer" in row["observations"]), None)
             frames = [item for item in frames if item[1]["frame"] in (offer, last_frame)]
-        elif slot == "fort-survey":
-            focus = next((row["frame"] for _, row in reversed(frames) if "fort_focus" in row["observations"]), None)
+        elif slot in ("fort-survey", "fort-targets", "fort-move-preview"):
+            key = "fort_focus" if slot == "fort-survey" else "fort_move_source"
+            focus = next((row["frame"] for _, row in reversed(frames) if key in row["observations"]), None)
             frames = [item for item in frames if item[1]["frame"] in (focus, last_frame)]
         related = {row["after_input"] for _, row in frames} - {None}
         inputs = [row for row in self.inputs if row["input_id"] in related

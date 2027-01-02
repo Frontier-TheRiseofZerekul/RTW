@@ -142,6 +142,25 @@ class DecisionEvidenceTests(unittest.TestCase):
             self.assertEqual([row["frame"] for row in manifest["frames"]], [10, 12])
             self.assertEqual(manifest["frames_sampled_out"], 1)
 
+    def test_fort_move_saves_the_exact_control_and_new_frame_for_classification(self):
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            native = np.full((20, 20, 3), 12, dtype=np.uint8)
+            evidence.capture(1, native, native.shape, at=1, phase="fort Move", after_input=None)
+            evidence.annotate(1, "fort_move_source", {"base": [319, 480], "capacity": 5}, keep_for_phase=True)
+            evidence.record_input(1, input_id="move")
+            evidence.capture(2, native, native.shape, at=2, phase="fort Move", after_input="move")
+            evidence.capture(3, native, native.shape, at=3, phase="fort Move", after_input="move")
+            evidence.annotate(3, "fort_move_arrival", {"scene": "unclassified"})
+            self.assertTrue(evidence.retain("fort-move-preview", {"reason": "post-Move screen unclassified"},
+                                            first_frame=1, last_frame=3))
+            evidence.close()
+            with ZipFile(Path(directory) / "fort-move-preview.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual([row["frame"] for row in manifest["frames"]], [1, 3])
+                self.assertEqual(manifest["inputs"], [{"frame": 1, "input_id": "move"}])
+
     def test_fort_focus_survives_the_frame_budget_until_search_observation(self):
         native = np.zeros((64, 64, 3), dtype=np.uint8)
         budget = native.nbytes * 2
