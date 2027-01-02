@@ -17,7 +17,8 @@
 - Reuses recently read search coordinates to skip a destination reserved by a pending or active dispatch. Advances from the displayed index and bypasses already marching commanders in army selection.
 - Skips visible routes that end at the centered search tile, and checks again on its mob card. Qualified against one observed route to a fort and six clear mob views. Different route colors and crossing lines are covered by local tests. In-game coverage of other players' route styles is still unverified.
 - Leaves a matched quick battle report before extracting rewards from its captured frame. Casualty charts still require matching report details and may be reviewed separately.
-- Passed 106 local tests and headless plan validation.
+- Moves on as soon as a shortcut shows a different march, skips countdowns longer than the pending march preview permits, and falls back to the matching battle report after a confirmation timeout.
+- Passed 112 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 

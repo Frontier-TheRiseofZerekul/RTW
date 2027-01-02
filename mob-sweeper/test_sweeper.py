@@ -819,6 +819,44 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(restarted.journal["pending"]["commander"], "Balin")
         self.assertEqual(self.device.taps, [s.SEND, s.SEND])
 
+    def test_outbound_budget_uses_the_report_without_replaying_the_order(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.now += 90
+
+        def unreadable(_):
+            raise s.ScreenStalled("confirmation limit")
+
+        self.bot.confirm_active_march = unreadable
+        self.bot.wait_for_screen = lambda expected, limit=0: "map"
+        self.bot.reconcile_dispatch(pending)
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.journal()["receipts"][0]["result"], "victory")
+        self.assertEqual(self.device.taps, [s.SEND, s.BACK])
+
+    def test_outbound_shortcuts_skip_wrong_focus_without_waiting_for_its_timer(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        wrong = {"commander": "Gandalf the Grey", "coordinates": [564, 938]}
+        own = {"commander": "Isildur", "coordinates": [120, 340]}
+        self.device.frame = "map"
+        self.reader.active_march_shortcuts = lambda frame, latest: [470, 387]
+        self.reader.focused_march = lambda frame: {"map": None, "wrong": wrong, "own": own}[frame]
+        self.reader.observed_sweeping_marches = lambda frame: (
+            [{**own, "remaining_seconds": 82}] if frame == "own" else [])
+        views = iter(("wrong", "own"))
+
+        def wait_for(predicate, limit):
+            current = next(views)
+            self.assertTrue(predicate(current))
+            return current
+
+        self.bot.wait_for = wait_for
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 470), s.pt(58, 387)])
+
     def test_search_cache_restores_scoped_observations_and_expires(self):
         s.write_json("plan.json", {**PLAN, "session_id": "cache"})
         self.bot.reload()

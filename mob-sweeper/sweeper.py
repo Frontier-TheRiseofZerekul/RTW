@@ -647,10 +647,10 @@ class Reader:
             return "Dáin Ironfoot"
         return label
 
-    def observed_sweeping_marches(self, im):
-        """Bind the focused army's movement card to its named on-map countdown."""
+    def focused_march(self, im):
+        """Identify the displayed movement card without relying on a countdown."""
         if self.screen(im) != "map":
-            return ()
+            return None
         card = self.read(im, 1010, 114, 1390, 328)
         names = [self.commander_label(text) for text, x, y in card
                  if 1030 <= x <= 1235 and 136 <= y <= 167
@@ -660,12 +660,20 @@ class Reader:
             if 1055 <= x <= 1380 and 294 <= y <= 317 and (m := re.fullmatch(r"([0-9]{1,4}),\s*([0-9]{1,4})", text.strip())):
                 places.append((x, y, [int(m[1]), int(m[2])]))
         if len(names) != 1 or len(places) != 2:
-            return ()
+            return None
         (x1, y1, source), (x2, y2, destination) = sorted(places)
         if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination:
+            return None
+        return {"commander": names[0], "coordinates": destination}
+
+    def observed_sweeping_marches(self, im):
+        """Bind the focused army's movement card to its named on-map countdown."""
+        card = self.focused_march(im)
+        if card is None:
             return ()
         overlay = self.read(im, 490, 145, 1000, 620)
-        markers = [(x, y) for text, x, y in overlay if normalized(self.commander_label(text)) == normalized(names[0])]
+        markers = [(x, y) for text, x, y in overlay
+                   if normalized(self.commander_label(text)) == normalized(card["commander"])]
         if len(markers) != 1:
             return ()
         x, y = markers[0]
@@ -673,13 +681,13 @@ class Reader:
                  and (seconds := self.display_seconds(text)) is not None and seconds > 0]
         if len(times) != 1:
             return ()
-        return ({"commander": names[0], "coordinates": destination, "remaining_seconds": times[0]},)
+        return ({**card, "remaining_seconds": times[0]},)
 
-    def active_march_shortcuts(self, im):
+    def active_march_shortcuts(self, im, latest_seconds):
         """Locate visible positive countdowns beside the regular army shortcut buttons."""
         tokens = self.read(im, 71, 345, 186, 705)
         positions = [y for text, x, y in tokens if 88 <= x <= 160
-                     and (seconds := self.display_seconds(text)) is not None and seconds > 0]
+                     and (seconds := self.display_seconds(text)) is not None and 0 < seconds <= latest_seconds]
         return sorted(positions, reverse=True)
 
     def target_power(self, im):
@@ -907,6 +915,7 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.next_report_check = 0
+        self.outbound_report_fallback = None
         self.next_loss_review = 0
         self.next_pending_maintenance = 0
         self.report_dwell_ms = deque(maxlen=256)
@@ -2531,12 +2540,25 @@ class Sweeper:
         if observation is None and self.r.screen(frame) == "map":
             shortcuts = getattr(self.r, "active_march_shortcuts", None)
             if shortcuts is not None:
-                for y in shortcuts(frame)[:self.concurrency()]:
+                previous = self.r.focused_march(frame)
+
+                def changed_focus(view):
+                    focused = self.r.focused_march(view)
+                    if not focused:
+                        return False
+                    if (normalized(focused["commander"]) == normalized(pending["commander"])
+                            and focused["coordinates"] == pending["coordinates"]):
+                        return self.matching_active_march(view, pending) is not None
+                    return focused != previous
+
+                for y in shortcuts(frame, pending["march_seconds"] + 10):
                     self.tap(pt(58, y))
-                    view = self.wait_for(lambda image: self.matching_active_march(image, pending), limit=2.5)
+                    view = self.wait_for(changed_focus, limit=2.5)
                     if view is not None:
                         observation = self.matching_active_march(view, pending)
-                        break
+                        if observation is not None:
+                            break
+                        previous = self.r.focused_march(view)
         if observation is None:
             return False
         self.action_allowed()
@@ -2560,11 +2582,16 @@ class Sweeper:
                 self.nap(15)
             return
         age = self.now() - pending["attempted_at"]
-        if self.concurrency() > 1 and age < min(120, pending["march_seconds"]):
-            with self.watch_screen("outbound confirmation", 12):
-                if self.confirm_active_march(pending):
-                    self.report("march independently verified")
-                    return
+        if (self.concurrency() > 1 and age < min(120, pending["march_seconds"])
+                and self.outbound_report_fallback != pending["attempted_at"]):
+            try:
+                with self.watch_screen("outbound confirmation", 12):
+                    if self.confirm_active_march(pending):
+                        self.report("march independently verified")
+                        return
+            except ScreenStalled:
+                self.outbound_report_fallback = pending["attempted_at"]
+                self.log("Outbound view time limit reached; awaiting the exact battle report")
         first_check = min(30, pending["march_seconds"])
         if age < first_check:
             self.nap(min(10, first_check - age))
