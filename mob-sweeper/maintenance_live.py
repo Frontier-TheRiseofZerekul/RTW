@@ -423,6 +423,7 @@ class GameMaintenance:
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
         observed_weight = None
+        accepted_by_selection = False
 
         def complete(rows):
             nonlocal observed_weight
@@ -445,10 +446,26 @@ class GameMaintenance:
                 if frame is None:
                     missing = "named wounded rows" if quote_seen else "exact treatment quote"
                     return self.defer(f"Select all {missing} unreadable", 180)
+        start_frame = frame
         start_draft = self.reader.treatment_footer(frame)["draft"] if not restricted else None
+        start_command = self.reader.treatment_selector_capacity(start_frame) if not restricted else None
+
+        def native_select_all(end_frame, rows):
+            nonlocal accepted_by_selection
+            if not rows or not all(chosen == available for chosen, available in rows.values()):
+                return False
+            after = self.reader.treatment_selector_capacity(end_frame)
+            if not isinstance(after, dict) or start_command != after:
+                return False
+            if Decimal(after["selected"]) != Decimal(str(capacity["used"])):
+                return False
+            accepted_by_selection = True
+            return True
+
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
         result = self.scan_treatment(
-            frame, draft=True, complete=complete, desired=desired if restricted else None)
+            frame, draft=True, complete=complete, desired=desired if restricted else None,
+            complete_at_end=None if restricted else native_select_all)
         if result is None:
             if observed_weight is not None and observed_weight != displayed_weight:
                 observed_points = Decimal(observed_weight) / COMMAND_UNITS_PER_POINT
@@ -470,6 +487,9 @@ class GameMaintenance:
             return self.defer("Select all quote changed while checking the roster")
         if frame is not occupancy_frame and self.reader.apothecary_capacity(frame) != capacity:
             return self.defer("Apothecary occupancy changed or became unreadable while checking the roster")
+        if accepted_by_selection:
+            self.bot.observe_event("treatment_native_select_all_verified",
+                                   named_command_units=observed_weight, displayed_command_points=capacity["used"])
         units = sum(selected.values())
         spend = {"grain": price[0]}
         proof = {"selection": selected, "units": units, "spend": spend,
@@ -554,10 +574,12 @@ class GameMaintenance:
                 return None
         return frame
 
-    def scan_treatment(self, frame, *, draft, complete, desired=None):
+    def scan_treatment(self, frame, *, draft, complete, desired=None, complete_at_end=None):
         seen = {}
         visited_pages = []
         toward_bottom = True
+        confirmed_bottom = False
+        last_move_unchanged = False
         max_pages = 8
         for page in range(max_pages):
             geometry = self.treatment_geometry(frame, draft=draft)
@@ -586,7 +608,13 @@ class GameMaintenance:
                 return None
             if any(same_treatment_page(previous, geometry) for previous in visited_pages):
                 if not toward_bottom:
+                    positions = sorted(y for _, y in seen.values())
+                    contiguous = all(95 <= lower - upper <= 125 for upper, lower in zip(positions, positions[1:]))
+                    if (complete_at_end and confirmed_bottom and last_move_unchanged and contiguous
+                            and complete_at_end(frame, roster)):
+                        return frame, roster
                     return None
+                confirmed_bottom = last_move_unchanged
                 # The same named rows can move enough to expose a clipped row.
                 # Turn only after a verified empty move or positional cycle.
                 toward_bottom = False
@@ -598,6 +626,8 @@ class GameMaintenance:
                 lambda im: (observed := self.treatment_geometry(im, draft=draft))
                 and not same_treatment_page(geometry, observed), limit=2.5)
             frame = changed if changed is not None else self.frame()
+            observed = self.treatment_geometry(frame, draft=draft)
+            last_move_unchanged = changed is None and bool(observed) and same_treatment_page(geometry, observed)
         return None
 
     def open_speedup(self, frame):

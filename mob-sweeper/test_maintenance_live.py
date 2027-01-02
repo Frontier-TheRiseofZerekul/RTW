@@ -1091,7 +1091,7 @@ class CapturedScreens(unittest.TestCase):
                 self.assertIs(driver.prepared[3], scrolled)
                 bot.swipe.assert_called_once()
 
-    def test_real_0237_roster_reads_faded_page_and_reports_exact_gauge_gap(self):
+    def test_real_0237_select_all_uses_the_verified_native_draft_at_both_endpoints(self):
         evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
         if not evidence:
             self.skipTest("saved integrated treatment frames were not supplied")
@@ -1105,7 +1105,8 @@ class CapturedScreens(unittest.TestCase):
                    plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
         # The recorded visit ended after its first reverse scroll. Repeat the
         # last captured page to exercise the no-progress stop without inventing rows.
-        after_swipe = iter((bottom, bottom_repeat, faded, faded.copy()))
+        settled_top = faded.copy()
+        after_swipe = iter((bottom, bottom_repeat, faded, settled_top))
         moves = []
         def swipe(start, end, duration, *, verified_frame):
             self.assertIs(verified_frame, bot.last_im)
@@ -1118,8 +1119,13 @@ class CapturedScreens(unittest.TestCase):
 
         result = driver.observe("heal", None)
 
-        self.assertEqual(result["reason"], "wounded roster uses 3.02 of the 3.03 displayed command points")
-        self.assertIsNone(driver.prepared)
+        self.assertTrue(result.get("ready"), result)
+        self.assertEqual(result["heal_cost"], {"grain": 3118})
+        self.assertEqual(result["duration_seconds"], 779)
+        self.assertEqual(driver.prepared[1]["units"], 293)
+        self.assertIs(driver.prepared[3], settled_top)
+        bot.observe_event.assert_any_call("treatment_native_select_all_verified",
+                                          named_command_units=302, displayed_command_points=3.03)
         self.assertEqual(moves, [(.64, .36), (.64, .36), (.36, .64), (.36, .64)])
         bot.tap.assert_called_once()
         self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
@@ -1152,6 +1158,37 @@ class CapturedScreens(unittest.TestCase):
         bot.tap.assert_called_once()
         self.assertIs(bot.tap.call_args.kwargs["verified_frame"], all_rows)
         self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
+
+        original_read = self.reader.read
+        original_footer = self.reader.treatment_footer
+
+        def partial_guardians(image, *area, **options):
+            tokens = original_read(image, *area, **options)
+            if area == ROSTER_BOX:
+                return [(text.replace("177/177", "176/177"), x, y) for text, x, y in tokens]
+            return tokens
+
+        def increased_quote(image):
+            result = original_footer(image)
+            if image is settled_top:
+                result["draft"] = {**result["draft"], "grain_cost": 3119}
+                result["quote"] = (3119, result["quote"][1])
+            return result
+
+        for method, fake, reason in (
+            ("read", partial_guardians, "wounded roster uses 3.02 of the 3.03 displayed command points"),
+            ("treatment_footer", increased_quote, "Select all quote changed while checking the roster"),
+        ):
+            with self.subTest(reason=reason):
+                after_swipe = iter((bottom, bottom_repeat, faded, settled_top))
+                bot.reset_mock()
+                bot.last_im = all_rows
+                with patch.object(self.reader, method, side_effect=fake):
+                    rejected = driver.observe("heal", None)
+                self.assertEqual(rejected["reason"], reason)
+                self.assertIsNone(driver.prepared)
+                bot.tap.assert_called_once()
+                self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
 
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")
