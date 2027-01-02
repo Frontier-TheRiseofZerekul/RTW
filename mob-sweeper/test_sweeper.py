@@ -1886,7 +1886,8 @@ class SweepTests(unittest.TestCase):
             bot = sweeper.return_value
             bot.run.side_effect = lambda operation: operation()
             bot.survey_maintenance.return_value = 0
-            for flags, expected in ((["--survey-levy"], ("levy", None)),
+            for flags, expected in ((["--survey-heal"], ("heal", None)),
+                                    (["--survey-levy"], ("levy", None)),
                                     (["--return-to-map"], ("map", None)),
                                     (["--survey-recall", "Balin"], ("recall", "Balin"))):
                 with self.subTest(flags=flags):
@@ -1902,7 +1903,7 @@ class SweepTests(unittest.TestCase):
             bot.survey_refill.assert_called_once_with("Dáin Ironfoot", "Guardian")
             with self.assertRaises(SystemExit):
                 s.main(["--survey-levy", "--survey-refill-stock", "Guardian", *options])
-            self.assertEqual(bot.run.call_count, 4)
+            self.assertEqual(bot.run.call_count, 5)
 
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
         actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,

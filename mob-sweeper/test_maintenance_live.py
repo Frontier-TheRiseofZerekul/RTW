@@ -1135,6 +1135,24 @@ class CapturedScreens(unittest.TestCase):
         self.assertTrue(any("31/31" in token for token, _, _ in faded_ocr["tokens"]))
         self.assertTrue(faded_ocr["resolved_names"])
 
+        after_swipe = iter((bottom, bottom_repeat, faded, faded.copy()))
+        bot.reset_mock()
+        bot.last_im = all_rows
+        survey = driver.survey_heal()
+        self.assertEqual(survey["occupancy"], {"used": 3.03, "capacity": 200})
+        self.assertEqual(survey["initial_selection_capacity"],
+                         {"used": "714.36", "selected": "3.03", "capacity": 1000})
+        self.assertEqual(survey["last_selection_capacity"], survey["initial_selection_capacity"])
+        self.assertEqual(survey["initial_quote"], {"grain_cost": 3118, "duration_seconds": 779})
+        self.assertEqual(survey["last_quote"], survey["initial_quote"])
+        self.assertEqual(sum(row["selected"] for row in survey["named_roster"].values()), 293)
+        self.assertEqual((survey["named_command_units"], survey["displayed_command_units"]), (302, "303"))
+        self.assertFalse(survey["roster_matches_occupancy"])
+        self.assertIsNone(driver.prepared)
+        bot.tap.assert_called_once()
+        self.assertIs(bot.tap.call_args.kwargs["verified_frame"], all_rows)
+        self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
+
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")
         bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100)

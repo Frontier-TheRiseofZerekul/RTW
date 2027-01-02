@@ -1050,6 +1050,18 @@ class Reader:
             return None
         return {"grain_cost": cost[0], "duration_seconds": durations[0]}
 
+    def treatment_selector_capacity(self, im):
+        """Read the selected command amount from the draft capacity display."""
+        from maintenance_ui import NUMBER, count
+
+        token = self.read_fixed_line(im, (666, 628, 892, 660), minimum_score=.88, scale=3)
+        points = rf"{NUMBER}(?:\.[0-9]{{1,2}})?"
+        match = re.fullmatch(rf"({points})\s*\+\s*({points})\s*/\s*({NUMBER})", token or "")
+        if match is None:
+            return None
+        return {"used": match[1].replace(",", ""), "selected": match[2].replace(",", ""),
+                "capacity": count(match[3])}
+
     def treatment_footer(self, im):
         """Share one footer read between queue state, draft cost, and action positions."""
         from maintenance_ui import treatment_quote
@@ -4743,7 +4755,7 @@ class Sweeper:
             self.report("maintenance survey needs an observer and no unresolved mutation")
             return 1
         driver = self.maintenance_driver
-        with self.watch_screen(f"observe {kind}", 16):
+        with self.watch_screen(f"observe {kind}", 32 if kind == "heal" else 16):
             if kind == "map":
                 frame = self.shot()
                 if not driver.resume_from_conscript_exit(frame):
@@ -4756,7 +4768,9 @@ class Sweeper:
                     return 0
                 self.report("map recovery stopped; no verified world map or exact Conscript exit")
                 return 1
-            if kind == "levy":
+            if kind == "heal":
+                observation = driver.survey_heal()
+            elif kind == "levy":
                 observation = driver.inspect_levy()
             else:
                 self.home_coordinates = driver.home[1]
@@ -4771,6 +4785,11 @@ class Sweeper:
             self.report(f"{kind} survey stopped; no exact view could be verified")
             return 1
         print(json.dumps(observation, ensure_ascii=True), flush=True)
+        if kind == "heal":
+            with self.watch_screen("leave inspected Apothecary", 12):
+                if not driver.return_to_sweep(self.action_allowed):
+                    self.report("Apothecary survey recorded; map exit could not be verified")
+                    return 1
         self.report(f"{kind} view verified; no maintenance action submitted")
         return 0
 
@@ -5187,6 +5206,8 @@ def main(argv=None):
                        help="Observe one named Outfit without adjusting troops or saving a draft")
     parser.add_argument("--survey-refill-stock", metavar="TROOP",
                         help="Also observe this named Barracks reserve card during the Outfit survey")
+    modes.add_argument("--survey-heal", action="store_true",
+                       help="Read the Apothecary Select All quote and roster without submitting a treatment")
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
     modes.add_argument("--return-to-map", action="store_true",
                        help="Leave an exact unsubmitted Conscript draft and stop once the world map is verified")
@@ -5219,7 +5240,7 @@ def main(argv=None):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
     survey = ("refill" if args.survey_refill is not None else "recall" if args.survey_recall is not None
-              else "levy" if args.survey_levy else "map" if args.return_to_map
+              else "heal" if args.survey_heal else "levy" if args.survey_levy else "map" if args.return_to_map
               else "expired dispatch" if args.recover_expired_dispatch else None)
     if (maintenance_once or survey) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")

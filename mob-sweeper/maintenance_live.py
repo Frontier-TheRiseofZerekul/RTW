@@ -344,6 +344,60 @@ class GameMaintenance:
             return self.observe_speedup()
         return None
 
+    def survey_heal(self):
+        """Observe the Select All preview without preparing or submitting a treatment."""
+        self.prepared = None
+        frame = self.open("Apothecary")
+        if frame is None:
+            return None
+        capacity = self.reader.apothecary_capacity(frame)
+        footer = self.reader.treatment_footer(frame)
+        evidence = {"panel": APOTHECARY, "occupancy": capacity, "active_treatment": footer["active"]}
+        select = footer["buttons"].get("Select all")
+        if not capacity or not capacity["used"] or footer["active"] or select is None:
+            return evidence
+        self.bot.tap(self.point(*select), verified_frame=frame)
+        frame, quote_seen = self.wait_for_selected_treatment()
+        if frame is None:
+            return {**evidence, "reason": "selected rows unreadable" if quote_seen else "Select All quote unreadable"}
+        initial_quote = self.reader.treatment_footer(frame)["draft"]
+        initial_capacity = self.reader.treatment_selector_capacity(frame)
+        displayed_units = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
+        rows = {}
+        named_units = None
+
+        def complete(roster):
+            nonlocal rows, named_units
+            rows = roster
+            named_units = treatment_command_units({name: total for name, (_, total) in rows.items()})
+            return named_units == displayed_units
+
+        result = self.scan_treatment(frame, draft=True, complete=complete)
+        last = self.frame()
+        verified_panel = self.title(last, "Apothecary")
+        return {**evidence, "initial_quote": initial_quote, "initial_selection_capacity": initial_capacity,
+                "last_quote": self.reader.treatment_footer(last)["draft"] if verified_panel else None,
+                "last_selection_capacity": self.reader.treatment_selector_capacity(last) if verified_panel else None,
+                "last_occupancy": self.reader.apothecary_capacity(last) if verified_panel else None,
+                "named_roster": {name: {"selected": chosen, "wounded": total}
+                                 for name, (chosen, total) in rows.items()},
+                "named_command_units": named_units, "displayed_command_units": f"{displayed_units.normalize():f}",
+                "roster_matches_occupancy": result is not None}
+
+    def wait_for_selected_treatment(self):
+        quote_seen = False
+
+        def selected_roster_ready(image):
+            nonlocal quote_seen
+            quote = self.reader.treatment_footer(image)["draft"]
+            if not quote or quote["grain_cost"] <= 0:
+                return False
+            quote_seen = True
+            return self.read_treatment_rows(image, draft=True) is not None
+
+        frame = self.bot.wait_for(selected_roster_ready, limit=4)
+        return frame, quote_seen
+
     def observe_heal(self):
         frame = self.open("Apothecary")
         if frame is None:
@@ -387,17 +441,7 @@ class GameMaintenance:
                 if select is None:
                     return self.defer("treatment draft controls unreadable")
                 self.bot.tap(self.point(*select))
-                quote_seen = False
-
-                def selected_roster_ready(image):
-                    nonlocal quote_seen
-                    quote = self.reader.treatment_footer(image)["draft"]
-                    if not quote or quote["grain_cost"] <= 0:
-                        return False
-                    quote_seen = True
-                    return self.read_treatment_rows(image, draft=True) is not None
-
-                frame = self.bot.wait_for(selected_roster_ready, limit=4)
+                frame, quote_seen = self.wait_for_selected_treatment()
                 if frame is None:
                     missing = "named wounded rows" if quote_seen else "exact treatment quote"
                     return self.defer(f"Select all {missing} unreadable", 180)
