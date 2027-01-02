@@ -14,6 +14,11 @@ LOCAL_TITLES = frozenset(("Army", "Apothecary", "Barracks", "Conscript", "Gold L
 LOCAL_BACK_SCENES = frozenset(title.lower() for title in LOCAL_TITLES - {"Conscript"}) | {"settlement"}
 MODAL_TITLES = frozenset(("Tip", "Confirm", "Confirmation", "Connection Lost", "Network Error", "Notice"))
 
+# These are settled parent screens with ordinary Back controls. Draft, confirm,
+# and unknown screens never supply an exit while a receipt is outstanding.
+PENDING_MAINTENANCE_BACK = {"training": "barracks", "heal": "apothecary", "owned_speedup": "apothecary",
+                            "refill": "army", "levy": "gold levy"}
+
 
 PARENT_SCREENS = {
     "search": {"map"},

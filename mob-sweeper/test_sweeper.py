@@ -741,6 +741,59 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.recover_native_map(frame))
         self.assertEqual(self.device.taps, [])
 
+    def test_pending_training_can_use_verified_back_edges_without_replaying_the_submission(self):
+        from maintenance_live import GameMaintenance
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
+
+        slot = ("training", "upper_left")
+        s.write_json("plan.json", {**PLAN, "session_id": "initial", "training": MAINTENANCE_PLAN["training"]})
+        self.bot.reload()
+        submit = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: None})
+        self.assertEqual(self.bot.maintenance.step("training", self.bot.plan, self.bot.revision, submit,
+                                                   self.bot.action_allowed, subject=slot[1]),
+                         "pending maintenance has no exact receipt")
+        pending = self.bot.maintenance.pending
+        back = (.04, .04)
+        views = {
+            "barracks": s.NavigationView("barracks", "back", back),
+            "settlement": s.NavigationView("settlement", "back", back),
+            "map": s.NavigationView("map"),
+            "dialog": s.NavigationView("blocked modal"),
+            "draft": s.NavigationView("conscript exit", "discard draft", (.61, .7)),
+            "other building": s.NavigationView("apothecary", "back", back),
+        }
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = {"barracks": "settlement", "settlement": "map"}[self.device.frame]
+
+        self.device.tap = tap
+        driver = GameMaintenance(self.bot, s.pt, back)
+        driver.opened = "Barracks"
+        driver.title = lambda frame, label: frame == label.lower()
+        driver.settlement = Mock(return_value=False)
+        for screen in ("dialog", "draft", "other building"):
+            with self.subTest(screen=screen):
+                self.device.frame = screen
+                self.bot.shot()
+                self.assertFalse(driver.recover_to_sweep())
+                self.assertEqual(self.device.taps, [])
+        self.device.frame = "settlement"
+        self.bot.maintenance.data["pending"] = {**pending, "binding": ["different", "game", 0]}
+        self.bot.shot()
+        self.assertFalse(driver.recover_to_sweep())
+        self.assertEqual(self.device.taps, [])
+        self.bot.maintenance.data["pending"] = pending
+        self.device.frame = "barracks"
+        self.bot.shot()
+        self.assertTrue(driver.return_to_sweep(self.bot.action_allowed))
+        self.assertEqual((self.device.frame, self.device.taps), ("map", [back, back]))
+        self.assertEqual(self.bot.maintenance.pending, pending)
+        self.assertEqual(read_object(s.P("maintenance_receipts.json"), {})["pending"], pending)
+        self.assertEqual(submit.inputs, [slot])
+
     def test_native_recovery_observes_the_parent_after_a_slow_transition(self):
         from navigation import NavigationView
 

@@ -34,7 +34,7 @@ import cv2, numpy as np
 from decision_evidence import MAX_EXAMINED_REGIONS
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, return_job_identity
-from navigation import (LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
+from navigation import (PENDING_MAINTENANCE_BACK, LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
                         recognized_recovery_transition)
 from overnight_telemetry import telemetry_lines
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, REWARDS, VERIFIED_DIFFICULTIES, available_commands,
@@ -2964,8 +2964,14 @@ class Sweeper:
                     self.navigation_edge = None
                     self.observe_scene(frame, current.screen)
                     return frame
-                if self.journal["pending"] is not None or self.maintenance.pending is not None:
+                if self.journal["pending"] is not None:
                     return None
+                pending = self.maintenance.pending
+                if pending is not None:
+                    parent = PENDING_MAINTENANCE_BACK.get(pending.get("kind"))
+                    if (parent is None or pending.get("binding") != self.binding or current.action != "back"
+                            or current.point is None or current.screen not in {"settlement", parent}):
+                        return None
                 if self.navigation_edge is not None or current.screen == "blocked modal":
                     # The previous Back/Close may still be taking effect. A fresh observation
                     # can settle it; a second input against the old screen cannot.

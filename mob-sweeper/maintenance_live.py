@@ -753,8 +753,7 @@ class GameMaintenance:
         check_control()
         if self.opened == "return speedup offer":
             return self.restore_after_recall_survey()
-        if (getattr(type(self.bot), "recover_native_map", None) is not None
-                and self.bot.journal["pending"] is None and self.bot.maintenance.pending is None):
+        if getattr(type(self.bot), "recover_native_map", None) is not None:
             return self.recover_to_sweep()
         frame = self.frame()
         if self.opened is None:
