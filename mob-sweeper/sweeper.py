@@ -5607,9 +5607,14 @@ class Sweeper:
     def observe_forts_when_idle(self):
         """Survey the native list and a nearby owned fort without moving an army."""
         if (not self.plan.get("forts", {}).get("enabled") or not self.observer
-                or self.journal["pending"] is not None or self.maintenance.pending is not None
-                or (self.fort_catalog and self.fort_catalog["revision"] == self.revision)):
+                or self.journal["pending"] is not None or self.maintenance.pending is not None):
             return False
+        catalog = self.fort_catalog
+        surveys = []
+        if catalog and catalog["revision"] == self.revision:
+            if not self.unsurveyed_owned_forts(catalog):
+                return False
+            surveys = catalog.get("surveys", [])
         if self.deferred_maintenance_at(12) is not None:
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
@@ -5620,7 +5625,8 @@ class Sweeper:
             entry = self.r.land_overview_entry(frame)
             if entry is None:
                 return False
-            self.fort_catalog = {"revision": self.revision, "at": self.now(), "state": "opening native land list"}
+            self.fort_catalog = {"revision": self.revision, "at": self.now(), "state": "opening native land list",
+                                 "surveys": surveys}
             self.tap(entry, verified_frame=frame)
             page = self.wait_for(self.r.land_overview_title, limit=4)
             if self.is_current_frame(page):
@@ -5671,22 +5677,29 @@ class Sweeper:
             return frame
         return None
 
-    def survey_owned_fort_origin(self, page):
+    def unsurveyed_owned_forts(self, catalog):
         from forts import configured_coordinates
 
         settings = self.plan["forts"]
-        preferred_bases = configured_coordinates(settings.get("preferred", []), "forts.preferred")
-        preferred = {base: order for order, base in enumerate(preferred_bases)}
         excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
+        seen = {tuple(survey["base"]) for survey in catalog.get("surveys", ())}
+        return [row for row in catalog.get("visible_forts", ()) if row["access"] == "owned"
+                and row["base"] != self.local_home and row["base"] not in excluded and row["base"] not in seen]
+
+    def survey_owned_fort_origin(self, page):
+        from forts import configured_coordinates
+
+        preferred_bases = configured_coordinates(self.plan["forts"].get("preferred", []), "forts.preferred")
+        preferred = {base: order for order, base in enumerate(preferred_bases)}
         home = self.local_home
-        available = [row for row in self.fort_catalog["visible_forts"] if row["access"] == "owned"
-                     and row["base"] != home and row["base"] not in excluded and self.local_scope_allows(row["base"])]
+        available = self.unsurveyed_owned_forts(self.fort_catalog)
         if not available or self.deferred_maintenance_at(10) is not None:
             return False
         row = min(available, key=lambda item: (preferred.get(item["base"], len(preferred)),
                                               (item["base"][0] - home[0]) ** 2 + (item["base"][1] - home[1]) ** 2))
         survey = {"base": row["base"], "state": "native fort map location unverified"}
         self.fort_catalog["survey"] = survey
+        self.fort_catalog["surveys"].append(survey)
         frame = self.focus_owned_fort(page, row["base"])
         if self.is_current_frame(frame):
             panel = self.open_search_panel(frame)

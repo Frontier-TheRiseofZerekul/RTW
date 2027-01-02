@@ -323,6 +323,49 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort search count verified")
         self.assertIsNone(self.bot.journal["pending"])
 
+    def test_fort_survey_visits_a_distinct_owned_base_even_outside_the_home_search_radius(self):
+        self.bot.observer = Mock()
+        self.bot.report = Mock()
+        self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.bot.plan["forts"] = {"enabled": True}
+        near, far = (319, 480), (390, 480)
+        entry = (0.55, 0.08)
+        destinations = {(0.64, 0.42): near, (0.66, 0.42): far}
+        self.bot.to_map = lambda: self.bot.shot()
+        self.device.frame = "map"
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+        self.reader.land_overview_entry = Mock(return_value=entry)
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+        self.reader.owned_fort_catalog = Mock(return_value={"count": 2, "complete": True, "visible_forts": [
+            {"name": "Nearby", "base": near, "point": (0.64, 0.42), "access": "owned"},
+            {"name": "Distant", "base": far, "point": (0.66, 0.42), "access": "owned"},
+        ]})
+        origin = FIXTURE_HOME
+
+        def tap(x, y):
+            nonlocal origin
+            self.device.taps.append((x, y))
+            if (x, y) == entry:
+                self.device.frame = "owned forts"
+            elif (x, y) in destinations:
+                origin = destinations[x, y]
+                self.device.frame = "map"
+            else:
+                self.assertEqual((x, y), s.GO)
+                self.device.frame = "result"
+
+        self.reader.panel = lambda frame: (45, origin, 0, 0) if frame == "result" else (45, origin, None, None)
+        self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
+        self.device.tap = tap
+        self.assertTrue(self.bot.observe_forts_when_idle())
+        self.device.frame = "map"
+        self.assertTrue(self.bot.observe_forts_when_idle())
+        self.assertFalse(self.bot.observe_forts_when_idle())
+        self.assertEqual(self.device.taps, [entry, (0.64, 0.42), s.GO, entry, (0.66, 0.42), s.GO])
+        self.assertEqual([row["base"] for row in self.bot.fort_catalog["surveys"]], [near, far])
+        self.assertIsNone(self.bot.journal["pending"])
+
     def test_owned_fort_focus_requires_one_fresh_authorized_catalog_entry(self):
         self.bot.local_owner, self.bot.local_home = "Owner", FIXTURE_HOME
         self.reader.owned_fort_catalog = Mock()
