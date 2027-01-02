@@ -199,6 +199,13 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(read_object(s.P("report.json"), {})["decision_evidence"]["latest"]["heal-refused"]["status"],
                          "saved")
 
+    def test_unpaired_conscript_selector_preserves_refusal_evidence(self):
+        self.bot.retain_decision_evidence = Mock()
+        reason = "Conscript selector could not be paired with the troop's exact Barracks stock"
+        self.bot.observe_maintenance("training", "upper_left", reason)
+        self.bot.retain_decision_evidence.assert_called_once_with(
+            "training-refused", reason, kind="training", subject="upper_left", pending=None)
+
     def test_preview_or_unknown_ack_does_not_count_as_sent(self):
         self.assertEqual(self.commit(), "pending")
         self.assertEqual(self.device.taps, [s.SEND])
@@ -1072,7 +1079,7 @@ class SweepTests(unittest.TestCase):
         self.bot.select_order = Mock(side_effect=AssertionError("unsafe target must not open an army row"))
         self.bot.leave_army_search = Mock()
 
-        self.assertEqual(self.bot.try_send(MOB), "skip")
+        self.assertEqual(self.bot.try_send(MOB), "defender over limit")
         self.assertEqual(self.device.taps, [s.SWEEP])
         self.bot.leave_army_search.assert_called_once_with("armies")
         self.bot.select_order.assert_not_called()
@@ -1087,7 +1094,7 @@ class SweepTests(unittest.TestCase):
         self.bot.select_order = Mock(return_value="armies")
         self.bot.leave_army_search = Mock()
 
-        self.assertEqual(self.bot.try_send(MOB), "skip")
+        self.assertEqual(self.bot.try_send(MOB), "defender over limit")
         self.assertEqual(self.device.taps, [s.SWEEP])
         self.bot.select_order.assert_called_once()
         self.bot.leave_army_search.assert_called_once_with("armies")
@@ -1108,6 +1115,12 @@ class SweepTests(unittest.TestCase):
                 self.bot.check_dwell()
 
     def test_search_continues_in_a_new_verified_scope_and_cannot_loop_back_to_the_old_one(self):
+        self.assert_search_scope_continuation(None, 45, 45)
+
+    def test_over_limit_defender_prioritizes_a_lower_query_in_a_new_verified_scope(self):
+        self.assert_search_scope_continuation(45, 44, 40)
+
+    def assert_search_scope_continuation(self, rejected_level, next_upper, next_level):
         s.write_json("plan.json", {**PLAN, "local_search_radius": 40})
         self.bot.reload()
         self.bot.local_home = FIXTURE_HOME
@@ -1115,13 +1128,14 @@ class SweepTests(unittest.TestCase):
         self.reader.screen = lambda frame: "search"
         self.reader.panel = lambda frame: frame
         first = (45, FIXTURE_HOME, 1, 9)
-        next_scope = (45, (306, 471), 1, 4)
+        recentered = (45, (306, 471), 1, 4)
+        next_scope = (next_level, recentered[1], 1, 4)
         visited_scopes, seen_targets = [], []
 
         def query(anchor, upper):
             visited_scopes.append((anchor, upper))
             self.bot.search_result = first if len(visited_scopes) == 1 else next_scope
-            return 45, self.bot.search_result[3]
+            return self.bot.search_result[0], self.bot.search_result[3]
 
         def candidates(anchor, scope, visited):
             seen_targets.append(visited)
@@ -1129,7 +1143,9 @@ class SweepTests(unittest.TestCase):
             self.assertNotIn(target[1], visited)
             visited.add(target[1])
             yield target
-            self.device.frame = next_scope if scope == first else first
+            if scope == first:
+                self.bot.search_power_rejected_level = rejected_level
+            self.device.frame = recentered if scope == first else first
             self.bot.shot()
             self.bot.search_cursor_issue = "native scope changed"
             return "native scope changed; prior results unexamined"
@@ -1137,12 +1153,12 @@ class SweepTests(unittest.TestCase):
         self.bot.probe = query
         self.bot.search_candidates = candidates
         self.assertEqual(list(self.bot.find(45)), [MOB, (40, (121, 340), "Marshal")])
-        self.assertEqual(visited_scopes, [("current", 45), ("current", 45)])
+        self.assertEqual(visited_scopes, [("current", 45), ("current", next_upper)])
         self.assertIs(seen_targets[0], seen_targets[1])
         self.assertIn("prior results unexamined", self.bot.search_issue)
         self.assertEqual(self.device.taps, [])
 
-    def test_disabled_difficulty_filter_accepts_only_an_otherwise_exact_safe_quote(self):
+    def test_disabled_difficulty_filter_overrides_label_ceiling_and_ratio_for_exact_order(self):
         safety = {"difficulty_filter_enabled": False, "max_defender_power": 60_000,
                   "min_power_percent_of_defender": 105}
         s.write_json("plan.json", {**PLAN, "safety": safety})
@@ -1150,18 +1166,27 @@ class SweepTests(unittest.TestCase):
         self.reader.row = {**ROW, "troop_count": 1000}
         self.reader.difficulty_evidence = lambda frame: (None, True)
         self.reader.encounter_difficulty = lambda frame: None
-        self.reader.target_power = lambda frame: 65_000
-        frame = self.bot.shot()
-        self.assertEqual(self.bot.commit_dispatch(frame, MOB, "Isildur", 279), "skip")
+        self.reader.target_power = lambda frame: 89_800
+        self.reader.target = (40, [121, 340])
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), MOB, "Isildur", 279), "error")
+        self.reader.target = (40, [120, 340])
+        self.reader.order_data = (True, 279, 160)
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), MOB, "Isildur", 279), "error")
+        self.reader.order_data = (True, 279, 20)
         self.assertEqual(self.device.taps, [])
-        self.reader.target_power = lambda frame: 51_810
+        frame = self.bot.shot()
         self.assertIs(self.bot.select_order(frame, "Isildur", MOB), frame)
-        self.assertEqual(self.bot.commit_dispatch(frame, MOB, "Isildur", 279), "pending")
-        self.assertEqual(self.device.taps, [s.SEND])
-        self.assertIsNone(self.journal()["pending"]["difficulty"])
-        self.assertEqual(self.journal()["pending"]["difficulty_status"], "disputed")
-        with self.assertRaisesRegex(ValueError, "requires defender power"):
-            validate_plan({**PLAN, "safety": {"difficulty_filter_enabled": False}})
+        self.device.frame = "map"
+        self.bot.shot()
+        self.assertEqual(self.bot.try_send(MOB), "pending")
+        self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
+        order = self.journal()["pending"]
+        self.assertIsNone(order["difficulty"])
+        self.assertEqual(order["difficulty_status"], "disputed")
+        self.assertFalse(order["difficulty_filter_enabled"])
+        self.assertEqual(order["defender_power"], 89_800)
+        self.assertFalse(validate_plan({**PLAN, "safety": {"difficulty_filter_enabled": False}})
+                         ["safety"]["difficulty_filter_enabled"])
 
     def test_local_start_refuses_map_navigation_while_order_footer_is_visible(self):
         self.device.frame = "map"
@@ -1217,6 +1242,23 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.open_search(40), 40)
         self.assertEqual(self.bot.wait_for.call_count, 2)
         self.assertEqual(self.device.taps, [s.SEARCH, s.MOBS, s.PLUS])
+
+    def test_search_ceiling_accepts_fresh_unchanged_native_level_at_same_origin(self):
+        start = (45, FIXTURE_HOME, None, None)
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.device.frame = start
+        frame = self.bot.shot()
+
+        def unchanged(predicate, limit):
+            self.assertFalse(predicate(self.bot.shot()))
+            return None
+
+        self.bot.wait_for = unchanged
+        self.assertEqual(self.bot.set_search_level(frame, 50), 45)
+        self.device.frame = (45, (316, 480), None, None)
+        self.assertIsNone(self.bot.set_search_level(frame, 50))
+        self.assertEqual(self.device.taps, [s.PLUS, s.PLUS])
 
     def test_fast_search_screen_requires_both_exact_caption_and_scope(self):
         reader = object.__new__(s.Reader)

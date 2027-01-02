@@ -101,9 +101,9 @@ def check_policy(plan, check_sweep_rule):
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
         safety = plan.get("safety", {})
-        current_army = {"max_defender_power", "min_power_percent_of_defender"}
-        if difficulty_filter_enabled(plan):
-            current_army.add("allowed_difficulties")
+        current_army = {"max_defender_power", "min_power_percent_of_defender", "allowed_difficulties"}
+        if not difficulty_filter_enabled(plan):
+            current_army.clear()
         if (not isinstance(safety, dict)
                 or not (required <= safety.keys() or (current_army <= safety.keys() and "min_troops" in auto))):
             raise ValueError("auto_fill requires exact historical risk limits or current troop, difficulty and power limits")
@@ -136,8 +136,6 @@ def check_policy(plan, check_sweep_rule):
                     "max_session_losses", "max_defender_power", "min_power_percent_of_defender",
                     "allowed_difficulties", "difficulty_filter_enabled"}, "safety")
     enabled(difficulty_filter_enabled(plan), "difficulty_filter_enabled")
-    if not difficulty_filter_enabled(plan) and not {"max_defender_power", "min_power_percent_of_defender"} <= safety.keys():
-        raise ValueError("disabling the difficulty filter requires defender power and current army ratio limits")
     for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
                          ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000),
                          ("max_defender_power", 1_000_000_000)):
@@ -280,12 +278,12 @@ def comparable_reports(receipts, row, mob, defender_power):
             and row.get("level") is not None and battle.get("commander_level") == row["level"]]
 
 
-def historical_gate(criteria, comparable, mob, defender_power, remaining_losses):
+def historical_gate(criteria, comparable, mob, defender_power, remaining_losses, *, enforce_power_limit=True):
     if not criteria:
         return ""
     if type(defender_power) is not int or defender_power <= 0 or not mob[2].strip():
         return "target stats unreadable"
-    if defender_power > criteria.get("max_defender_power", float("inf")):
+    if enforce_power_limit and defender_power > criteria.get("max_defender_power", float("inf")):
         return "defender exceeds power limit"
     if not ({"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"} & criteria.keys()):
         return ""

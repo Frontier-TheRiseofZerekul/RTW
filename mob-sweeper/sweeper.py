@@ -1545,6 +1545,7 @@ class Sweeper:
         self.search_probe_empty = False
         self.search_issue = None
         self.search_cursor_issue = None
+        self.search_power_rejected_level = None
         self.search_observed_empty = False
         self.search_observed_results = False
         self.search_remaining = None
@@ -1767,7 +1768,8 @@ class Sweeper:
         else:
             self.observe_event("maintenance_observation", reason=reason)
             if self.maintenance.pending or any(detail in reason for detail in (
-                    "unreadable", "could not be verified", "unavailable", "outside plan limits", "differs", "quote changed",
+                    "unreadable", "could not be verified", "could not be paired", "unavailable",
+                    "outside plan limits", "differs", "quote changed",
                     "wounded roster uses")):
                 slot = f"{kind}-refused" if kind in ("heal", "training") else "maintenance-refused"
                 self.retain_decision_evidence(slot, reason, kind=kind, subject=subject,
@@ -2259,7 +2261,7 @@ class Sweeper:
         return panel
 
     def set_search_level(self, im, requested):
-        level = self.r.panel(im)[0]
+        level, origin, _, _ = self.r.panel(im)
         if requested is None:
             self.swipe(SL_LEFT, SL_RIGHT)
         elif level is not None and level < requested:
@@ -2268,6 +2270,10 @@ class Sweeper:
             adjusted = self.wait_for(lambda frame: self.is_search_screen(frame)
                                      and self.r.panel(frame)[0] not in (None, level), limit=2.5)
             if adjusted is None:
+                frame = self.last_im
+                if (origin is not None and self.is_current_frame(frame) and self.is_search_screen(frame)
+                        and self.r.panel(frame)[:2] == (level, origin)):
+                    return level
                 return None
             adjusted_level = self.r.panel(adjusted)[0]
             if adjusted_level >= requested:
@@ -2684,11 +2690,12 @@ class Sweeper:
         retry = self.cfg["empty_spot_retry_minutes"] * 60
         top, tried = allowed_max, set()
         examined_scopes = set()
+        tried_lower_scope = False
         compare_limit = max(1, int(self.cfg["spots_to_compare"]))
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
         spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
-        queue = list(spots)
+        queue = [(anchor, top) for anchor in spots]
         while queue or best:
             if self.scheduled_work_due() or self.cap_reason():
                 return
@@ -2701,12 +2708,12 @@ class Sweeper:
                     self.record_search_probe_failure()
                     continue
             else:
-                a = queue.pop(0)
+                a, upper = queue.pop(0)
                 with self.watch_screen("mob search", 27):
-                    got = self.probe(a, top)
+                    got = self.probe(a, upper)
                     if got is None and a == "current" and self.search_probe_empty:
                         self.search_observed_empty = True
-                        got = self.probe_nearby_after_empty(top)
+                        got = self.probe_nearby_after_empty(upper)
                 looked += 1
                 if got:
                     self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")
@@ -2735,10 +2742,15 @@ class Sweeper:
                         level, origin, _, _ = self.r.panel(frame)
                         if (level is not None and self.low <= level <= top and self.local_scope_allows(origin)
                                 and (level, origin) not in examined_scopes):
-                            self.log(f"{issue}; continuing in a new verified search scope")
-                            self.search_issue = None
+                            upper = top
+                            rejected = self.search_power_rejected_level
+                            if not tried_lower_scope and rejected is not None and self.low < rejected <= level:
+                                upper = rejected - 1
+                                tried_lower_scope = True
+                            self.log(f"{issue}; continuing at {origin} with a search ceiling of {upper}")
+                            self.search_issue = f"{issue}; the previous result list was not exhausted"
                             self.search_cursor_issue = None
-                            queue.insert(0, "current")
+                            queue.insert(0, ("current", upper))
                             continue
                     return
 
@@ -2831,10 +2843,11 @@ class Sweeper:
         if reason:
             return reason, None
         safety = self.plan.get("safety", {})
+        enforce_difficulty = difficulty_filter_enabled(self.plan)
         if not encounter_allowed(self.plan, row["name"], difficulty):
             return "encounter difficulty unreadable or disallowed", None
         power_ratio = safety.get("min_power_percent_of_defender")
-        if power_ratio is not None and (type(defender_power) is not int or defender_power <= 0
+        if enforce_difficulty and power_ratio is not None and (type(defender_power) is not int or defender_power <= 0
                                         or type(row["power"]) is not int
                                         or 100 * row["power"] < power_ratio * defender_power):
             return "current army power below the configured defender ratio", None
@@ -2846,7 +2859,8 @@ class Sweeper:
             remaining = safety["max_session_losses"] - loss_counts["known_total"] - reserved
         history = [battle for battle in self.journal["receipts"] if battle["binding"] == self.binding]
         comparable = comparable_reports(history, row, mob, defender_power)
-        reason = historical_gate(safety, comparable, mob, defender_power, remaining)
+        reason = historical_gate(safety, comparable, mob, defender_power, remaining,
+                                 enforce_power_limit=enforce_difficulty)
         scoring = self.plan.get("scoring")
         if reason or not scoring:
             return reason, None
@@ -2960,14 +2974,15 @@ class Sweeper:
         if im is None:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
             return "unreadable"
-        defense_limit = self.plan.get("safety", {}).get("max_defender_power")
+        defense_limit = (self.plan.get("safety", {}).get("max_defender_power")
+                         if difficulty_filter_enabled(self.plan) else None)
         if (defense_limit is not None and self.is_current_frame(im)
                 and self.r.sweep_target(im) == (mob[0], list(mob[1]))):
             defense = self.r.target_power(im)
             if type(defense) is int and defense > defense_limit:
                 self.log(f"Sweep skipped at {mob[1]}: defender power {defense:,} exceeds {defense_limit:,}")
                 self.leave_army_search(im)
-                return "skip"
+                return "defender over limit"
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         refill_candidates = []
         refill_due = False
@@ -3049,7 +3064,7 @@ class Sweeper:
                     if defense_limit is not None and type(power) is int and power > defense_limit:
                         self.log(f"Sweep skipped at {mob[1]}: defender power {power:,} exceeds {defense_limit:,}")
                         self.leave_army_search(im)
-                        return "skip"
+                        return "defender over limit"
                     difficulty = self.r.encounter_difficulty(im)
                     why, score = self.matchup(row, mob, power, cost, secs, difficulty)
                     if why:
@@ -3428,7 +3443,7 @@ class Sweeper:
         if banner_disputed and require_difficulty:
             self.log("Dispatch skipped: the two difficulty readers disagree")
             return "error"
-        if (difficulty is None and require_difficulty) or defender_power is None:
+        if (difficulty is None and require_difficulty) or type(defender_power) is not int or defender_power <= 0:
             self.log("Dispatch skipped: full quote is unreadable")
             return "skip"
         conflicts = self.quote_disagreements(im, (level, list(coordinates)), row["stamina"], seconds, cost,
@@ -3486,6 +3501,7 @@ class Sweeper:
                   "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
                   "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
+                  "difficulty_filter_enabled": require_difficulty,
                   "difficulty_status": "disputed" if banner_disputed else "unreadable" if difficulty is None else "read",
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
@@ -3501,6 +3517,9 @@ class Sweeper:
                 self.retain_decision_evidence("dispatch-submitted", "dispatch attempted; outcome unverified",
                                               input_id=self.input_awaiting_capture, order=intent)
         # Any device timeout or unfamiliar screen leaves the intent pending.
+        if not require_difficulty:
+            self.log(f"Difficulty override on for {row['name']} at {coordinates}: "
+                     f"army {row['power']:,}, defender {defender_power:,}")
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
 
@@ -4505,6 +4524,7 @@ class Sweeper:
                     return
         self.search_issue = None
         self.search_remaining = None
+        self.search_power_rejected_level = None
         self.search_observed_empty = self.search_observed_results = False
         orders_unverified = False
         self.report("looking for a mob")
@@ -4566,7 +4586,10 @@ class Sweeper:
                 self.hold(mob)
                 return
             orders_unverified |= outcome in ("unreadable", "error")
-            self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
+            if outcome == "defender over limit":
+                self.search_power_rejected_level = mob[0]
+            cooldowns = {"range": 7200, "far": 3600, "skip": 120, "defender over limit": 120}
+            self.used[mob[1]] = self.now() + cooldowns.get(outcome, 60)
             self.mark_idle(True)
             self.report()
         self.save_search()

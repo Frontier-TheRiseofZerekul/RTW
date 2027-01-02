@@ -53,7 +53,7 @@ PAGES = {
     },
     "Risk & rewards": {
         "safety": {
-            "difficulty_filter_enabled": ("Require a verified difficulty label", "bool"),
+            "difficulty_filter_enabled": ("Apply difficulty and defender-power limits", "bool"),
             "allowed_difficulties": ("Allowed difficulty labels", "difficulty"),
             "min_verified_battles": ("Minimum comparable battles", "int"),
             "min_supported_win_percent": ("Minimum supported win rate (%)", "int"),
@@ -164,7 +164,7 @@ TOOLTIPS = {
     "max_total_commanders": "Automatic fill needs a session ID and either a positive whole number or Unlimited. A numeric limit reserves places for named commanders.",
     "max_concurrent": "Default allows one march. Enter a positive whole number or choose Unlimited to use eligible game slots. Every march still requires verification.",
     "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
-    "difficulty_filter_enabled": "On by default. Turning it off requires a defender power limit and a current army power ratio.",
+    "difficulty_filter_enabled": "On by default. Turning it off overrides the difficulty label, defender-power ceiling, and army-to-defender power ratio.",
     "allowed_difficulties": "Only Evenly matched has been qualified. With the filter enabled, unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
