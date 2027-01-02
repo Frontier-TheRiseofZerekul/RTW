@@ -3355,7 +3355,7 @@ class Sweeper:
             return None
         return self.set_search_level(im, requested)
 
-    def open_local_search(self, level, *, home, owner, known_land=()):
+    def open_local_search(self, level, *, home, owner, known_land=(), reanchor=False):
         """Admit a visible local search without using its origin as a settlement identity."""
         self.local_search_issue = None
         frame = self.last_im if self.frame_current else self.shot()
@@ -3402,9 +3402,23 @@ class Sweeper:
         panel = self.r.panel(frame)
         actual_level, origin, _, _ = panel
         radius = self.plan.get("local_search_radius", 0)
-        in_scope = origin is not None and (origin[0] - home[0]) ** 2 + (origin[1] - home[1]) ** 2 <= radius ** 2
+        def in_scope(point):
+            return point is not None and (point[0] - home[0]) ** 2 + (point[1] - home[1]) ** 2 <= radius ** 2
+
+        if reanchor and actual_level is not None and origin is not None and not in_scope(origin):
+            self.log(f"Native Mobs search is at {origin}; returning to the configured settlement at {home}")
+            with self.watch_screen("reanchor out-of-scope local search", 16, independent=True):
+                if not self.go_anchor("home", frame=frame, owner=owner, expected_home=home):
+                    self.local_search_issue = "local search startup could not verify the settlement after leaving a distant scope"
+                    return None
+                frame = self.open_search_panel(self.last_im)
+                if not self.is_current_frame(frame):
+                    self.local_search_issue = "local search startup could not verify a fresh Mobs panel at the settlement"
+                    return None
+                panel = self.r.panel(frame)
+                actual_level, origin, _, _ = panel
         minimum = min((rule["min_level"] for rule in self.rules()), default=level)
-        if actual_level is None or not minimum <= actual_level <= level or not in_scope:
+        if actual_level is None or not minimum <= actual_level <= level or not in_scope(origin):
             self.local_search_issue = (f"native search shows level {actual_level} at {origin}; "
                                        f"expected levels {minimum}–{level} within {radius} map units of {home}")
             return None
@@ -6601,7 +6615,7 @@ class Sweeper:
                     opened = self.open_home_search(upper)
                     issue = self.home_search_issue
                 else:
-                    opened = self.open_local_search(upper, home=self.local_home, owner=self.local_owner)
+                    opened = self.open_local_search(upper, home=self.local_home, owner=self.local_owner, reanchor=True)
                     issue = self.local_search_issue
                 if opened is None:
                     reason = issue or "home search origin could not be verified"
@@ -7399,12 +7413,12 @@ class Sweeper:
         if pending_maintenance:
             self.local_home = home
             return self.run_continuous()
+        self.local_home = home
         upper = max(rule["max_level"] for rule in self.rules())
         with self.watch_screen("local Mobs search startup", 16):
-            if self.open_local_search(upper, home=home, owner=owner) is None:
+            if self.open_local_search(upper, home=home, owner=owner, reanchor=True) is None:
                 self.report(self.local_search_issue)
                 return 1
-        self.local_home = home
         return self.run_continuous()
 
 

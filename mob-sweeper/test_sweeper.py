@@ -2215,6 +2215,46 @@ class SweepTests(unittest.TestCase):
                 self.bot.open_search_panel.assert_not_called()
                 self.assertEqual(self.device.taps, [])
 
+    def test_local_runner_reanchors_far_native_search_before_starting_sweeps(self):
+        s.write_json("plan.json", {**PLAN, "local_search_radius": 40})
+        self.bot.reload()
+        far = (45, (846, 729), None, None)
+        near = (45, FIXTURE_HOME, None, None)
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search" if isinstance(frame, tuple) else "map"
+        self.bot.run_continuous = Mock(return_value=0)
+        self.bot.report = Mock()
+
+        def verify_home(anchor, *, frame, owner, expected_home):
+            self.assertEqual((anchor, frame, owner, expected_home), ("home", far, "Owner", FIXTURE_HOME))
+            self.device.frame = "verified home"
+            self.bot.shot()
+            return True
+
+        def reopen_search(frame):
+            self.assertEqual(frame, "verified home")
+            self.device.frame = fresh_panel
+            return self.bot.shot()
+
+        self.bot.go_anchor = Mock(side_effect=verify_home)
+        self.bot.open_search_panel = Mock(side_effect=reopen_search)
+        for home_verified, fresh_panel, expected in ((True, near, 0), (True, far, 1), (False, near, 1)):
+            with self.subTest(home_verified=home_verified, fresh_panel=fresh_panel):
+                self.device.frame = far
+                self.bot.shot()
+                self.bot.home_coordinates = None
+                self.bot.go_anchor.reset_mock()
+                self.bot.open_search_panel.reset_mock()
+                self.bot.run_continuous.reset_mock()
+                self.bot.go_anchor.side_effect = verify_home if home_verified else lambda *a, **kw: False
+
+                self.assertEqual(self.bot.run_local("Owner", FIXTURE_HOME), expected)
+                self.bot.go_anchor.assert_called_once()
+                self.assertEqual(self.bot.open_search_panel.call_count, int(home_verified))
+                self.assertEqual(self.bot.run_continuous.call_count, int(expected == 0))
+                self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if expected == 0 else None)
+                self.assertIsNone(self.bot.journal["pending"])
+
     def test_local_start_opens_search_only_from_verified_map_states(self):
         s.write_json("plan.json", {**PLAN, "local_search_radius": 15})
         self.bot.reload()
