@@ -113,9 +113,19 @@ class EmptyOutfitArmyCapture(unittest.TestCase):
         driver = GameMaintenance(Mock(r=reader, last_im=frame, frame_current=True, last_frame_at=100, plan=plan),
                                  pt, pt(80, 55))
         driver.select_refill_army = Mock(return_value=frame)
+        stock = {"positioned_labels": ["Fixture troop"], "visible_reserves": {"Fixture troop": 0},
+                 "command_cost_hundredths": {}}
+        driver.open_selected_outfit = Mock(return_value=(frame, stock))
+        driver.close_verified_outfit = Mock(return_value=frame)
         result = driver.observe_native_refill(commander)
-        self.assertEqual(result["reason"], "selected army has zero troops; exact Outfit needed")
+        self.assertEqual(result["reason"], "existing formation reserves unavailable; needs exact Outfit")
         self.assertIsNone(driver.prepared)
+        driver.bot.tap.assert_not_called()
+        stock["visible_reserves"]["Fixture troop"] = 250
+        result = driver.observe_native_refill(commander)
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["troop_count"], 0)
+        self.assertEqual(driver.prepared[1]["formations_before"], 1)
         driver.bot.tap.assert_not_called()
 
 

@@ -1518,7 +1518,7 @@ class Reader:
             troop_count, formations = sum(counts), len(counts)
         else:
             rows = [row for row in self.armies(im) if normalized(row["name"]) == normalized(header)]
-            if len(rows) != 1 or type(rows[0]["troop_count"]) is not int:
+            if len(rows) != 1 or type(rows[0]["troop_count"]) is not int or rows[0]["troop_count"] == 0:
                 return None
             troop_count = rows[0]["troop_count"]
             if not tokens:

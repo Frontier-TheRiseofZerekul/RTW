@@ -279,6 +279,24 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.journal().totals("test")["refill_units"], 99)
         self.assertEqual(driver.inputs, ["refill"])
 
+    def test_native_auto_refills_zero_troops_when_an_original_slot_and_control_are_verified(self):
+        commander = "Fixture Commander"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
+        before = {"native": True, "ready": True, "in_town": True, "commander": commander,
+                  "capacity": 72, "command_used": 0, "troop_count": 0, "formations": 1,
+                  "native_control_verified": True}
+        self.assertIsNone(proposal("refill", plan, {**before, "formations": 0}, empty_totals()))
+        self.assertIsNone(proposal("refill", plan, {**before, "native_control_verified": False}, empty_totals()))
+        driver = FixtureDriver(self, "refill", before, None)
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="fixture commander"),
+                         "pending maintenance has no exact receipt")
+        self.assertEqual(flow.pending["troops_before"], 0)
+        driver.frame = {**before, "troop_count": 7200, "command_used": 72}
+        self.assertEqual(flow.reconcile(driver), "maintenance verified")
+        self.assertEqual(flow.totals("test")["refill_units"], 7200)
+        self.assertEqual(driver.inputs, ["refill"])
+
     def test_native_refill_uses_actual_gain_when_capacity_estimate_is_zero(self):
         commander = "Dáin Ironfoot"
         plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})

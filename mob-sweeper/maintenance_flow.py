@@ -93,13 +93,20 @@ def native_refill_preview(plan, observed, totals):
     if not native_refill_enabled(plan, commander):
         return None
     used, capacity, troops = (observed.get(field) for field in ("command_used", "capacity", "troop_count"))
-    if not (type(used) is type(capacity) is type(troops) is int and 0 <= used < capacity and troops > 0):
+    if not (type(used) is type(capacity) is type(troops) is int and 0 <= used < capacity and troops >= 0):
         return None
+    formations = observed.get("formations")
+    if troops == 0 and not (type(formations) is int and formations > 0
+                            and observed.get("native_control_verified") is True):
+        return None
+    baseline = {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
+                "troops_before": troops}
+    if troops == 0:
+        baseline["formations_before"] = formations
     try:
         limits = native_refill_limits(plan, commander)
         if limits is None and observed.get("native_control_verified") is True:
-            return {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
-                    "troops_before": troops, "max_gain": None}
+            return {**baseline, "max_gain": None}
         stock = troop_counts(observed.get("positioned_stock"), "auto refill positioned stock")
         costs = troop_counts(observed.get("positioned_cost", {}), "auto refill command costs")
         if not any(stock.values()):
@@ -124,8 +131,7 @@ def native_refill_preview(plan, observed, totals):
             return None
         if limit is not None and maximum > limit - totals["refill_units"]:
             return None
-    return {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
-            "troops_before": troops, "max_gain": maximum}
+    return {**baseline, "max_gain": maximum}
 
 
 def refill_preview(plan, observed, totals, subject, roster):
@@ -692,9 +698,12 @@ def valid_intent(value):
                 and value["gems_before"] >= 0 and name(value["gold_display_before"]))
     if native:
         estimate = value["max_gain"]
+        troops = value["troops_before"]
+        formations = value.get("formations_before")
         return (name(value["commander"])
-                and all(type(value[field]) is int and value[field] > 0
-                        for field in ("capacity", "troops_before"))
+                and type(value["capacity"]) is int and value["capacity"] > 0
+                and type(troops) is int
+                and (troops > 0 or troops == 0 and type(formations) is int and formations > 0)
                 and type(value["command_before"]) is int and 0 <= value["command_before"] < value["capacity"]
                 and (estimate is None or type(estimate) is int and estimate >= 0))
     if kind == "refill" and (value.get("native_fort") is True or value.get("native_outfit") is True):
