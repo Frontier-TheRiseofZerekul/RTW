@@ -445,7 +445,7 @@ def reward_rates(totals, now):
 
 
 def available_commands(requested, marches, pending):
-    """Only positively acknowledged marches may share an active dispatch session."""
+    """Hold the current submission boundary and count all reserved march slots."""
     if pending is not None:
         return 0
     if requested is None:
@@ -457,7 +457,7 @@ def outbound_marches(marches, now):
     """Use confirmed, unexpired outbound timers without releasing journal reservations."""
     return [march for march in marches if type(march.get("eta_at")) in (int, float)
             and math.isfinite(march["eta_at"]) and march["eta_at"] > now
-            and march.get("report_checked_at") is None]
+            and march.get("report_checked_at") is None and not march.get("dispatch_unverified")]
 
 
 def occupied(marches, commander=None, coordinates=None):

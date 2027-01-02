@@ -1942,7 +1942,8 @@ class Sweeper:
         requested_concurrency = self.concurrency()
         run_minutes = max(0, (t - session.get("started_at", self.started)) / 60)
         completions = sum(totals["outcomes"].values())
-        active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        tracked = [march for march in self.journal["marches"] if march["binding"] == self.binding]
+        active = [march for march in tracked if not march.get("dispatch_unverified")]
         outbound = outbound_marches(active, t)
         maintenance = self.maintenance.data
         supported_maintenance, unsupported_maintenance = self.maintenance_kinds()
@@ -1956,6 +1957,7 @@ class Sweeper:
                 "actions": self.action_status(supported_maintenance | unsupported_maintenance,
                                               maintenance_schedule, t, sweep_block),
                 "verified_reward_rates": reward_rates(totals, t), "confirmed_marches": active,
+                "unconfirmed_dispatches": [march for march in tracked if march.get("dispatch_unverified")],
                 "unverified_past_sweeps": [entry for session in self.journal["sessions"].values()
                                            for entry in session.get("unverified_battles", [])
                                            if entry["binding"] == self.binding][-100:],
@@ -3343,9 +3345,10 @@ class Sweeper:
             self.leave_army_search(im)
         return result
 
-    def scroll_armies(self, previous_names, *, up=False, needed_counts=()):
+    def scroll_armies(self, previous_names, *, up=False, needed_counts=(), screen_check=None):
         high, low = pt(243, 270), pt(243, 565)
         previous = self.army_list_sample(self.last_im)
+        screen_check = screen_check or self.is_army_screen
         self.swipe(high, low, 380) if up else self.swipe(low, high, 380)
 
         def settled(frame):
@@ -3353,7 +3356,7 @@ class Sweeper:
             sample = self.army_list_sample(frame)
             stationary = float(cv2.absdiff(previous, sample).mean()) <= 3
             previous = sample
-            if not stationary or not self.is_army_screen(frame):
+            if not stationary or not screen_check(frame):
                 return False
             rows = self.visible_army_rows(frame)
             return bool({row["name"] for row in rows} - previous_names) or any(
@@ -4083,6 +4086,7 @@ class Sweeper:
         receipt = {**pending, "reported_at": battle["reported_at"], "result": result,
                    "rewards": rewards, "losses": losses, "casualties": casualties,
                    "loss_review_pending": losses is None and not self.once}
+        receipt.pop("dispatch_unverified", None)
         sessions = deepcopy(self.journal["sessions"])
         session_id = pending.get("session_id")
         commander = normalized(pending["commander"])
@@ -4619,6 +4623,7 @@ class Sweeper:
         self.action_allowed()
         now, key = self.now(), order["attempted_at"]
         checked = {**order, "eta_at": order.get("eta_at", now), "report_checked_at": now}
+        checked.pop("dispatch_unverified", None)
         active = [checked if current == order else current for current in marches]
         if pending == order:
             active.append(checked)
@@ -4685,7 +4690,7 @@ class Sweeper:
             return
         pending = self.journal["pending"]
         if pending is not None:
-            self.reconcile_dispatch(pending)
+            self.reconcile_dispatch(pending, isolate=not self.once)
             return
         marches = self.journal["marches"]
         must_wait = False
@@ -4937,7 +4942,6 @@ class Sweeper:
                 refreshed_rail = False
                 while True:
                     if baseline is not None and read_rail is not None:
-                        self.r.use_frame(frame)
                         rail = read_rail(frame)
                         rows = [y for y, seconds, portrait in rail if seconds <= latest and portrait is not None
                                 and not any(Reader.same_march_portrait(portrait, known)
@@ -5021,7 +5025,21 @@ class Sweeper:
         self.observe_event("readiness", verified=True, eligible_count=0)
         return True
 
-    def reconcile_dispatch(self, pending):
+    def isolate_unconfirmed_dispatch(self, pending):
+        """On a settled sweep surface, reserve only the ambiguous army and target."""
+        frame = self.last_im if self.has_fresh_frame() else self.shot()
+        if (pending != self.journal["pending"] or not self.is_current_frame(frame)
+                or self.search_scene(frame) not in ("map", "search")
+                or self.r.army_order_footer_visible(frame)):
+            return False
+        self.action_allowed()
+        reserved = {**pending, "dispatch_unverified": True,
+                    "eta_at": pending["attempted_at"] + pending["march_seconds"]}
+        self.save_journal(None, self.journal["receipts"], marches=[*self.journal["marches"], reserved])
+        self.report(f"Dispatch unconfirmed for {pending['commander']}; other commanders can sweep")
+        return True
+
+    def reconcile_dispatch(self, pending, *, isolate=False):
         if pending.get("binding") != self.binding:
             self.report("pending dispatch belongs to another emulator")
             if self.once:
@@ -5053,6 +5071,8 @@ class Sweeper:
             self.report("battle verified")
             return
         if self.journal["pending"] != pending:
+            return
+        if isolate and self.isolate_unconfirmed_dispatch(pending):
             return
         stale = age > pending["march_seconds"] + 120
         next_check = max(0, self.report_due_at(next_order) - self.now())

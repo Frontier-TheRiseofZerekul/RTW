@@ -3335,6 +3335,30 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(restarted.journal["pending"]["commander"], "Balin")
         self.assertEqual(self.device.taps, [s.SEND, s.SEND])
 
+    def test_unconfirmed_dispatch_preserves_reservations_and_does_not_block_a_distinct_send(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "run", "selection": {"max_concurrent": 2},
+                                  "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        self.bot.shot()
+        self.assertTrue(self.bot.isolate_unconfirmed_dispatch(pending))
+        self.bot = self.make_bot()
+        self.assertIsNone(self.bot.journal["pending"])
+        self.assertTrue(self.bot.search_target_blocked(MOB[1]))
+        self.assertEqual(s.outbound_marches(self.bot.journal["marches"], self.now), [])
+        self.assertEqual(self.bot.journal["marches"][0]["commander"], "Isildur")
+        self.assertEqual(self.bot.session()["reserved_stamina"], pending["cost"])
+
+        self.device.frame = "armies"
+        self.assertEqual(self.commit(), "error")
+        self.reader.target = (40, [121, 340])
+        self.reader.row = {**ROW, "name": "Balin"}
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), (40, (121, 340), "Marshal"), "Balin", 279), "pending")
+        self.assertEqual(self.journal()["pending"]["commander"], "Balin")
+        self.assertEqual(self.device.taps, [s.SEND, s.SEND])
+
     def test_fresh_ready_army_requalifies_only_its_expired_prior_session_order(self):
         s.write_json("plan.json", {**PLAN, "session_id": "new",
                                   "sweep": [{**PLAN["sweep"][0], "min_troops": 6000}]})

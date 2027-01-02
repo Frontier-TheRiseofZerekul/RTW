@@ -107,7 +107,8 @@ class GameMaintenance:
         if frame is None:
             return None
         if not selected(frame):
-            if not self.bot.tap_army_row(frame, commander):
+            frame = self.select_outfit_army(frame, commander)
+            if frame is None:
                 return None
             frame = self.bot.wait_for(lambda im: self.title(im, "Army") and selected(im), limit=3)
             if frame is None:
@@ -121,6 +122,26 @@ class GameMaintenance:
             return None
         self.opened = "Outfit"
         return self.reader.outfit_reserve_status(confirmed)
+
+    def select_outfit_army(self, frame, commander):
+        """Find a fully visible named row on either side of the current roster position."""
+        for up in (False, True):
+            pages = set()
+            while frame is not None:
+                if self.bot.tap_army_row(frame, commander):
+                    return frame
+                names = frozenset(row["name"] for row in self.bot.visible_army_rows(frame))
+                if not names or names in pages:
+                    break
+                pages.add(names)
+                changed = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"))
+                if changed is None:
+                    frame = self.frame()
+                    break
+                frame = changed
+                if not self.bot.is_current_frame(frame):
+                    return None
+        return None
 
     def survey_outfit(self, commander, stock_troop=None):
         """Collect separate formation, draft and authoritative stock evidence under one survey."""
