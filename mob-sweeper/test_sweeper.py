@@ -3042,6 +3042,62 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(self.bot.confirm_active_march(pending))
         self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 763), s.pt(58, 667)])
 
+    def test_outbound_skips_a_reflowed_shortcut_when_its_portrait_cannot_be_read(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        exact = {"commander": pending["commander"], "coordinates": pending["coordinates"]}
+        other = {"commander": "Balin", "coordinates": [301, 450]}
+        self.device.frame = "map"
+        self.reader.march_shortcut_portrait = lambda frame, y: [79] * 75 if frame == "map" else None
+        self.reader.matching_return_shortcut = lambda frame, signature: None
+        self.reader.march_shortcut_countdowns = lambda frame: {
+            "map": [(763, 47), (698, 82)], "wrong": [(737, 46), (667, 81)],
+        }[frame]
+        self.reader.active_march_shortcuts = lambda frame, latest: [
+            y for y, seconds in self.reader.march_shortcut_countdowns(frame) if seconds <= latest]
+        self.reader.focused_march = {"wrong": other, "own": exact}.get
+        self.reader.observed_sweeping_marches = lambda frame: [
+            {**exact, "remaining_seconds": 80}] if frame == "own" else []
+        tap = self.device.tap
+
+        def focus(*point):
+            tap(*point)
+            self.now += 1
+            self.device.frame = {s.pt(58, 763): "wrong", s.pt(58, 667): "own"}[point]
+
+        self.device.tap = focus
+        self.assertTrue(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 763), s.pt(58, 667)])
+        self.assertEqual(self.journal()["marches"][0]["coordinates"], pending["coordinates"])
+
+    def test_outbound_reobserves_equal_reflowed_timers_once_without_claiming_a_match(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        self.reader.screen = lambda frame: "map"
+        self.reader.march_shortcut_countdowns = lambda frame: {
+            "map": [(763, 47), (698, 47)], "wrong": [(737, 46), (667, 46)],
+        }[frame]
+        self.reader.active_march_shortcuts = lambda frame, latest: [
+            y for y, seconds in self.reader.march_shortcut_countdowns(frame) if seconds <= latest]
+        self.reader.focused_march = lambda frame: {"commander": "Balin", "coordinates": [301, 450]} if frame == "wrong" else None
+        self.reader.observed_sweeping_marches = lambda frame: []
+        tap = self.device.tap
+
+        def focus(*point):
+            self.assertEqual(point, s.pt(58, 763))
+            tap(*point)
+            self.now += 1
+            self.device.frame = "wrong"
+
+        self.device.tap = focus
+        before = self.bot.capture_count
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.bot.capture_count - before, 3)
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 763)])
+        self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.bot.outbound_report_fallback, pending["attempted_at"])
+
     def test_ambiguous_outbound_countdowns_cannot_reconcile_one_pending_order(self):
         self.assertEqual(self.commit(), "pending")
         pending = self.journal()["pending"]

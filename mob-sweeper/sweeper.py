@@ -87,6 +87,7 @@ MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
 MARCH_SHORTCUT_TIMER_BOX = (71, 300, 186, 789)
 MARCH_SHORTCUT_ROW_TOLERANCE = 8
+MARCH_SHORTCUT_TIMER_TOLERANCE = 3
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 INCOMING_MARCH = object()
 
@@ -1630,7 +1631,8 @@ class Sweeper:
         self.selected_army_rows = ()
         self.last_im = recognition_frame(image, self.cfg.get("ocr_width"))
         self.last_frame_at = self.now()
-        self.capture_seconds += self.monotonic() - start
+        self.frame_received_at = self.monotonic()
+        self.capture_seconds += self.frame_received_at - start
         self.capture_count += 1
         if transport_ms is not None:
             self.capture_transport_ms.append(transport_ms)
@@ -4203,6 +4205,7 @@ class Sweeper:
                 prioritized = getattr(self.r, "prioritized_march_shortcuts", None)
                 read_portrait = getattr(self.r, "march_shortcut_portrait", None)
                 match_portrait = getattr(self.r, "matching_return_shortcut", None)
+                countdowns = getattr(self.r, "march_shortcut_countdowns", None)
                 known_portraits = [march["shortcut_portrait"] for march in self.journal["marches"]
                                    if march.get("binding") == self.binding and march.get("shortcut_portrait") is not None]
 
@@ -4222,17 +4225,38 @@ class Sweeper:
 
                 tried = []
                 latest = pending["march_seconds"] + 10
+                refreshed_rail = False
                 while True:
                     rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
+                    expiries = {y: self.frame_received_at + seconds for y, seconds in countdowns(frame)} if countdowns else {}
                     tried_rows = []
-                    for earlier_y, portrait in tried:
+                    ambiguous_rows = set()
+                    for earlier_y, portrait, expiry in tried:
                         moved = match_portrait(frame, portrait) if match_portrait and portrait is not None else None
-                        tried_rows.append(earlier_y if moved is None else moved)
-                    y = next((candidate for candidate in rows if all(
-                        abs(candidate - inspected) > MARCH_SHORTCUT_ROW_TOLERANCE for inspected in tried_rows)), None)
+                        if moved is not None:
+                            tried_rows.append(moved)
+                        elif expiry is not None and expiries:
+                            # The timer can rule out an inspection for now. Only the focused route can confirm it.
+                            ambiguous_rows.update(y for y, observed in expiries.items()
+                                                  if abs(observed - expiry) <= MARCH_SHORTCUT_TIMER_TOLERANCE)
+                        else:
+                            tried_rows.append(earlier_y)
+                    eligible = [y for y in rows if all(abs(y - old) > MARCH_SHORTCUT_ROW_TOLERANCE for old in tried_rows)]
+                    y = next((candidate for candidate in eligible if candidate not in ambiguous_rows), None)
                     if y is None:
+                        if eligible and not refreshed_rail:
+                            refreshed_rail = True
+                            frame = self.shot()
+                            observation = self.matching_active_march(frame, pending)
+                            if observation is not None or self.r.screen(frame) != "map":
+                                break
+                            previous = self.r.focused_march(frame)
+                            continue
+                        if eligible:
+                            self.log("March shortcut identities remain ambiguous after re-observation; awaiting the exact battle report")
+                            self.outbound_report_fallback = pending["attempted_at"]
                         break
-                    tried.append((y, read_portrait(frame, y) if read_portrait else None))
+                    tried.append((y, read_portrait(frame, y) if read_portrait else None, expiries.get(y)))
                     self.tap(pt(58, y), verified_frame=frame)
                     view = self.wait_for(changed_focus, limit=2.5)
                     frame = view if view is not None else self.last_im
