@@ -406,8 +406,11 @@ class Reader:
                 start = first @ direction
                 if start < 0 or abs(first @ perpendicular) > 11:
                     continue
-                aligned = nearby[np.abs(nearby @ perpendicular) < 3.2] @ direction
-                continuing = np.sort(aligned[aligned < -start - 12])
+                along = nearby @ direction
+                across = np.abs(nearby @ perpendicular)
+                aligned = along[across < 3.2]
+                # A target pin can obscure several glyphs and the two visible sides can curve.
+                continuing = np.sort(along[(along < -start - 12) & (across < 9.5)])
                 if np.any((np.diff(continuing) >= spacing * .6) & (np.diff(continuing) <= spacing * 1.4)):
                     continue
                 if not all(np.any(np.abs(aligned - step * spacing) <= max(4, step * 2))
@@ -1024,7 +1027,7 @@ class Reader:
 
     def army_refill_control(self, im):
         """Locate the smaller native Auto button above the labeled Outfit control."""
-        outfit = self.find_text(im, r"^Outfit$", (1240, 760, 1438, 819))
+        outfit = self.find_text(im, r"^Outfit$", (1300, 728, 1534, 840))
         if outfit is None:
             return None
         x, y = outfit[0], outfit[1] - 180
@@ -2832,15 +2835,15 @@ class Sweeper:
             return None
         if self.visible_march_at_target(frame):
             return INCOMING_MARCH
-        engaged = [march for march in self.journal["marches"]
-                   if march.get("binding") == self.binding and march.get("engaged_until", 0) > self.now()]
+        tracked = [march for march in self.journal["marches"] if march.get("binding") == self.binding
+                   and march.get("report_checked_at") is None]
         names_at_focus = getattr(self.r, "tracked_names_at_search_focus", None)
-        if engaged and names_at_focus:
+        if tracked and names_at_focus:
             visible = names_at_focus(frame)
-            matches = [tuple(march["coordinates"]) for march in engaged
+            matches = [tuple(march["coordinates"]) for march in tracked
                        if normalized(march["commander"]) in visible]
             if len(matches) == 1:
-                self.log(f"Search skipped result {index}/{count}: tracked army still fighting at {matches[0]}")
+                self.log(f"Search skipped result {index}/{count}: a tracked army already reserved {matches[0]}")
                 return (None, matches[0], "")
         self.tap(MOB, verified_frame=frame)
         card = None
@@ -4229,6 +4232,8 @@ class Sweeper:
         unresolved = self.journal["pending"]
         self.save_journal(None if unresolved == pending else unresolved,
                           [*self.journal["receipts"], receipt], sessions, remaining)
+        if session_id and session_id == self.plan.get("session_id") and native_refill_enabled(self.plan, pending["commander"]):
+            self.maintenance.invalidate_refill(session_id, self.revision, commander)
         self.note_wounds(receipt)
         self.observe_event("progress", verified=True, id=f"battle:{pending['attempted_at']}",
                            reason="matched battle receipt")
@@ -4322,7 +4327,9 @@ class Sweeper:
         if session_id:
             verified.update(normalized(row["commander"]) for row in self.journal["receipts"]
                             if row["binding"] == self.binding and row.get("session_id") == session_id
-                            and row.get("plan_revision") == self.revision)
+                            and (row.get("plan_revision") == self.revision or native_refill_enabled(self.plan, row["commander"])))
+            verified.update(normalized(row["commander"]) for row in session.get("unverified_battles", [])
+                            if row.get("own_outfit_observed_at") is not None and native_refill_enabled(self.plan, row["commander"]))
         available = {name for name in included | verified if not roster_status(self.plan, reserved, name)
                      and not occupied(self.journal["marches"], commander=name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
