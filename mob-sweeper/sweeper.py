@@ -3264,7 +3264,7 @@ class Sweeper:
             if not self.local_scope_allows(origin):
                 self.search_probe_reason = f"native search origin {origin} remains outside the settlement radius"
                 return None
-        if self.same_scope_was_empty(origin, min(lv, top)):
+        if self.same_scope_was_empty(origin, min(lv, top), retry_seconds=SEARCH_RETRY_SECONDS):
             return None
         while lv is not None and lv > top:
             lv = self.step_down(lv)
@@ -3273,7 +3273,8 @@ class Sweeper:
             return None
         before = self.r.panel(self.last_im)
         level, origin, _, _ = before
-        if level != lv or not self.local_scope_allows(origin) or self.same_scope_was_empty(origin, level):
+        if (level != lv or not self.local_scope_allows(origin)
+                or self.same_scope_was_empty(origin, level, retry_seconds=SEARCH_RETRY_SECONDS)):
             return None
         result = self.search_once(before)
         if result is None:
@@ -3289,8 +3290,9 @@ class Sweeper:
             del self.empty_search_scopes[min(self.empty_search_scopes, key=self.empty_search_scopes.get)]
         return None
 
-    def same_scope_was_empty(self, origin, upper_bound):
-        cutoff = self.now() - self.cfg["empty_spot_retry_minutes"] * 60
+    def same_scope_was_empty(self, origin, upper_bound, *, retry_seconds=None):
+        timeout = self.cfg["empty_spot_retry_minutes"] * 60 if retry_seconds is None else retry_seconds
+        cutoff = self.now() - timeout
         for (point, bound), seen in self.empty_search_scopes.items():
             if point == origin and bound >= upper_bound and seen > cutoff:
                 self.search_probe_reason = f"same search scope verified empty at or below level {bound}"

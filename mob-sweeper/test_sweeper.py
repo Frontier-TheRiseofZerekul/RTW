@@ -2967,6 +2967,25 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.probe("current", 35))
         self.assertEqual(checked, [(40, origin, None, None), (35, next_origin, None, None)])
 
+    def test_due_native_search_can_refresh_an_empty_scope_before_its_geometry_cache_expires(self):
+        origin = FIXTURE_HOME
+        empty = (45, origin, None, 0)
+        self.device.frame = empty
+        self.reader.screen = lambda frame: "search"
+        self.reader.panel = lambda frame: frame
+        self.bot.empty_search_scopes[(origin, 45)] = self.now
+        self.bot.search_once = Mock(return_value=(45, origin, 1, 2))
+
+        self.now += s.SEARCH_RETRY_SECONDS - 1
+        self.bot.shot()
+        self.assertIsNone(self.bot.probe("current", 45))
+        self.bot.search_once.assert_not_called()
+
+        self.now += 1
+        self.bot.shot()
+        self.assertEqual(self.bot.probe("current", 45), (45, 2))
+        self.bot.search_once.assert_called_once_with(empty)
+
     def test_card_level_can_be_below_search_bound_but_must_meet_plan_minimum(self):
         scope = (40, (1059, 1217), 1, 1)
         card = (35, (121, 340), "Fallen")
