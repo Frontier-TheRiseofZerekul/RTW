@@ -1592,6 +1592,7 @@ class Sweeper:
         completions = sum(totals["outcomes"].values())
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         maintenance = self.maintenance.data
+        _, unsupported_maintenance = self.maintenance_kinds()
         ledger = maintenance["sessions"].get(session_id, {})
         maintenance_totals = ledger.get("totals", {}) if ledger.get("binding") == self.binding else {}
         maintenance_receipts = [row for row in maintenance["receipts"]
@@ -1607,6 +1608,7 @@ class Sweeper:
                 "maintenance": {"status": "pending verification" if self.maintenance.pending else
                                 "adapter available" if self.maintenance_driver else "live adapter unavailable",
                                 "pending": self.maintenance.pending, "receipts": maintenance_receipts[-20:],
+                                "unsupported_kinds": sorted(unsupported_maintenance),
                                 "scheduled_checks": maintenance_schedule,
                                 "recent_visits": list(self.maintenance_visits),
                                 "healed_troops_submitted": maintenance_totals.get("heal_units"),
@@ -3045,6 +3047,9 @@ class Sweeper:
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
+        if self.plan.get("troops") and "refill" in self.maintenance_kinds()[1]:
+            self.log("Dispatch skipped: requested troop composition cannot be verified")
+            return "skip"
         if self.plan.get("refill", {}).get("enabled"):
             readiness = self.qualify_refill(row["name"])
             if readiness:
@@ -3567,6 +3572,20 @@ class Sweeper:
                      and not occupied(self.journal["marches"], commander=name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
+    def maintenance_kinds(self):
+        heal = self.plan.get("apothecary", {})
+        enabled = {"refill": self.plan.get("refill", {}).get("enabled") or self.plan.get("troops"),
+                   "training": self.plan.get("training", {}).get("enabled"),
+                   "heal": heal.get("enabled"),
+                   "owned_speedup": heal.get("enabled") and heal.get("speedups", {}).get("enabled"),
+                   "recall_speedup": self.plan.get("recall_speedups", {}).get("enabled"),
+                   "levy": self.plan.get("levy", {}).get("enabled")}
+        requested = {kind for kind, active in enabled.items() if active}
+        supported = self.maintenance_driver.kinds if self.maintenance_driver else set()
+        if not self.plan.get("refill", {}).get("enabled"):
+            supported = supported - {"refill"}
+        return requested & supported, requested - supported
+
     def handle_maintenance(self):
         self.next_maintenance_check = None
         if self.maintenance.pending is not None:
@@ -3587,35 +3606,20 @@ class Sweeper:
                 return True
             return False
 
-        heal = self.plan.get("apothecary", {})
-        enabled = {"refill": self.plan.get("refill", {}).get("enabled"),
-                   "training": self.plan.get("training", {}).get("enabled"), "heal": heal.get("enabled"),
-                   "owned_speedup": heal.get("enabled") and heal.get("speedups", {}).get("enabled")}
-        kinds = {kind for kind, active in enabled.items() if active}
-        troops_requested = bool(self.plan.get("troops"))
+        kinds, unsupported = self.maintenance_kinds()
         driver = self.maintenance_driver
-        if self.plan.get("recall_speedups", {}).get("enabled") and driver and "recall_speedup" in driver.kinds:
-            kinds.add("recall_speedup")
-        if self.plan.get("levy", {}).get("enabled") and driver and "levy" in driver.kinds:
-            kinds.add("levy")
-        if not kinds and not troops_requested:
+        if not kinds and not unsupported:
+            return False
+        if self.once:
+            self.report("maintenance requested; use continuous or a dedicated maintenance mode")
+            self.finished_once, self.exit_code = True, 1
+            return True
+        if not kinds:
             return False
         session_id = self.plan.get("session_id")
-        reason = None
-        if driver is None or not kinds <= driver.kinds:
-            reason = "maintenance requested; qualified live adapter unavailable"
-        elif self.once:
-            reason = "maintenance requested; use continuous mode"
-        elif not session_id:
-            reason = "maintenance needs a session ID for durable budgets"
-        elif troops_requested and "refill" not in kinds:
-            reason = "troop policy requires qualified refill"
-        if reason:
-            self.report(reason)
-            if self.once:
-                self.finished_once, self.exit_code = True, 1
-            else:
-                self.nap(15)
+        if not session_id:
+            self.report("maintenance needs a session ID for durable budgets")
+            self.nap(15)
             return True
 
         roster = self.maintenance_roster()
@@ -3812,6 +3816,10 @@ class Sweeper:
         if limit:
             self.report(limit)
             self.finished_once = True
+            return
+        if "refill" in self.maintenance_kinds()[1]:
+            self.report("sweep waiting for verified troop composition; other configured maintenance can run")
+            self.nap_until_work(15)
             return
         todo = self.pending_commands()
         if todo:
@@ -4081,34 +4089,49 @@ class Sweeper:
         self.nap_until_work(seconds)
 
     def heal_once(self):
+        return self.maintenance_once("heal")
+
+    def maintenance_once(self, kind):
         self.reload()
         self.action_allowed()
+        session_id = self.plan.get("session_id")
         heal = self.plan.get("apothecary", {})
-        other_actions = ("training", "refill", "recall_speedups", "levy")
-        if (not self.observer or not self.plan.get("session_id") or not heal.get("enabled")
-                or heal.get("speedups", {}).get("enabled") or self.plan.get("troops")
-                or any(self.plan.get(kind, {}).get("enabled") for kind in other_actions)):
-            self.report("one treatment requires an observed healing-only plan with a session ID")
+        queues = self.plan.get("training", {}).get("queues", ())
+        kinds, unsupported = self.maintenance_kinds()
+        if (not self.observer or not session_id or kinds != {kind} or unsupported
+                or heal.get("speedups", {}).get("enabled") or (kind == "training" and len(queues) != 1)):
+            self.report(f"one {kind} visit needs an observer, a session ID and a plan enabling only {kind}"
+                        + (" for one designated queue" if kind == "training" else ""))
             return 1
+        subject = queues[0] if kind == "training" else None
         pending = self.maintenance.pending
-        if (self.journal["pending"] or self.journal["marches"] or (pending and pending["kind"] != "heal")):
-            self.report("cannot start one treatment while earlier game actions are unresolved")
+        if (self.journal["pending"] or self.journal["marches"] or
+                (pending and (pending["kind"] != kind or pending["session_id"] != session_id
+                              or (subject is not None and pending.get("queue_id") != subject)))):
+            self.report(f"cannot start one {kind} visit while earlier game actions are unresolved")
             return 1
+        visits_before = len(self.maintenance_visits)
+        ledger = self.maintenance.data["sessions"].get(session_id, {})
+        trained_before = dict(ledger.get("totals", {}).get("trained", {}))
         try:
-            with self.watch_screen("one Apothecary visit", 40):
+            building = "Apothecary" if kind == "heal" else "Barracks"
+            with self.watch_screen(f"one {building} visit", 40):
                 if self.handle_maintenance():
                     return 1
         except (ScreenStalled, ControlChanged) as error:
             self.report(str(error))
             return 1
         if self.maintenance.pending:
-            self.report("treatment awaits an exact receipt")
+            self.report(f"{kind} awaits an exact receipt")
             return 1
-        if self.maintenance_visits:
+        if len(self.maintenance_visits) > visits_before:
             result = self.maintenance_visits[-1]["checks"][-1]["outcome"]
             self.report(result)
         elif not pending:
-            self.report("no treatment check is due")
+            self.report(f"no {kind} check is due")
+        if kind == "training":
+            totals = self.maintenance.data["sessions"].get(session_id, {}).get("totals", {})
+            return 0 if totals.get("trained", {}) != trained_before else 3
         return 0
 
     def run(self, operation=None):
@@ -4443,14 +4466,15 @@ def main(argv=None):
     modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--heal-once", action="store_true", help="Run one observed Apothecary visit from the healing plan")
+    modes.add_argument("--train-once", action="store_true", help="Run one observed Barracks visit for a designated queue")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
                        help="Verify up to two exact prior battle casualty receipts under the runner lock")
     parser.add_argument("--jpeg-first-order", action="store_true",
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
     parser.add_argument("--early-report-badge", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--plan-file", help="Use a separate plan for an observed heal or casualty recovery")
-    parser.add_argument("--heal-home", nargs=3, metavar=("OWNER", "X", "Y"),
-                        help="Verify this settlement when entering it for --heal-once")
+    parser.add_argument("--plan-file", help="Use a separate plan for a supervised operation")
+    parser.add_argument("--maintenance-home", "--heal-home", dest="maintenance_home", nargs=3,
+                        metavar=("OWNER", "X", "Y"), help="Verify this settlement before a one-visit maintenance run")
     parser.add_argument("--local-home", nargs=3, metavar=("OWNER", "X", "Y"),
                         help="Start an observed sweep in the configured radius around this settlement")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
@@ -4463,14 +4487,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
-    if args.heal_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
-        parser.error("--heal-once requires RTW_SWEEPER_OBSERVER=1")
-    heal_home = None
-    if args.heal_home:
-        owner, x, y = args.heal_home
-        if not args.heal_once or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y)):
-            parser.error("--heal-home requires --heal-once and an owner with map coordinates")
-        heal_home = (owner, (int(x), int(y)))
+    maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
+    if maintenance_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
+        parser.error("--heal-once and --train-once require RTW_SWEEPER_OBSERVER=1")
+    maintenance_home = None
+    if args.maintenance_home:
+        owner, x, y = args.maintenance_home
+        if not maintenance_once or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y)):
+            parser.error("--maintenance-home requires a one-visit maintenance mode and an owner with map coordinates")
+        maintenance_home = (owner, (int(x), int(y)))
     local_home = None
     if args.local_home:
         owner, x, y = args.local_home
@@ -4490,17 +4515,21 @@ def main(argv=None):
             recovery_targets.append(tuple(map(int, match.groups())))
         if len(recovery_targets) > 2 or len(recovery_targets) != len(set(recovery_targets)):
             parser.error("specify one or two distinct casualty targets")
-    if args.plan_file and not (args.heal_once or recovery_targets or local_home):
-        parser.error("--plan-file requires --heal-once, --recover-casualties, or --local-home")
+    if args.plan_file and not (maintenance_once or recovery_targets or local_home):
+        parser.error("--plan-file requires --heal-once, --train-once, --recover-casualties, or --local-home")
+    if args.train_once and not args.plan_file:
+        parser.error("--train-once requires a separate --plan-file")
+    if args.train_once and os.path.realpath(args.plan_file) == os.path.realpath(P("plan.json")):
+        parser.error("--train-once requires a plan separate from the active sweep plan")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
                  or args.inspect_battle or args.window_capture_checkpoint)
-    if local_home and (read_only or args.heal_once or recovery_targets or args.allow_commands):
+    if local_home and (read_only or maintenance_once or recovery_targets or args.allow_commands):
         parser.error("--local-home is for an observed sweep only")
-    if args.allow_commands and (args.once or args.heal_once or read_only or recovery_targets):
+    if args.allow_commands and (args.once or maintenance_once or read_only or recovery_targets):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or args.heal_once or read_only or recovery_targets):
+    if args.live_maintenance and (args.once or maintenance_once or read_only or recovery_targets):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -4577,15 +4606,17 @@ def main(argv=None):
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             bot.jpeg_first_order = args.jpeg_first_order
             bot.plan_path = args.plan_file
-            if args.live_maintenance or args.heal_once:
+            if args.live_maintenance or maintenance_once:
                 from maintenance_live import GameMaintenance
 
-                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=heal_home or local_home)
+                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=maintenance_home or local_home)
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
             if local_home:
                 return bot.run(lambda: bot.run_local(*local_home))
-            return bot.run(bot.heal_once if args.heal_once else None)
+            if maintenance_once:
+                return bot.run(lambda: bot.maintenance_once(maintenance_once))
+            return bot.run()
     except (ControlChanged, OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
         return 1

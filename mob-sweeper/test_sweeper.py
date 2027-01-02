@@ -2078,6 +2078,47 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertEqual(read_object(s.P("plan.json"), {}), PLAN)
 
+    def test_unavailable_refill_levy_and_recall_do_not_block_barracks(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        plan = {**PLAN, "session_id": "mixed-support", "training": MAINTENANCE_PLAN["training"],
+                "refill": MAINTENANCE_PLAN["refill"], "levy": {"enabled": True, "max_claims_per_session": 1},
+                "recall_speedups": {"enabled": True, "min_remaining_seconds": 60, "max_item_seconds": 60,
+                                    "keep_items": 3, "max_items_per_session": 1, "priorities": ["Return 1m"]}}
+        s.write_json("plan.json", plan)
+        slot = ("training", "consign-1")
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = Mock(side_effect=AssertionError("searched before verifying requested troop composition"))
+
+        self.bot.cycle()
+
+        report = read_object(s.P("report.json"), {})
+        self.assertEqual(driver.inputs, [slot], report.get("state"))
+        self.assertEqual(report["maintenance"]["unsupported_kinds"], ["levy", "recall_speedup", "refill"])
+        self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})
+        self.bot.candidates.assert_not_called()
+
+    def test_train_once_verifies_one_barracks_job_without_a_sweep(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        s.write_json("training-plan.json", {"session_id": "train-only", "training": MAINTENANCE_PLAN["training"]})
+        self.bot.plan_path = s.P("training-plan.json")
+        slot = ("training", "consign-1")
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
+        self.bot.maintenance_driver = driver
+        self.bot.observer = Mock()
+        self.bot.observer.status.return_value = {"gap": None}
+        self.bot.try_send = Mock(side_effect=AssertionError("training attempted a march"))
+
+        self.assertEqual(self.bot.maintenance_once("training"), 0)
+        self.assertEqual(self.bot.maintenance_once("training"), 3)
+        self.assertEqual(driver.inputs, [slot])
+        self.assertIsNone(self.bot.maintenance.pending)
+        self.bot.try_send.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(read_object(s.P("plan.json"), {}), PLAN)
+
     def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
 
