@@ -424,10 +424,41 @@ class Reader:
             m = re.match(r"^\D*(\d{1,3})\s*/\s*\d{1,3}$", t)
             if m and x > 920 and 715 < y < 760:
                 cost = int(m.group(1))
+        return bool(self.order_button_is_gold(im) and secs is not None and "outside" not in joined), secs, cost
+
+    @staticmethod
+    def order_button_is_gold(im):
         h, w = im.shape[:2]
         b = im[int(fy(700) * h):int(fy(725) * h), int(fx(1310) * w):int(fx(1405) * w)].reshape(-1, 3).mean(0)
-        gold = b[2] > b[0] + 30          # gold = send, blue = target out of range
-        return bool(gold and secs is not None and "outside" not in joined), secs, cost
+        return b[2] > b[0] + 30          # gold = send, blue = target out of range
+
+    def fast_sweep_location(self, im):
+        if im.shape[1] < 1920:
+            return None
+        text = self.read_fixed_line(im, (880, 328, 1020, 360))
+        match = re.fullmatch(r"\(([0-9]{1,4}),\s*([0-9]{1,4})\)", text or "")
+        return tuple(map(int, match.groups())) if match else None
+
+    def fast_order_preview(self, im):
+        """Read a known preview layout. Input still requires the full quote checks."""
+        coordinates = self.fast_sweep_location(im)
+        if (coordinates is None or not self.shared_order_header(im) or not self.order_button_is_gold(im)
+                or self.read_fixed_line(im, (910, 686, 1038, 719)) != "Requires"):
+            return None
+        level = self.combat_level_label(self.read_fixed_line(im, (752, 696, 895, 739)) or "")
+        power = self.read_fixed_line(im, (621, 697, 730, 744)) or ""
+        stamina = self.read_fixed_line(im, (947, 727, 1054, 760)) or ""
+        travel = self.read_fixed_line(im, (944, 765, 1064, 800)) or ""
+        if level is None or not re.fullmatch(r"[1-9][0-9]*(?:,[0-9]{3})*", power):
+            return None
+        cost = re.fullmatch(r"([0-9]{1,3})/([0-9]{1,3})", stamina)
+        timer = re.fullmatch(r"([0-9]{2}):([0-5][0-9]):([0-5][0-9])", travel)
+        if not cost or not timer or not 0 < int(cost[1]) <= int(cost[2]):
+            return None
+        hours, minutes, seconds = map(int, timer.groups())
+        return {"target": (level, list(coordinates)), "cost": int(cost[1]), "stamina": int(cost[2]),
+                "seconds": hours * 3600 + minutes * 60 + seconds,
+                "power": int(power.replace(",", "")), "difficulty": self.faded_order_banner(im)}
 
     def sweep_target(self, im):
         """The army screen labels the map unit and combat level in separate regions."""
@@ -2295,7 +2326,11 @@ class Sweeper:
                     im = self.last_im
                     continue
                 im = selected
-                ok, secs, cost = self.r.order(im)
+                preview = self.fast_preview_for(im, mob, row)
+                if preview:
+                    ok, secs, cost = True, preview["seconds"], preview["cost"]
+                else:
+                    ok, secs, cost = self.r.order(im)
                 if not ok or secs is None or cost is None or cost <= 0:
                     if not ok and any("outside" in word.lower() for word, _, _ in self.r.read(im, 470, 500, 1438, 805)):
                         out_of_range += 1
@@ -2307,7 +2342,9 @@ class Sweeper:
                     far += 1
                 else:
                     self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
-                    why, score = self.matchup(row, mob, self.r.target_power(im), cost, secs, self.r.encounter_difficulty(im))
+                    power = preview["power"] if preview else self.r.target_power(im)
+                    difficulty = preview["difficulty"] if preview else self.r.encounter_difficulty(im)
+                    why, score = self.matchup(row, mob, power, cost, secs, difficulty)
                     if why:
                         unsuited += 1
                         self.cmd[rule["commander"]]["waiting_for"] = why
@@ -2406,6 +2443,14 @@ class Sweeper:
         army_screen = getattr(self.r, "army_screen", None)
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
+    def fast_preview_for(self, frame, mob, row):
+        read_preview = getattr(self.r, "fast_order_preview", None)
+        preview = read_preview(frame) if read_preview else None
+        if (preview and preview["difficulty"] is not None
+                and preview["target"] == (mob[0], list(mob[1])) and preview["stamina"] == row["stamina"]):
+            return preview
+        return None
+
     def select_order(self, frame, commander, mob):
         if not self.is_current_frame(frame):
             self.log(f"Army selection stopped for {commander}: preview frame is stale")
@@ -2414,19 +2459,26 @@ class Sweeper:
         names = []
         level, coordinates, _ = mob
         read_location = getattr(self.r, "sweep_location", None)
+        fast_location = getattr(self.r, "fast_sweep_location", None)
 
         def observe(im):
             nonlocal reason, names
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
                 return "other"
-            if read_location is not None and (point := read_location(im)) is not None and point != tuple(coordinates):
+            point = fast_location(im) if fast_location else None
+            if point != tuple(coordinates) and read_location is not None:
+                point = read_location(im) or point
+            if point is not None and point != tuple(coordinates):
                 reason = "target coordinates changed"
                 return "target_changed"
-            names = [plain(row["name"]) for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
+            selected = [row for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
+            names = [plain(row["name"]) for row in selected]
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
+            if self.fast_preview_for(im, mob, selected[0]):
+                return "ready"
             target = self.r.sweep_target(im)
             if target is None:
                 reason = "exact target level or coordinates unreadable"
@@ -2505,6 +2557,13 @@ class Sweeper:
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
             return "error"
         difficulty = self.r.encounter_difficulty(im)
+        preview = self.fast_preview_for(im, mob, row)
+        if preview:
+            banner = self.r.order_banner(im) if hasattr(self.r, "order_banner") else None
+            if ((preview["seconds"], preview["cost"], preview["power"], preview["difficulty"]) !=
+                    (seconds, cost, defender_power, difficulty) or (banner is not None and banner != difficulty)):
+                self.log("Dispatch skipped: the two preview readers disagree")
+                return "error"
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"

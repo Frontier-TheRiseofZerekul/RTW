@@ -817,6 +817,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.pt(243, 172)])
         self.assertNotIn("pending", self.journal())
 
+    def test_fast_preview_cannot_replace_the_exact_current_quote_before_send(self):
+        self.reader.fast_order_preview = Mock(return_value={
+            "target": (40, [120, 340]), "stamina": ROW["stamina"], "seconds": 279,
+            "cost": 20, "power": self.reader.target_power("selected"), "difficulty": "evenly matched",
+        })
+        self.reader.encounter_difficulty = Mock(return_value=None)
+        self.bot.highlighted = lambda frame, y: True
+        self.device.frame = "armies"
+        current = self.bot.shot()
+        self.assertIs(self.bot.select_order(current, ROW["name"], MOB), current)
+        self.assertEqual(self.bot.commit_dispatch(current, MOB, ROW["name"], 279), "error")
+        self.assertEqual(self.device.taps, [])
+        self.assertNotIn("pending", self.journal())
+
     def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
         before = np.zeros((360, 640, 3), dtype=np.uint8)
         moving = before.copy()
@@ -1736,6 +1750,9 @@ class OcrTests(unittest.TestCase):
                 self.assertEqual(reader.order(actual), (True, seconds, 10))
                 self.assertEqual(reader.target_power(actual), 51810)
                 self.assertEqual(reader.encounter_difficulty(actual), "evenly matched")
+                self.assertEqual(reader.fast_order_preview(actual),
+                                 {"target": (40, point), "cost": 10, "stamina": 150, "seconds": seconds,
+                                  "power": 51810, "difficulty": "evenly matched"})
                 before = reader.ocr_calls
                 self.assertEqual(reader.encounter_difficulty(actual), "evenly matched")
                 self.assertEqual(reader.ocr_calls, before)
@@ -1825,6 +1842,9 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reader.target_power(frame), 51810)
         self.assertEqual(reader.order(frame), (True, 194, 10))
         self.assertIsNone(reader.encounter_difficulty(frame))
+        self.assertEqual(reader.fast_order_preview(frame),
+                         {"target": (40, [571, 934]), "cost": 10, "stamina": 150, "seconds": 194,
+                          "power": 51810, "difficulty": None})
 
     def test_outfit_reserves_require_anchored_exact_counts_and_stay_partial(self):
         reader = s.Reader.__new__(s.Reader)
