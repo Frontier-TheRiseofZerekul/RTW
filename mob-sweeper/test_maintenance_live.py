@@ -163,6 +163,10 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertTrue(self.bot.scroll_armies.call_args.kwargs["up"])
         self.bot.tap_army_row.assert_called_once_with("upper roster", "Isildur")
         self.bot.tap.assert_not_called()
+        progress = [call.args[0] for call in self.bot.mark_workflow_progress.call_args_list]
+        self.assertEqual(progress, [("town roster", frozenset({"faramir"})),
+                                    ("town roster", frozenset({"isildur"})),
+                                    ("selected town army", "isildur")])
 
     def test_refill_reads_the_outfit_stock_once_after_the_verified_army(self):
         commander = "Isildur"

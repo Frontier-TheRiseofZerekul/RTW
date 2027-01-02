@@ -148,6 +148,7 @@ class GameMaintenance:
         if confirmed is None:
             return None
         self.opened = "Outfit"
+        self.bot.mark_workflow_progress(("selected Outfit stock", normalized(commander)))
         return confirmed, stock
 
     def inspect_outfit(self, commander):
@@ -176,11 +177,13 @@ class GameMaintenance:
         def selected(im):
             return self.title(im, "Army") and self.refill_state(im, commander) is not None
 
-        if selected(frame):
-            return frame
-        if self.select_outfit_army(frame, commander) is None:
-            return None
-        return self.bot.wait_for(selected, limit=2)
+        if not selected(frame):
+            if self.select_outfit_army(frame, commander) is None:
+                return None
+            frame = self.bot.wait_for(selected, limit=2)
+        if frame is not None:
+            self.bot.mark_workflow_progress(("selected town army", normalized(commander)))
+        return frame
 
     def observe_native_refill(self, commander):
         if not commander or not native_refill_enabled(self.bot.plan, commander):
@@ -222,11 +225,13 @@ class GameMaintenance:
             pages = set()
             while frame is not None:
                 names = frozenset(row["name"] for row in self.bot.visible_army_rows(frame))
-                if any(normalized(name) == wanted for name in names) and self.bot.tap_army_row(frame, commander):
-                    return frame
                 if not names or names in pages:
                     break
                 pages.add(names)
+                identity = frozenset(normalized(name) for name in names)
+                self.bot.mark_workflow_progress(("town roster", identity))
+                if wanted in identity and self.bot.tap_army_row(frame, commander):
+                    return frame
                 changed = self.bot.scroll_armies(names, up=up, screen_check=lambda im: self.title(im, "Army"),
                                                 return_settled_page=True)
                 if changed is None:
