@@ -2557,12 +2557,19 @@ class Sweeper:
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
             return "error"
         difficulty = self.r.encounter_difficulty(im)
-        preview = self.fast_preview_for(im, mob, row)
+        read_preview = getattr(self.r, "fast_order_preview", None)
+        preview = read_preview(im) if read_preview else None
         if preview:
-            banner = self.r.order_banner(im) if hasattr(self.r, "order_banner") else None
-            if ((preview["seconds"], preview["cost"], preview["power"], preview["difficulty"]) !=
-                    (seconds, cost, defender_power, difficulty) or (banner is not None and banner != difficulty)):
+            same_target = preview["target"] == (level, list(coordinates))
+            same_amounts = (preview["stamina"], preview["seconds"], preview["cost"], preview["power"]) == (
+                row["stamina"], seconds, cost, defender_power)
+            same_difficulty = preview["difficulty"] is None or preview["difficulty"] == difficulty
+            if not (same_target and same_amounts and same_difficulty):
                 self.log("Dispatch skipped: the two preview readers disagree")
+                return "error"
+            banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
+            if banner is not None and banner != difficulty:
+                self.log("Dispatch skipped: the two difficulty readers disagree")
                 return "error"
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:

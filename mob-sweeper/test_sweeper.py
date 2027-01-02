@@ -831,6 +831,30 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertNotIn("pending", self.journal())
 
+    def test_send_refuses_any_conflicting_fast_quote_even_when_the_full_quote_matches(self):
+        self.bot.highlighted = lambda frame, y: True
+        self.device.frame = "armies"
+        current = self.bot.shot()
+        expected = {"target": (40, [120, 340]), "stamina": ROW["stamina"], "seconds": 279,
+                    "cost": 20, "power": self.reader.target_power(current), "difficulty": "evenly matched"}
+        self.reader.fast_order_preview = Mock()
+        for change in (
+            {"target": (40, [121, 340])},
+            {"target": (41, [120, 340])},
+            {"stamina": ROW["stamina"] - 1},
+            {"cost": 21},
+            {"power": expected["power"] + 1, "difficulty": None},
+        ):
+            with self.subTest(change=change):
+                self.reader.fast_order_preview.return_value = {**expected, **change}
+                self.assertEqual(self.bot.commit_dispatch(current, MOB, ROW["name"], 279), "error")
+                self.assertEqual(self.device.taps, [])
+                self.assertNotIn("pending", self.journal())
+        self.reader.fast_order_preview.return_value = expected
+        self.assertEqual(self.bot.commit_dispatch(current, MOB, ROW["name"], 279), "pending")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.assertEqual(self.journal()["pending"]["coordinates"], [120, 340])
+
     def test_swipe_uses_settled_roster_geometry_to_select_commander(self):
         before = np.zeros((360, 640, 3), dtype=np.uint8)
         moving = before.copy()
