@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from control import atomic_json, read_object
+from control import atomic_json, read_object, runner_source, runner_source_times
 from launcher_model import LauncherProcess, Settings
 
 
@@ -25,6 +25,16 @@ class ModelTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name)
+
+    def test_runner_identity_includes_live_fort_adapter(self):
+        copy_runner_files(self.path)
+        before = runner_source(self.path)
+        times = runner_source_times(self.path)
+        adapter = self.path / "fort_live.py"
+        with adapter.open("ab") as file:
+            file.write(b"\n# changed live adapter\n")
+        self.assertNotEqual(runner_source(self.path)["source_sha256"], before["source_sha256"])
+        self.assertNotEqual(runner_source_times(self.path), times)
 
     def test_file_conflict_blocks_edit_and_preserves_newer_plan(self):
         model = Settings(self.path)

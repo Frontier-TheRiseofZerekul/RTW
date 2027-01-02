@@ -603,13 +603,17 @@ class Reader:
         seen = cv2.resize(foreground.astype(np.float32), (20, 17), interpolation=cv2.INTER_AREA) > .55
         if np.count_nonzero(seen & FORT_MOVE_GLYPH) / np.count_nonzero(seen | FORT_MOVE_GLYPH) >= .78:
             return True
-        # The same native arrow can dim after selecting an army while its gold button remains visible.
-        blue = cv2.resize(glyph[:, :, 0], (20, 17), interpolation=cv2.INTER_AREA).astype(np.float32)
-        contrast = np.median(blue[FORT_MOVE_GLYPH]) - np.median(blue[~FORT_MOVE_GLYPH])
-        if contrast < 30:
-            return False
-        score = cv2.matchTemplate(blue, FORT_MOVE_GLYPH.astype(np.float32), cv2.TM_CCOEFF_NORMED)[0, 0]
-        return bool(score >= .60)
+        # The native arrow dims and moves vertically within the fixed gold control.
+        # A displaced match must still match the exact shape more closely than the centered cue.
+        template = FORT_MOVE_GLYPH.astype(np.float32)
+        for top, minimum in ((472, .60), (467, .72), (477, .72)):
+            region = im[round(top * h / 540):round((top + 49) * h / 540),
+                        round(878 * w / 960):round(936 * w / 960), 0]
+            blue = cv2.resize(region, (20, 17), interpolation=cv2.INTER_AREA).astype(np.float32)
+            contrast = np.median(blue[FORT_MOVE_GLYPH]) - np.median(blue[~FORT_MOVE_GLYPH])
+            if contrast >= 30 and cv2.matchTemplate(blue, template, cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum:
+                return True
+        return False
 
     @staticmethod
     def fort_preview_route_visible(im, marker):

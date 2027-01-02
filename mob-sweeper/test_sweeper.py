@@ -7251,6 +7251,24 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_fort_move_arrow_during_its_vertical_animation(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(directory / "shire-overnight-667a014/move-0826/fort-move-preview.zip") as archive:
+            selected = s.cv2.imdecode(np.frombuffer(archive.read("frame-1798899875942076.png"), np.uint8),
+                                      s.cv2.IMREAD_COLOR)
+        reader = s.Reader(2)
+        identity = ("Ruins", (560, 889))
+        for width in (960, 1920, 3840):
+            with self.subTest(width=width):
+                self.assertEqual(reader.fort_move_quote(s.recognition_frame(selected, width), *identity),
+                                 s.FortMoveQuote(s.FORT_MOVE_CONFIRM, 250, 20, 150))
+        self.assertIsNone(reader.fort_move_quote(selected, "Ruins", (560, 888)))
+        blank_gold = selected.copy()
+        blank_gold[1856:2112, 3500:3756] = (106, 162, 179)
+        self.assertTrue(reader.order_button_is_gold(blank_gold))
+        self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_native_steep_fort_route_uses_tall_chevrons_with_an_exact_endpoint(self):
         directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
         reader = s.Reader(2)
