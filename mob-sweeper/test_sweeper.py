@@ -4338,6 +4338,16 @@ class SweepTests(unittest.TestCase):
                 self.bot.shot()
         self.assertEqual(self.bot.capture_count, 1)
 
+    def test_native_capture_timeout_before_screen_deadline_uses_screen_recovery(self):
+        self.device.capture_within = Mock(side_effect=subprocess.TimeoutExpired("screencap", 20))
+        with self.bot.watch_screen("maintenance", 30):
+            with self.assertRaisesRegex(s.ScreenStalled, "maintenance screenshot transport timed out"):
+                self.bot.shot()
+
+        self.assertEqual(self.bot.capture_count, 0)
+        self.assertFalse(self.bot.frame_current)
+        self.assertEqual(self.device.taps, [])
+
     def test_shared_recognition_stops_before_a_second_crop_when_the_plan_pauses(self):
         reader = s.Reader.__new__(s.Reader)
         reader.frame, reader.crops, reader.previous_crops = None, {}, OrderedDict()

@@ -2506,8 +2506,10 @@ class Sweeper:
         capture = getattr(self.d, "capture_within", None)
         try:
             image = capture(budget) if capture is not None and budget != float("inf") else self.d.shot()
-        except TimeoutExpired:
+        except TimeoutExpired as error:
             self.workflow_checkpoint()
+            if self.watch_phase is not None:
+                raise ScreenStalled(f'{self.watch_phase["phase"]} screenshot transport timed out') from error
             raise
         return self.record_frame(image, start, getattr(self.d, "capture_transport_ms", None),
                                  getattr(self.d, "capture_decode_ms", None))
