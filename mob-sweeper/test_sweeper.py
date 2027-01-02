@@ -465,6 +465,25 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.go_anchor("home"))
         self.assertEqual(self.device.taps, [s.HOME_CENTER, s.HOME_CENTER])
 
+    def test_army_selection_accepts_a_fresh_highlight_after_one_stale_capture(self):
+        self.bot.is_army_screen = lambda frame: frame in ("before tap", "stale", "selected")
+        self.reader.armies = lambda _frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.bot.highlighted = lambda frame, y: y == (130 if frame == "selected" else 315)
+        captures = []
+
+        def wait(predicate, limit):
+            self.assertEqual(limit, 1.5)
+            for frame in ("stale", "selected"):
+                captures.append(frame)
+                if predicate(frame):
+                    return frame
+            return None
+
+        self.bot.wait_for = wait
+        self.assertEqual(self.bot.select_order("before tap", ROW["name"], ROW["y"]), "selected")
+        self.assertEqual(captures, ["stale", "selected"])
+        self.assertEqual(self.device.taps, [s.pt(243, ROW["y"] + 75)])
+
     def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
         self.bot.low = 30
         origin = FIXTURE_HOME

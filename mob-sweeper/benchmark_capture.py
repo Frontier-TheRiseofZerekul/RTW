@@ -1,5 +1,6 @@
 """Measure read-only capture and recognition on a live panel or saved order fixture."""
 import argparse
+from contextlib import contextmanager
 import json
 import re
 import socket
@@ -76,6 +77,20 @@ def check_capture_endpoint(serial, port):
         raise ValueError("Raw transport comparison requires an explicit adb_server_port")
 
 
+@contextmanager
+def local_adb_stream(serial, port, service):
+    check_capture_endpoint(serial, port)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        status = bytearray(4)
+        for request in (f"host:transport:{serial}", service):
+            message = request.encode("ascii")
+            stream.sendall(f"{len(message):04x}".encode("ascii") + message)
+            receive_exact(stream, status)
+            if status != b"OKAY":
+                raise ValueError("ADB rejected the explicit device or capture service")
+        yield stream
+
+
 def raw_loopback_capture(serial, port, width, height, display_id):
     """Receive raw screencap through the existing ADB server without launching a client."""
     check_capture_endpoint(serial, port)
@@ -84,15 +99,7 @@ def raw_loopback_capture(serial, port, width, height, display_id):
     if display_id is not None and not re.fullmatch(r"[0-9]{1,20}", str(display_id)):
         raise ValueError("Invalid screencap display ID")
     display = "" if display_id is None else f" -d {display_id}"
-    requests = (f"host:transport:{serial}", f"exec:screencap{display}")
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
-        status = bytearray(4)
-        for request in requests:
-            message = request.encode("ascii")
-            stream.sendall(f"{len(message):04x}".encode("ascii") + message)
-            receive_exact(stream, status)
-            if status != b"OKAY":
-                raise ValueError("ADB rejected the explicit device or raw screenshot request")
+    with local_adb_stream(serial, port, f"exec:screencap{display}") as stream:
         header = bytearray(16)
         receive_exact(stream, header)
         observed_width, observed_height, pixel_format, _ = struct.unpack("<IIII", header)
@@ -104,6 +111,57 @@ def raw_loopback_capture(serial, port, width, height, display_id):
         if stream.recv(1):
             raise ValueError("ADB sent unexpected trailing bytes after the raw frame")
     return frame
+
+
+def decode_h264_samples(source, samples):
+    try:
+        import av
+    except ImportError as error:
+        raise ValueError("The optional PyAV decoder is required for the stream benchmark") from error
+    decoded, converted, frames = [], [], []
+    start = perf_counter_ns()
+    with av.open(source, format="h264", options={"probesize": "32768", "analyzeduration": "0"}) as container:
+        for frame in container.decode(video=0):
+            now = perf_counter_ns()
+            decoded.append((now - start) / 1_000_000)
+            frames.append(frame.to_ndarray(format="bgr24"))
+            converted.append((perf_counter_ns() - now) / 1_000_000)
+            if len(frames) >= samples:
+                break
+    return frames, decoded, converted
+
+
+def compare_stream(config, samples, screen, threads=None, fast_scene=True):
+    serial, port = config.get("adb_serial"), config.get("adb_server_port")
+    check_capture_endpoint(serial, port)
+    device = Device(config)
+    if device.display != 0 or (device.capture_id and device.capture_id[0] is not None):
+        raise ValueError("The Android screen recording benchmark requires the default display")
+    reader = Reader(threads, fast_scene=fast_scene)
+    beginning = perf_counter_ns()
+    expected = recognize(reader, recognition_frame(device.shot(), config.get("ocr_width")), screen)
+    screenshot_ms = (perf_counter_ns() - beginning) / 1_000_000
+    service = "exec:screenrecord --output-format=h264 --size 1280x720 --bit-rate 8000000 --time-limit 10 -"
+    beginning = perf_counter_ns()
+    with local_adb_stream(serial, port, service) as stream, stream.makefile("rb", buffering=0) as source:
+        stream_setup_ms = (perf_counter_ns() - beginning) / 1_000_000
+        frames, decoded, converted = decode_h264_samples(source, samples)
+    if len(frames) != samples or any(frame.shape != (720, 1280, 3) for frame in frames):
+        raise ValueError("Android did not return the requested stream sample count and resolution")
+    recognition = []
+    for frame in (frames[0], frames[-1]):
+        reader.invalidate()
+        now = perf_counter_ns()
+        actual = recognize(reader, recognition_frame(frame, config.get("ocr_width")), screen)
+        if actual != expected:
+            raise ValueError("The video stream did not match the exact screenshot observation")
+        recognition.append((perf_counter_ns() - now) / 1_000_000)
+    return {"screen": screen, "samples": samples, "resolution": [1280, 720],
+            "stable_observation_parity": True, "screenshot_first_read_ms": round(screenshot_ms, 3),
+            "time_to_first_decoded_frame_ms": round(stream_setup_ms + decoded[0], 3),
+            "decoded_frame_interval": Sweeper.sample_summary([b - a for a, b in zip(decoded, decoded[1:])]),
+            "frame_to_bgr": Sweeper.sample_summary(converted), "recognition": Sweeper.sample_summary(recognition),
+            "post_input_freshness_verified": False}
 
 
 def compare_raw_transport(config, samples, screen, threads=None, fast_scene=True):
@@ -222,6 +280,8 @@ def main():
     comparisons.add_argument("--compare-report-ocr", action="store_true", help="Compare identity and evidence on a battle report")
     comparisons.add_argument("--compare-raw-transport", action="store_true",
                              help="Compare raw ADB CLI capture with the existing loopback server")
+    comparisons.add_argument("--compare-stream", action="store_true",
+                             help="Measure read-only 720p Android video and check stable-panel recognition")
     parser.add_argument("--image", help="Use a saved frame for OCR comparison without connecting to ADB")
     args = parser.parse_args()
     if not 5 <= args.samples <= 40:
@@ -243,6 +303,8 @@ def main():
             result = compare_recognition(config, args.samples, mode, args.ocr_threads, args.image, not args.full_scene_ocr)
         elif args.compare_raw_transport:
             result = compare_raw_transport(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
+        elif args.compare_stream:
+            result = compare_stream(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
         else:
             result = benchmark(config, args.samples, args.screen, args.ocr_threads, not args.full_scene_ocr)
     except (OSError, RuntimeError, ValueError) as error:

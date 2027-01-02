@@ -1930,8 +1930,9 @@ class Sweeper:
         auto = self.plan.get("selection", {}).get("auto_fill", False)
         checked = {normalized(march["commander"]) for march in self.journal["marches"]}
         seen_pages = set()
+        scrolls_left = 2
         x, y = mob[1]
-        for page in range(5):
+        for page in range(3):
             visible = self.r.armies(im)
             rows = [r for r in visible if ARMY_NAME_TOP <= r["y"] < ARMY_NAME_BOTTOM]
             signature = tuple(normalized(row["name"]) for row in rows)
@@ -1993,15 +1994,16 @@ class Sweeper:
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
-            if best or (included and included <= checked and not auto):
+            if best or (included and included <= checked and not auto) or not scrolls_left:
                 break
             names = {r["name"] for r in rows}
             clipped_top = any(row["y"] < ARMY_NAME_TOP for row in visible)
-            moved = self.scroll_armies(names, up=True) if page == 0 and clipped_top else None
-            if moved is None and len(rows) >= 3:
-                moved = self.scroll_armies(names)
-            if moved is None and page == 0 and not clipped_top:
-                moved = self.scroll_armies(names, up=True)
+            if page == 0:
+                scroll_up = clipped_top
+            if len(rows) < 2 and not clipped_top:
+                break
+            moved = self.scroll_armies(names, up=scroll_up)
+            scrolls_left -= 1
             if moved is None:
                 break
             im = moved
@@ -2038,9 +2040,10 @@ class Sweeper:
 
     def select_order(self, frame, commander, y):
         reason = "army screen unreadable"
+        names = []
 
         def observe(im):
-            nonlocal reason
+            nonlocal reason, names
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
                 return "unreadable"
@@ -2061,16 +2064,19 @@ class Sweeper:
         state = observe(frame)
         if state == "ready":
             return frame
+        previous_highlight = names
         if state != "pending":
             self.tap(pt(243, y + 75))
         resolved = "unreadable"
+        samples = 0
 
         def settled(im):
-            nonlocal resolved
+            nonlocal resolved, samples
             resolved = observe(im)
-            return resolved in ("ready", "wrong")
+            samples += 1
+            return resolved == "ready" or (resolved == "wrong" and names != previous_highlight) or samples >= 2
 
-        current = self.wait_for(settled, limit=2.5)
+        current = self.wait_for(settled, limit=1.5)
         if current is not None and resolved == "ready":
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
