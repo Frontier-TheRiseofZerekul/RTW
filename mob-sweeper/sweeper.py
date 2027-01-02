@@ -1585,8 +1585,8 @@ class Sweeper:
                             "first_frame": self.trace_epoch + self.capture_count + int(not self.frame_current)}
         try:
             yield
-        except ScreenStalled as error:
-            if failed_evidence:
+        except (ScreenStalled, InputNotInvoked) as error:
+            if failed_evidence and not isinstance(error, ObserverUnavailable):
                 slot, details = failed_evidence
                 self.retain_decision_evidence(slot, str(error), **details)
             raise
@@ -3992,7 +3992,7 @@ class Sweeper:
             reason = self.maintenance.reconcile(driver)
             self.observe_maintenance(kind, subject, reason)
             self.report(reason)
-            if not driver.return_to_sweep(self.action_allowed):
+            if not self.leave_maintenance(driver):
                 self.report("maintenance screen did not return to the map")
                 self.finished_once, self.exit_code = True, 1
                 return True
@@ -4036,8 +4036,20 @@ class Sweeper:
             if due((kind, subject)) > self.now():
                 break
             inspected = True
-            reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
-                                           subject=subject, roster=roster)
+            try:
+                reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
+                                               subject=subject, roster=roster)
+            except ObserverUnavailable:
+                raise
+            except InputNotInvoked as error:
+                self.action_allowed()
+                if self.maintenance.pending is not None:
+                    raise
+                reason = f"maintenance input could not be verified before submission: {error}"
+                retry = getattr(driver, "unreadable_retry_seconds", 120)
+                schedule = self.maintenance.updated_schedule(session_id, self.revision, kind, subject,
+                                                             self.now() + retry, reason)
+                self.maintenance.save({**self.maintenance.data, "schedule": schedule})
             self.observe_maintenance(kind, subject, reason)
             visited.append({"kind": kind, "subject": subject, "outcome": reason})
             if self.maintenance.pending is not None:
@@ -4046,7 +4058,7 @@ class Sweeper:
             if reason == "maintenance verified" or one_visit:
                 break
         if inspected:
-            recovered = driver.return_to_sweep(self.action_allowed)
+            recovered = self.leave_maintenance(driver)
             elapsed_ms = (self.monotonic() - started) * 1000
             self.maintenance_dwell_ms.append(elapsed_ms)
             self.maintenance_visits.append({"started_at": visit_started, "elapsed_ms": round(elapsed_ms),
@@ -4060,6 +4072,18 @@ class Sweeper:
             self.maintenance_yield = one_visit
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
+
+    def leave_maintenance(self, driver):
+        if driver.return_to_sweep(self.action_allowed):
+            return True
+        recover = getattr(driver, "recover_to_sweep", None)
+        if recover is None:
+            return False
+        try:
+            with self.watch_screen("verify maintenance exit", 10, failed_evidence=("maintenance-refused", {})):
+                return recover()
+        except ScreenStalled:
+            return False
 
     def report_watch_until(self, order):
         eta = order.get("eta_at")
@@ -4331,9 +4355,13 @@ class Sweeper:
                     outcome = self.try_send(mob)
                     if outcome in ("error", "unreadable"):
                         self.retain_decision_evidence("dispatch-refused", outcome, mob=mob)
-            except ScreenStalled as error:
+            except ObserverUnavailable:
+                raise
+            except (ScreenStalled, InputNotInvoked) as error:
                 if self.journal["pending"] is not None:
                     raise
+                if isinstance(error, InputNotInvoked):
+                    self.action_allowed()
                 self.log(str(error))
                 try:
                     with self.watch_screen("close timed-out army preview", 10):

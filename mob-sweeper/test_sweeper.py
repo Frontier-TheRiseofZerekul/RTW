@@ -2331,6 +2331,29 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [])
         self.assertEqual(self.bot.maintenance.next_check("one-visit", self.bot.revision, "heal", None)["at"], treatment_at)
 
+    def test_rejected_training_preview_defers_the_queue_and_continues_after_verified_map_recovery(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
+
+        s.write_json("plan.json", {**PLAN, "session_id": "deferred-training", "training": MAINTENANCE_PLAN["training"]})
+        slot = ("training", "upper_left")
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {})
+        driver.one_visit_per_cycle = True
+        driver.submit = Mock(side_effect=s.InputNotInvoked("Verified input frame is missing or stale"))
+        driver.return_to_sweep = Mock(return_value=False)
+        driver.recover_to_sweep = Mock(return_value=True)
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: (MOB,)
+        with patch.object(self.bot, "try_send", return_value="pending") as dispatch:
+            self.bot.cycle()
+        dispatch.assert_called_once_with(MOB)
+        driver.recover_to_sweep.assert_called_once_with()
+        driver.submit.assert_called_once()
+        self.assertIsNone(self.bot.maintenance.pending)
+        self.assertEqual(self.device.taps, [])
+        check = self.bot.maintenance.next_check("deferred-training", self.bot.revision, *slot)
+        self.assertEqual(check["at"], self.now + 120)
+        self.assertIn("before submission", check["reason"])
+
     def test_live_cycle_defers_training_before_a_current_sweep_return(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
 
