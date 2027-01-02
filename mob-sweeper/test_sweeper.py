@@ -1589,6 +1589,22 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(s.Reader.army_troop_count(tokens, 685))
         self.assertIsNone(s.Reader.army_troop_count([*tokens, ("3,159", 389, 260)], 128))
 
+    def test_clipped_troop_count_allows_one_scroll_before_commander_evaluation(self):
+        s.write_json("plan.json", {**PLAN, "sweep": [{**PLAN["sweep"][0], "min_troops": 6000}]})
+        self.bot.reload()
+        self.device.frame = "map"
+        self.reader.armies = lambda frame: ([{**ROW, "troop_count": 6294}] if frame == "settled" else
+                                            [{**ROW, "y": 686, "troop_count": None}])
+        self.bot.scroll_armies = Mock(return_value="settled")
+        self.bot.select_order = Mock(return_value="settled")
+        self.bot.commit_dispatch = Mock(return_value="pending")
+
+        self.assertEqual(self.bot.try_send(MOB), "pending")
+
+        self.bot.scroll_armies.assert_called_once_with({"Isildur"}, up=False, needed_counts={"isildur"})
+        self.bot.select_order.assert_called_once_with("settled", "Isildur", MOB)
+        self.bot.commit_dispatch.assert_called_once_with("settled", MOB, "Isildur", 279)
+
     def test_repeated_coordinates_end_scope_instead_of_looping(self):
         origin = (1059, 1217)
         frames = iter([(40, origin, 2, 4), (40, origin, 3, 4)])

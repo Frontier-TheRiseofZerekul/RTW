@@ -67,6 +67,7 @@ SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469,
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
 MARCH_SHORTCUT_ROWS = (366, 445, 525, 604, 684)
+TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 INCOMING_MARCH = object()
 
 
@@ -410,7 +411,7 @@ class Reader:
 
     def armies(self, im):
         """Rows of Choose Army: name, level, stamina, power and y position."""
-        txt, rows = self.read(im, 45, 91, 442, 800), []
+        txt, rows = self.read(im, 45, 91, 442, ARMY_READER_BOTTOM), []
         for t, x, y in txt:
             lead = re.match(r"^\s*(\d{1,2})\s*(?=[^\W\d_])", t)
             name = (t[lead.end():] if lead else t).strip()
@@ -440,10 +441,10 @@ class Reader:
 
     @staticmethod
     def army_troop_count(tokens, name_y):
-        if name_y + 147 > 800:
+        if name_y + TROOP_COUNT_MAX_OFFSET > ARMY_READER_BOTTOM:
             return None
         counts = sorted((x, int(re.sub(r"[,.]", "", text.strip()))) for text, x, y in tokens
-                        if 230 <= x <= 420 and 119 <= y - name_y <= 147
+                        if 230 <= x <= 420 and 119 <= y - name_y <= TROOP_COUNT_MAX_OFFSET
                         and re.fullmatch(r"[1-9]\d*(?:[,.]\d{3})*", text.strip()))
         if not counts or len(counts) > 3 or any(b[0] - a[0] < 40 for a, b in zip(counts, counts[1:])):
             return None
@@ -2511,6 +2512,7 @@ class Sweeper:
         if self.visible_march_at_target(frame):
             self.log("Sweep skipped: a visible march route reaches the verified mob tile")
             return "skip"
+        self.badge_before_send = None
         badge_reader = getattr(self.r, "report_badge", None)
         if badge_reader and (badge := badge_reader(frame)) is not None:
             self.badge_before_send = (badge, self.now())
@@ -2531,7 +2533,8 @@ class Sweeper:
         x, y = mob[1]
         for page in range(3):
             rows = self.visible_army_rows(im)
-            signature = tuple(normalized(row["name"]) for row in rows)
+            signature = tuple((normalized(row["name"]), row.get("troop_count") is not None) for row in rows)
+            clipped_counts = set()
             if signature in seen_pages:
                 self.log("Army list returned to an already inspected page")
                 break
@@ -2544,13 +2547,17 @@ class Sweeper:
                 name = normalized(row["name"])
                 if name in checked:
                     continue
-                checked.add(name)
                 # A previous selection can move the list even when its quote never settles.
                 row = next((visible_row for visible_row in self.visible_army_rows(im)
                             if normalized(visible_row["name"]) == name), None)
                 if row is None:
                     continue
                 rule, why = self.check_row(row, mob)
+                if (why == "current troop count unreadable"
+                        and row["y"] + TROOP_COUNT_MAX_OFFSET > ARMY_READER_BOTTOM):
+                    clipped_counts.add(name)
+                    continue
+                checked.add(name)
                 if rule is None:
                     if name in included:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
@@ -2613,11 +2620,14 @@ class Sweeper:
             visible = self.r.armies(im)
             names = {r["name"] for r in visible if self.army_row_band(r["y"]) is not None}
             clipped_top = any(row["y"] - 8 < ARMY_LIST_TOP for row in visible)
-            if page == 0:
+            if clipped_counts:
+                scroll_up = False
+            elif page == 0:
                 scroll_up = clipped_top
-            if len(names) < 2 and not clipped_top:
+            if len(names) < 2 and not clipped_top and not clipped_counts:
                 break
-            moved = self.scroll_armies(names, up=scroll_up)
+            moved = (self.scroll_armies(names, up=scroll_up, needed_counts=clipped_counts)
+                     if clipped_counts else self.scroll_armies(names, up=scroll_up))
             scrolls_left -= 1
             if moved is None:
                 break
@@ -2638,7 +2648,7 @@ class Sweeper:
             self.leave_army_search(im)
         return result
 
-    def scroll_armies(self, previous_names, *, up=False):
+    def scroll_armies(self, previous_names, *, up=False, needed_counts=()):
         high, low = pt(243, 270), pt(243, 565)
         previous = self.army_list_sample(self.last_im)
         self.swipe(high, low, 380) if up else self.swipe(low, high, 380)
@@ -2648,8 +2658,11 @@ class Sweeper:
             sample = self.army_list_sample(frame)
             stationary = float(cv2.absdiff(previous, sample).mean()) <= 3
             previous = sample
-            return stationary and self.is_army_screen(frame) and bool(
-                {row["name"] for row in self.visible_army_rows(frame)} - previous_names
+            if not stationary or not self.is_army_screen(frame):
+                return False
+            rows = self.visible_army_rows(frame)
+            return bool({row["name"] for row in rows} - previous_names) or any(
+                normalized(row["name"]) in needed_counts and row.get("troop_count") is not None for row in rows
             )
 
         frame = self.wait_for(settled, limit=3.5)
