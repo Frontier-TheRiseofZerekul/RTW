@@ -451,7 +451,8 @@ class Reader:
     def owned_fort_controls(self, im, name, owner, base, *, catalog_owner_verified=False):
         """Read the selected fort's own slots and Move control beside its matching details."""
         tokens = self.read(im, 120, 132, 680, 720)
-        titles = [y for label, x, y in tokens if label.strip() == name and 250 <= x <= 470 and 145 <= y <= 325]
+        titles = [y for label, x, y in tokens if 250 <= x <= 470 and 145 <= y <= 325
+                  and self.fort_name_matches(label, name)]
         coordinates = [(point, y) for label, x, y in tokens if 265 <= x <= 475 and 435 <= y <= 675
                        and (point := self.land_overview_point(label)) is not None]
         if len(titles) != 1 or len(coordinates) != 1 or coordinates[0][0] != base:
@@ -485,6 +486,17 @@ class Reader:
         return {"occupied_slots": occupied_slots, "capacity": capacity,
                 "move": pt(*moves[0]) if len(moves) == 1 else None}
 
+    @staticmethod
+    def fort_name_matches(label, name):
+        """Allow the native fort list/detail OCR I/l difference only under the same tile identity."""
+        label = label.strip()
+        if label == name:
+            return True
+        if len(label) != len(name):
+            return False
+        differences = [(left, right) for left, right in zip(label, name) if left != right]
+        return len(differences) == 1 and set(differences[0]) == {"I", "l"}
+
     def fort_move_destination(self, im, name, base):
         """Recognize the named destination on an exact native Move screen."""
         if not self.army_screen(im):
@@ -493,7 +505,7 @@ class Reader:
         if heading != ["Move"]:
             return False
         marker = self.read(im, 770, 245, 1145, 394)
-        titles = [(x, y) for label, x, y in marker if label.strip() == name]
+        titles = [(x, y) for label, x, y in marker if self.fort_name_matches(label, name)]
         points = [(point, x, y) for label, x, y in marker
                   if (point := self.land_overview_point(label)) is not None]
         if len(titles) != 1 or len(points) != 1:
@@ -6135,7 +6147,11 @@ class Sweeper:
             survey.update(move_observation="commander preview", move_commander=commander,
                           move_stamina=choice["stamina"])
             self.mark_workflow_progress(("fort Move selected commander", survey["base"], commander))
-            self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"])
+            enabled, seconds, cost = self.r.order(frame)
+            if enabled and type(seconds) is int and seconds > 0 and type(cost) is int and 0 <= cost <= choice["stamina"]:
+                survey.update(move_seconds=seconds, move_stamina_cost=cost)
+            self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"],
+                                         seconds=survey.get("move_seconds"), stamina_cost=survey.get("move_stamina_cost"))
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]

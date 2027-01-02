@@ -570,6 +570,7 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_fort_move_commander(self.bot.shot(), survey)
         self.bot.tap_army_row.assert_called_once()
         self.assertEqual((survey["move_commander"], survey["move_stamina"]), ("Isildur", 145))
+        self.assertEqual((survey["move_seconds"], survey["move_stamina_cost"]), (279, 20))
         self.assertEqual(self.device.taps, [])
         self.assertIsNone(self.bot.journal["pending"])
 
@@ -6010,6 +6011,31 @@ class OcrTests(unittest.TestCase):
         self.assertFalse(reader.fort_move_destination(chooser, "No passing", (1023, 1222)))
         self.assertFalse(reader.fort_move_destination(chooser, "Another Fort", (1023, 1221)))
         self.assertFalse(reader.fort_move_destination(source, "No passing", (1023, 1221)))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_actual_selected_fort_move_has_a_distinct_native_travel_and_stamina_quote(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        with ZipFile(directory / "shire-overnight-233f0a4/fort-selected-0659/fort-move-preview.zip") as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            row, = [entry for entry in manifest["frames"] if "fort_move_commander" in entry["observations"]]
+            image = s.cv2.imdecode(np.frombuffer(archive.read(row["file"]), np.uint8), s.cv2.IMREAD_COLOR)
+        frame = s.recognition_frame(image, 1920)
+        self.assertTrue(reader.fort_move_destination(frame, "No passing", (1023, 1221)))
+        self.assertEqual(reader.order(frame), (True, 5135, 20))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_actual_fort_iron_spelling_requires_the_same_native_owner_and_coordinate(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"]).parent
+        folder = root / "rta-integration-handoff/commander-roster/fort-staging"
+        frame = s.recognition_frame(s.cv2.imread(str(folder / "native-1798893199397081.jpg")), 1920)
+        reader = s.Reader(2)
+        offer = reader.owned_fort_controls(frame, "300 lron", "777slayer", (501, 1013))
+        self.assertEqual((offer["occupied_slots"], offer["capacity"]), (0, 2))
+        self.assertIsNotNone(offer["move"])
+        self.assertIsNone(reader.owned_fort_controls(frame, "300 Iron", "Other", (501, 1013)))
+        self.assertIsNone(reader.owned_fort_controls(frame, "300 lron", "777slayer", (501, 1014)))
+        self.assertIsNone(reader.owned_fort_controls(frame, "300 Irom", "777slayer", (501, 1013)))
 
     @unittest.skipUnless(os.getenv("RTW_FORT_ROUTE_FIXTURES"), "retained native fort route is not supplied")
     def test_retained_owned_fort_route_confirms_ownership_and_native_search_origin(self):
