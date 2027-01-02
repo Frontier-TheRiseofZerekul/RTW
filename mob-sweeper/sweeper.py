@@ -4263,7 +4263,7 @@ def show_status(watch=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the local RTW mob sweeper.")
+    parser = argparse.ArgumentParser(description="RTA (Rise to Automate) for LOTR: Rise to War.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Read the current Android screen without tapping")
     modes.add_argument("--window-capture-checkpoint", nargs=9,

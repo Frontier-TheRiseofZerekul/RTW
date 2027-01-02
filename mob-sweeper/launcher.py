@@ -16,6 +16,7 @@ SURFACE = "#211e19"
 FIELD = "#2b2721"
 BORDER = "#5c5040"
 GOLD = "#e8bb68"
+APP_TITLE = "RTA | Rise to Automate"
 TEXT = "#f5eee1"
 DIM = "#c7bba9"
 RED = "#ffaaa1"
@@ -349,7 +350,7 @@ class Launcher:
         self.last_exit_shown = None
 
         theme(root)
-        root.title("RTW Mob Sweeper")
+        root.title(APP_TITLE)
         root.minsize(740, 610)
         root.geometry("1060x790")
         shell = ttk.Frame(root, padding=15, style="Shell.TFrame")
@@ -359,7 +360,7 @@ class Launcher:
         header = ttk.Frame(shell, padding=(14, 10))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(0, weight=1)
-        ttk.Label(header, text="RTW Mob Sweeper", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text=APP_TITLE, style="Title.TLabel").grid(row=0, column=0, sticky="w")
         self.state = ttk.Label(header, style="Hint.TLabel")
         self.state.grid(row=1, column=0, sticky="w", pady=(3, 0))
         for column, title in ((1, "Mathom coins"), (2, "Gems"), (3, "Verified sweeps")):

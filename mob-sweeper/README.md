@@ -1,12 +1,12 @@
-# RTW Mob Sweeper
+# RTA (Rise to Automate)
 
-A local Windows runner for sweeping mobs in LOTR: Rise to War through Android Debug Bridge (ADB). The runner uses local OCR and a validated plan. No AI account, API key, or AI credits are required. RTW still uses its normal game connection.
+RTA is a local Windows automation tool for LOTR: Rise to War through Android Debug Bridge (ADB). The runner uses local OCR and a validated plan. No AI account, API key, or AI credits are required. RTW still uses its normal game connection.
 
 ## Quick start
 
 1. Get the `scripts` branch of this repository and open the `mob-sweeper` folder. Run `install.bat`. The launcher needs standard Python with Tk support. The console runner can work without Tk.
 2. Open RTW on the world map with English text and a landscape 16:9 game view. In BlueStacks Desktop, open **Settings → Advanced**, enable the loopback Android connection, and save. Use the port shown in your instance. [BlueStacks Desktop ADB setup](https://support.bluestacks.com/hc/en-us/articles/50160237316237-How-to-Use-BlueStacks-Desktop-with-AI-Agents).
-3. Open `settings.bat` if you want the settings window. Enter your ADB executable, serial, and any custom local ADB server port in **Connection**. Use `check.bat` to check screen recognition without tapping the game. The launcher does not appear when you start the console runner.
+3. Open `RTA.bat` if you want the settings window. Enter your ADB executable, serial, and any custom local ADB server port in **Connection**. Use `check.bat` to check screen recognition without tapping the game. The launcher does not appear when you start the console runner.
 4. In **Commanders**, select the roster and limits. Click **Save**, then **Dry run** to validate. If the plan is paused, use **Resume** when ready. **One sweep** attempts at most one dispatch and waits for its matching battle report. **Start** runs continuously. Use automation only where your server permits it.
 
 ### BlueStacks Desktop and other ADB connections
@@ -17,7 +17,9 @@ Other emulators with working ADB may be discovered automatically. Pin their exec
 
 ## Launcher
 
-Run `settings.bat` explicitly to open the black-and-gold window. Opening it only reads local files. Saving, reloading, viewing status, and running a dry run do not tap the game.
+The existing `settings.bat` and `start.bat` entry points are also supported.
+
+Run `RTA.bat` explicitly to open the black-and-gold window. Opening it only reads local files. Saving, reloading, viewing status, and running a dry run do not tap the game.
 
 | Tab | What you can configure |
 | --- | --- |
@@ -45,19 +47,19 @@ Run these from the sweeper folder. None opens the settings window.
 
 ```bat
 check.bat
-start.bat --dry-run
-start.bat --once
-start.bat
-start.bat --status
-start.bat --watch-status
-start.bat --inspect-maintenance
-start.bat --inspect-battle
+RTA-headless.bat --dry-run
+RTA-headless.bat --once
+RTA-headless.bat
+RTA-headless.bat --status
+RTA-headless.bat --watch-status
+RTA-headless.bat --inspect-maintenance
+RTA-headless.bat --inspect-battle
 ```
 
 - Copy `plan.example.json` to `plan.json` for a small manual roster. `plan.expanded.example.json` is a paused example with hybrid selection, session caps, and maintenance configuration. The launcher can create the plan without editing JSON.
-- `--dry-run` validates and prints the plan without connecting to Android. `--check` through `start.bat` or `check.bat` is a separate read-only screen check.
+- `--dry-run` validates and prints the plan without connecting to Android. `--check` through `RTA-headless.bat` or `check.bat` is a separate read-only screen check.
 - `--once` ignores legacy scan and outfit jobs. It skips an unknown or unsafe target. If an earlier dispatch is unresolved, it works on that dispatch first. An exit code of 0 means the run reached its verified completion condition. A timeout, a missing plan, or an unqualified condition can produce a nonzero exit.
-- `start.bat` loops continuously under the saved plan. Press Ctrl+C in its console to stop. A headless plan can be paused and resumed by atomically saving `paused` to `true` or `false`. Invalid edits pause input and show a diagnostic.
+- `RTA-headless.bat` loops continuously under the saved plan. Press Ctrl+C in its console to stop. A headless plan can be paused and resumed by atomically saving `paused` to `true` or `false`. Invalid edits pause input and show a diagnostic.
 - `--status` and `--watch-status` read the local report. `--inspect-maintenance` and `--inspect-battle` read an already open game panel without tapping. For casualties, open **Total → Overview** in the game. For owned treatment items, open **Apothecary → Speed+** during a treatment. Conscript inspection lists running and idle queue positions separately. Continuous CLI starts can explicitly enable the legacy `commands.json` coordinate interface with `--allow-commands`. Normal runs and `--once` leave that interface off. Direct coordinates require verification of the intended screen.
 - Outside Windows, running `python sweeper.py --dry-run` or using the other Python flags may work in a compatible ADB environment, but this distribution and launcher were tested on Windows.
 
@@ -110,9 +112,9 @@ The default is one march. A larger requested concurrency opens another slot only
 
 ### Supervised maintenance qualification
 
-After live operation is explicitly resumed, use `start.bat --live-maintenance` for the first supervised check. It uses the same runner lock, plan, and receipt file as the regular script. Validate with `start.bat --dry-run` first. For a maintenance-only qualification, use a plan containing a unique `session_id` and the one maintenance policy being tested, with explicit caps. Leave the sweep roster, automatic commander selection, legacy commands and outfit jobs out of that plan. The standard launcher start remains available for regular sweeping.
+After live operation is explicitly resumed, use `RTA-headless.bat --live-maintenance` for the first supervised check. It uses the same runner lock, plan, and receipt file as the regular script. Validate with `RTA-headless.bat --dry-run` first. For a maintenance-only qualification, use a plan containing a unique `session_id` and the one maintenance policy being tested, with explicit caps. Leave the sweep roster, automatic commander selection, legacy commands and outfit jobs out of that plan. The standard launcher start remains available for regular sweeping.
 
-With `RTW_SWEEPER_OBSERVER=1`, `start.bat --heal-once --plan-file path\to\healing.json` runs one Apothecary visit under the existing runner lock. The healing plan needs a session ID, an enabled Apothecary policy and explicit resource limits. A submitted treatment must match the recorded receipt before another treatment can begin. If the world map opens on your settlement without an Enter button, add `--heal-home OWNER X Y` so the script can identify the settlement and verify its coordinates before entering.
+With `RTW_SWEEPER_OBSERVER=1`, `RTA-headless.bat --heal-once --plan-file path\to\healing.json` runs one Apothecary visit under the existing runner lock. The healing plan needs a session ID, an enabled Apothecary policy and explicit resource limits. A submitted treatment must match the recorded receipt before another treatment can begin. If the world map opens on your settlement without an Enter button, add `--heal-home OWNER X Y` so the script can identify the settlement and verify its coordinates before entering.
 
 - **Apothecary**. Set `apothecary.threshold_percent` to `0` to treat whenever there are wounds. With empty troop restrictions the adapter uses **Select all**, verifies the complete selection and submits the exact quoted treatment within the grain reserve and session cap. Set `apothecary.include` or `apothecary.exclude` to restrict which troop types are treated. An active treatment uses its countdown. A displayed zero can still represent an active treatment. Empty occupancy schedules a later check.
 - **Treatment Speed+**. Owned items require a separate enable switch, an item reserve and a session limit. The first qualification uses an item that leaves a readable countdown. The receipt pairs the timer reduction with one exact inventory decrement.
