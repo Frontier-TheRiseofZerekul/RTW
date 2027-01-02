@@ -858,6 +858,39 @@ class SweepTests(unittest.TestCase):
         self.bot.fort_transfers.expire(self.now)
         self.assertIsNone(self.bot.deferred_maintenance_at(22))
 
+    def test_stationed_fort_search_locks_the_native_cursor_after_exact_fort_focus(self):
+        base, camera = (560, 889), (561, 890)
+        self.reader.panel = lambda frame: (45, native_origin[0], 1, 6)
+        self.bot.ready_fort_sweep_bases = lambda: [base]
+        self.bot.annotate_decision_frame = Mock()
+        self.bot.open_owned_fort_list = lambda frame: self.bot.shot()
+        self.bot.set_search_level = lambda frame, requested: requested
+
+        def focus(overview, selected):
+            self.assertEqual(selected, base)
+            if verified_fort[0]:
+                self.bot.fort_map_base = base
+            self.device.frame = "map"
+            return self.bot.shot()
+
+        def open_panel(frame):
+            self.device.frame = "search"
+            return self.bot.shot()
+
+        self.bot.focus_owned_fort, self.bot.open_search_panel = focus, open_panel
+        native_origin, verified_fort = [camera], [False]
+        self.assertFalse(self.bot.accept_fort_sweep_panel(self.bot.shot()))
+        self.assertFalse(self.bot.open_stationed_fort_search(base, 45, self.bot.last_im))
+        verified_fort[0] = True
+        self.assertTrue(self.bot.open_stationed_fort_search(base, 45, self.bot.last_im))
+        self.assertEqual(self.bot.sweep_fort_base, base)
+        self.assertTrue(self.bot.local_scope_allows(camera))
+        self.assertFalse(self.bot.local_scope_allows((559, 888)))
+        self.assertTrue(self.bot.accept_fort_sweep_panel(self.bot.last_im))
+        self.bot.set_sweep_fort_base(None)
+        native_origin[0] = (562, 890)
+        self.assertFalse(self.bot.open_stationed_fort_search(base, 45, self.bot.last_im))
+
     def test_native_fort_quote_waits_for_the_same_highlight_and_an_enabled_control(self):
         from fort_live import NativeFortTransfer
         from forts import Fort, FortMoveQuote

@@ -2499,6 +2499,7 @@ class Sweeper:
         self.fort_catalog = None
         self.fort_map_base = None
         self.sweep_fort_base = None
+        self.sweep_fort_origin = None
         self.fort_search_retry = {}
         try:
             self.prior_fort_report = read_object(P("report.json"), {})
@@ -3773,7 +3774,7 @@ class Sweeper:
                     self.mark_workflow_progress(("native home navigation", self.local_home))
                     surface = self.last_im
                     reanchored = True
-                lv = (self.open_search(top, frame=surface, expected_origin=self.sweep_fort_base)
+                lv = (self.open_search(top, frame=surface, expected_origin=self.sweep_fort_origin)
                       if self.sweep_fort_base is not None else self.open_search(top, frame=surface))
         elif a == "home":
             lv = self.open_home_search(top)
@@ -3786,7 +3787,7 @@ class Sweeper:
                                         else "search upper bound could not be set within the plan")
             return None
         _, origin, _, _ = self.r.panel(self.last_im)
-        if self.sweep_fort_base is not None and origin != self.sweep_fort_base:
+        if self.sweep_fort_base is not None and origin != self.sweep_fort_origin:
             self.search_probe_reason = f"native search did not confirm the stationed fort at {self.sweep_fort_base}"
             return None
         if (not reanchored and self.local_home is not None and origin is not None
@@ -3923,9 +3924,10 @@ class Sweeper:
         self.log(f"Empty-search recovery: trying nearby verified origin {nearby}")
         return self.probe("current", upper)
 
-    def set_sweep_fort_base(self, base):
-        if self.sweep_fort_base != base:
-            self.sweep_fort_base = base
+    def set_sweep_fort_base(self, base, origin=None):
+        origin = base if origin is None else origin
+        if (self.sweep_fort_base, self.sweep_fort_origin) != (base, origin):
+            self.sweep_fort_base, self.sweep_fort_origin = base, origin
             self.anchor, self.top_seen, self.workflow_search_result = None, 0, None
 
     def ready_fort_sweep_bases(self, *, include_deferred=False):
@@ -3942,17 +3944,29 @@ class Sweeper:
                  and (include_deferred or self.monotonic() >= self.fort_search_retry.get(tuple(order["destination"]), 0))}
         return [base for base in preferred if base in bases] + sorted(bases - set(preferred))
 
-    def accept_fort_sweep_panel(self, frame, *, bases=None):
-        """Bind a fresh native cursor to an eligible durable garrison."""
+    def accept_fort_sweep_panel(self, frame, *, bases=None, focused_base=None):
+        """Bind a native search camera origin to an independently verified garrison."""
         if (not self.is_current_frame(frame) or not self.has_fresh_frame()
                 or self.search_scene(frame) != "search" or self.r.army_order_footer_visible(frame)):
             return False
         level, origin, _, _ = self.r.panel(frame)
-        if level is None or origin not in (self.ready_fort_sweep_bases() if bases is None else bases):
+        if level is None or origin is None:
             return False
-        if self.sweep_fort_base != origin:
-            self.annotate_decision_frame(frame, "stationed_fort_search", base=origin, level=level)
-        self.set_sweep_fort_base(origin)
+        bases = self.ready_fort_sweep_bases() if bases is None else bases
+        base = origin
+        if focused_base is not None and focused_base in bases:
+            # Focusing the exact owned card can center the native search one tile
+            # away on either axis. This is a camera origin, never a march source.
+            if any(abs(axis - focus) > 1 for axis, focus in zip(origin, focused_base)):
+                return False
+            base = focused_base
+        elif self.sweep_fort_base in bases and self.sweep_fort_origin == origin:
+            base = self.sweep_fort_base
+        if base not in bases:
+            return False
+        if (self.sweep_fort_base, self.sweep_fort_origin) != (base, origin):
+            self.annotate_decision_frame(frame, "stationed_fort_search", base=base, origin=origin, level=level)
+        self.set_sweep_fort_base(base, origin)
         return True
 
     def open_stationed_fort_search(self, base, upper, frame):
@@ -3961,9 +3975,15 @@ class Sweeper:
         if not self.is_current_frame(page):
             return False
         surface = self.focus_owned_fort(page, base)
-        if not self.is_current_frame(surface) or self.open_search(upper, frame=surface, expected_origin=base) is None:
+        if not self.is_current_frame(surface):
             return False
-        return self.accept_fort_sweep_panel(self.last_im, bases=(base,))
+        focused_base = base if self.fort_map_base == base else None
+        panel = self.open_search_panel(surface)
+        if not self.accept_fort_sweep_panel(panel, bases=(base,), focused_base=focused_base):
+            return False
+        if self.set_search_level(panel, upper) is None or not self.is_current_frame(self.last_im):
+            return False
+        return self.local_scope_allows(self.r.panel(self.last_im)[1])
 
     def choose_sweep_base(self, upper):
         bases = self.ready_fort_sweep_bases()
@@ -3997,7 +4017,7 @@ class Sweeper:
 
     def local_scope_allows(self, origin):
         if self.sweep_fort_base is not None:
-            return origin == self.sweep_fort_base
+            return origin == self.sweep_fort_origin
         if origin is None:
             return False
         if self.local_home is None:
@@ -6472,6 +6492,7 @@ class Sweeper:
                    if row["base"] == base and row["access"] == "owned"]
         if len(entries) != 1:
             return None
+        self.fort_map_base = None
         self.tap(entries[0]["point"], verified_frame=overview)
         def settled(view):
             return (self.r.overworld_modal(view) is None and not self.r.army_order_footer_visible(view)
