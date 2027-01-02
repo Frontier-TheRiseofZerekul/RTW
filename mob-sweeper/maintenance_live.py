@@ -98,6 +98,9 @@ class GameMaintenance:
         visible = self.reader.outfit_reserve_status(frame)
         if visible is not None:
             return visible if selected(frame) else None
+        prompt = self.reader.army_auto_confirmation(frame)
+        if isinstance(prompt, dict):
+            return prompt
         frame = self.open("Army")
         if frame is None:
             return None
@@ -116,6 +119,54 @@ class GameMaintenance:
             return None
         self.opened = "Outfit"
         return self.reader.outfit_reserve_status(confirmed)
+
+    def survey_outfit(self, commander, stock_troop=None):
+        """Collect separate formation, draft and authoritative stock evidence under one survey."""
+        start = self.frame()
+        notice = self.reader.army_refill_notice(start) if self.title(start, "Army") else None
+        notice_at = self.bot.last_frame_at
+        result = self.inspect_outfit(commander)
+        if result is None or result["panel"] != "outfit_reserves":
+            return result
+        frame = self.frame()
+        evidence = {**result, "observed_at": self.bot.last_frame_at, "draft_allocation": None,
+                    "outfit_field_text": self.reader.outfit_field_evidence(frame)}
+        if notice and normalized(notice["commander"]) == normalized(commander):
+            evidence["army_refill_notice"] = {**notice, "observed_at": notice_at}
+        if stock_troop:
+            if self.opened == "Outfit":
+                evidence["barracks_stock"] = self.inspect_refill_stock(stock_troop)
+            else:
+                evidence["barracks_stock"] = None
+                evidence["stock_observation_reason"] = "pre-existing Outfit view left open"
+        return evidence
+
+    def inspect_refill_stock(self, troop):
+        """Read one exact named Barracks card, including a card currently training."""
+        frame = self.leave_outfit(self.frame())
+        if frame is None:
+            return None
+        self.bot.tap(self.back, verified_frame=frame)
+        if self.bot.wait_for(self.settlement, limit=5) is None:
+            return None
+        self.opened = "settlement"
+        frame = self.open("Barracks")
+        if frame is None:
+            return None
+        _, card = self.find_training_card(frame, [troop])
+        if card is None:
+            return None
+        return {"source": "Barracks", "troop": troop, "stock": card["stock"],
+                "training": card["training"], "observed_at": self.bot.last_frame_at}
+
+    def leave_outfit(self, frame):
+        if self.reader.outfit_reserve_status(frame) is None:
+            return None
+        self.bot.tap(self.back, verified_frame=frame)
+        frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=4)
+        if frame is not None:
+            self.opened = "Army"
+        return frame
 
     def inspect_levy(self):
         """Find the city entry or read the already-open panel without claiming gold."""
@@ -238,13 +289,9 @@ class GameMaintenance:
                 return False
             self.opened = "Barracks"
         if self.opened == "Outfit":
-            if self.reader.outfit_reserve_status(frame) is None:
-                return False
-            self.bot.tap(self.back, verified_frame=frame)
-            frame = self.bot.wait_for(lambda im: self.title(im, "Army"), limit=4)
+            frame = self.leave_outfit(frame)
             if frame is None:
                 return False
-            self.opened = "Army"
         if self.opened in ("Apothecary", "Barracks", "Army"):
             if not self.title(frame, self.opened):
                 return self.accept_already_on_map(frame)

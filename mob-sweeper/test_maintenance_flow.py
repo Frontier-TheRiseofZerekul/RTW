@@ -113,6 +113,22 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4163}}))
         self.assertIsNone(confirmation(intent, {**proof, "stock": {"Guardian": 4162, "Guardians": 4162}}))
 
+    def test_refill_never_submits_149_guardians_for_a_100_guardian_plan(self):
+        plan = validate_plan({"session_id": "test", "selection": {"include": ["Dáin Ironfoot"]},
+                              "troops": {"manual": {"Guardian": 100}},
+                              "refill": {"enabled": True, "reserves": {"Guardian": 4000},
+                                         "max_units_per_session": 200}})
+        preview = {**REFILL, "commander": "Dáin Ironfoot", "army": {}, "stock": {"Guardian": 4346},
+                   "capacity": 6600, "command_cost": {"Guardian": 1}, "eligible": ["Guardian"]}
+        self.assertEqual(proposal("refill", plan, {**preview, "selection": {"Guardian": 100}},
+                                  empty_totals())["allocation"], {"guardian": 100})
+        driver = FixtureDriver(self, "refill", {**preview, "selection": {"Guardian": 149}}, None)
+        flow = self.journal()
+        flow.step("refill", plan, "revision", driver, lambda: None, subject="dain ironfoot")
+        self.assertIsNone(flow.pending)
+        self.assertEqual(driver.inputs, [])
+        self.assertEqual(flow.totals("test")["refill_units"], 0)
+
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},
                   "troops": {"ratios": {"Militia": 50, "Guardian": 50},

@@ -740,10 +740,46 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual((before["commander"], before["command"], before["complete_roster"]),
                          ("Dáin Ironfoot", {"used": 55, "capacity": 66}, False))
         self.assertEqual(before["visible_reserves"]["Guard of the Tower"], 8704)
+        self.assertEqual(before["positioned_labels"], ["Guardian"])
         after = self.reader.maintenance_status(self.frame("refill_after"))
         self.assertEqual(after["troop_gained"], {"Guardian": 1136})
+        self.assertEqual(after["visible_formation_counts"], [6600])
         self.assertEqual(after["command"], {"used": 66, "capacity": 66})
         self.assertFalse(after["reserve_delta_verified"])
+
+    def test_refill_survey_stops_at_native_auto_without_confirmation_input(self):
+        frame = self.frame("refill_draft")
+        bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        observation = driver.survey_outfit("Dáin Ironfoot", "Guardian")
+        self.assertEqual(observation, {"panel": "army_auto_confirmation", "draft_allocation": None})
+        bot.tap.assert_not_called()
+        bot.swipe.assert_not_called()
+
+    def test_read_exact_barracks_stock_without_opening_conscript(self):
+        outfit, army, city, barracks = map(self.frame, ("dain", "refill_after", "settlement", "refill_stock"))
+        bot = Mock(r=self.reader, last_im=outfit, frame_current=True, last_frame_at=100)
+        driver = GameMaintenance(bot, pt, (0, 0))
+        driver.opened = "Outfit"
+        button = self.reader.find_text(city, "^Barracks$", (105, 750, 360, 819))
+        actions = [(outfit, driver.back, army), (army, driver.back, city),
+                   (city, pt(button[0], button[1] - 75), barracks)]
+        seen = []
+
+        def navigate(point, *, verified_frame):
+            previous, expected, following = actions[len(seen)]
+            self.assertIs(verified_frame, previous)
+            self.assertEqual(point, expected)
+            seen.append(point)
+            bot.last_im = following
+
+        bot.tap.side_effect = navigate
+        bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
+        result = driver.inspect_refill_stock("Guardian")
+        self.assertEqual(result, {"source": "Barracks", "troop": "Guardian", "stock": 4346,
+                                  "training": 300, "observed_at": 100})
+        self.assertEqual(len(seen), 3)
+        bot.swipe.assert_not_called()
 
     def test_saved_army_distinguishes_displayed_zero_from_a_clipped_count(self):
         armies = {row["name"]: row["troop_count"] for row in self.reader.armies(self.frame("all_armies"))}

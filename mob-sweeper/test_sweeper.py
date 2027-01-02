@@ -1865,7 +1865,13 @@ class SweepTests(unittest.TestCase):
                     self.assertEqual(bot.maintenance_driver.home, ("Owner", (566, 930)))
             with self.assertRaises(SystemExit):
                 s.main(["--survey-levy", *options, "--allow-commands"])
-            self.assertEqual(bot.run.call_count, 3)
+            bot.survey_refill.return_value = 0
+            flags = ["--survey-refill", "Dáin Ironfoot", "--survey-refill-stock", "Guardians"]
+            self.assertEqual(s.main([*flags, *options]), 0)
+            bot.survey_refill.assert_called_once_with("Dáin Ironfoot", "Guardian")
+            with self.assertRaises(SystemExit):
+                s.main(["--survey-levy", "--survey-refill-stock", "Guardian", *options])
+            self.assertEqual(bot.run.call_count, 4)
 
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
         actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,
@@ -3554,11 +3560,12 @@ class OcrTests(unittest.TestCase):
         reader = s.Reader.__new__(s.Reader)
         tokens = {(1000, 23, 1270, 70): [("40 Balin", 1069, 55)],
                   (1000, 120, 1150, 173): [("24/30", 1076, 146)],
-                  (100, 723, 1240, 802): [("Militia", 200, 751), ("Herald", 412, 751), ("Knight", 620, 751),
-                                          ("1,302", 200, 783), ("1.3m", 412, 783), ("0", 620, 783)]}
+                  (95, 635, 1270, 804): [("Positioned", 200, 667), ("Militia", 200, 751), ("Herald", 412, 751),
+                                         ("Knight", 620, 751), ("1,302", 200, 783), ("1.3m", 412, 783), ("0", 620, 783)]}
         reader.read = lambda im, *box: tokens[box]
         result = reader.outfit_reserve_status(None)
         self.assertEqual(result["visible_reserves"], {"Militia": 1302, "Herald": None, "Knight": 0})
+        self.assertEqual(result["positioned_labels"], ["Militia"])
         self.assertFalse(result["complete_roster"])
         tokens[(1000, 120, 1150, 173)].clear()
         self.assertIsNone(reader.outfit_reserve_status(None))

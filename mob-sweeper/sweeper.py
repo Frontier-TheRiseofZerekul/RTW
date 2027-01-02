@@ -824,7 +824,7 @@ class Reader:
             return self.conscript_status(im)
         outfit = self.outfit_reserve_status(im)
         if outfit is not None:
-            return outfit
+            return {**outfit, "draft_allocation": None, "outfit_field_text": self.outfit_field_evidence(im)}
         if self.find_text(im, r"^Army$", (115, 23, 550, 102)):
             return self.army_refill_notice(im)
         if (self.find_text(im, r"^Gold Levy$", (270, 454, 770, 548))
@@ -835,6 +835,13 @@ class Reader:
         if march:
             current = next(iter(self.observed_sweeping_marches(im)), {})
             return {"panel": "march_route", **march, "remaining_seconds": current.get("remaining_seconds")}
+        auto = self.army_auto_confirmation(im)
+        if auto is not None:
+            return auto
+        commander = self.outfit_commander(im)
+        if commander:
+            return {"panel": "unclassified_named_army_view", "commander": commander, "draft_allocation": None,
+                    "outfit_field_text": self.outfit_field_evidence(im)}
         return None
 
     def conscript_status(self, im, *, slider_anchor=None):
@@ -940,8 +947,30 @@ class Reader:
         if len(found) != 1:
             return None
         troop, count = found[0]
+        formations = [int(text.strip().replace(",", "")) for text, x, y in self.read(im, 640, 180, 1370, 378)
+                      if 680 <= x <= 1335 and 210 <= y <= 365
+                      and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", text.strip())]
         return {"panel": "army_refill_notice", "commander": commander, "command": command,
-                "troop_gained": {troop: count}, "reserve_delta_verified": False}
+                "troop_gained": {troop: count}, "visible_formation_counts": formations, "reserve_delta_verified": False}
+
+    def army_auto_confirmation(self, im):
+        """Recognize the native fill prompt, which shows no exact named allocation."""
+        tokens = [(text.strip(), x, y) for text, x, y in self.read(im, 420, 185, 1040, 600)]
+
+        def anchored(label, left, right, top, bottom):
+            return sum(text == label and left <= x <= right and top <= y <= bottom for text, x, y in tokens) == 1
+
+        if (anchored("Auto", 640, 820, 209, 267) and anchored("Cancel", 510, 670, 545, 597)
+                and anchored("OK", 800, 931, 545, 597)):
+            body = " ".join(text for text, _, y in sorted(tokens, key=lambda token: token[2]) if 350 <= y <= 450)
+            if "will fill this Army to its max allowable Command." in body:
+                return {"panel": "army_auto_confirmation", "draft_allocation": None}
+        return None
+
+    def outfit_field_evidence(self, im):
+        """Preserve scoped text for review without treating OCR tokens as a draft allocation."""
+        return [{"text": text, "position": [round(x), round(y)]}
+                for text, x, y in self.read(im, 335, 165, 1380, 635)]
 
     def outfit_reserve_status(self, im):
         """Read the visible reserve strip without treating it as a complete inventory."""
@@ -951,7 +980,7 @@ class Reader:
         command = self.panel_capacity(self.read(im, 1000, 120, 1150, 173))
         if command is None:
             return None
-        strip = self.read(im, 100, 723, 1240, 802)
+        strip = self.read(im, 95, 635, 1270, 804)
         labels = [(token.strip(), x) for token, x, y in strip if 738 <= y <= 764
                   and re.fullmatch(r"[^\W\d_]+(?:[ '\u2019-][^\W\d_]+)*", token.strip())]
         values = [(int(token.strip().replace(",", "")), x) for token, x, y in strip if 774 <= y <= 797
@@ -959,15 +988,20 @@ class Reader:
         if len(labels) < 2 or len({troop_key(label) for label, _ in labels}) != len(labels):
             return None
         reserves = {}
+        positioned = []
         for label, x in labels:
             nearby = [value for value, vx in values if abs(vx - x) <= 22]
             reserves[label] = nearby[0] if len(nearby) == 1 else None
+            if sum(text.strip() == "Positioned" and abs(px - x) <= 22 and 645 <= y <= 690
+                   for text, px, y in strip) == 1:
+                positioned.append(label)
         if not any(value is not None for value in reserves.values()):
             return None
         catalog = load_test5_catalog()
         costs = {label: unit.command_units for label in reserves if (unit := catalog.get(troop_key(label)))}
         return {"panel": "outfit_reserves", "commander": commander, "command": command,
-                "visible_reserves": reserves, "complete_roster": False, "command_cost_hundredths": costs,
+                "visible_reserves": reserves, "positioned_labels": positioned,
+                "complete_roster": False, "command_cost_hundredths": costs,
                 "command_capacity_hundredths": command["capacity"] * COMMAND_UNITS_PER_POINT,
                 "cost_source_build": TEST5_BUILD}
 
@@ -4496,7 +4530,7 @@ class Sweeper:
     def heal_once(self):
         return self.maintenance_once("heal")
 
-    def survey_refill(self, commander):
+    def survey_refill(self, commander, stock_troop=None):
         """Gather current named reserve and command evidence with no draft or receipt mutation."""
         self.reload()
         self.action_allowed()
@@ -4506,19 +4540,26 @@ class Sweeper:
             self.report("refill inspection stopped; commander unavailable or an action needs reconciliation")
             return 1
         driver = self.maintenance_driver
-        with self.watch_screen("inspect named Outfit", 22):
-            observation = driver.inspect_outfit(commander)
+        with self.watch_screen("inspect named Outfit and reserves" if stock_troop else "inspect named Outfit",
+                               38 if stock_troop else 22):
+            observation = driver.survey_outfit(commander, stock_troop)
         if observation is None:
             self.report("refill inspection stopped; matching Outfit and named reserves could not be verified")
             return 1
-        print(json.dumps({**observation, "needed": ["exact named deployed counts and draft additions",
-                                                    "matching saved-army and reserve change"]}, ensure_ascii=True),
-              flush=True)
+        observation["needed"] = ["exact named deployed counts and manual draft quantities",
+                                 "matching saved-army and authoritative Barracks reserve change"]
+        print(json.dumps(observation, ensure_ascii=True), flush=True)
+        if observation["panel"] == "army_auto_confirmation":
+            self.report("refill survey stopped at Auto confirmation; the prompt gives no named allocation")
+            return 1
         if driver.opened:
             with self.watch_screen("leave inspected Outfit", 12):
                 if not driver.return_to_sweep(self.action_allowed):
                     self.report("refill inspection stopped; map exit not verified")
                     return 1
+        if stock_troop and not observation["barracks_stock"]:
+            self.report(f"Outfit observation verified; exact {stock_troop} Barracks stock unavailable")
+            return 3
         self.report("Outfit observation verified; draft controls untouched")
         return 0
 
@@ -4967,6 +5008,8 @@ def main(argv=None):
     modes.add_argument("--train-once", action="store_true", help="Run one observed Barracks visit for a designated queue")
     modes.add_argument("--survey-refill", metavar="COMMANDER",
                        help="Observe one named Outfit without adjusting troops or saving a draft")
+    parser.add_argument("--survey-refill-stock", metavar="TROOP",
+                        help="Also observe this named Barracks reserve card during the Outfit survey")
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
     modes.add_argument("--return-to-map", action="store_true",
                        help="Leave an exact unsubmitted Conscript draft and stop once the world map is verified")
@@ -5012,6 +5055,12 @@ def main(argv=None):
         parser.error("Maintenance surveys require a verified --maintenance-home and a separate --plan-file")
     if survey in ("refill", "recall") and not (args.survey_refill or args.survey_recall or "").strip():
         parser.error("Refill and recall surveys require an exact commander name")
+    stock_troop = None
+    if args.survey_refill_stock is not None:
+        unit = load_test5_catalog().get(troop_key(args.survey_refill_stock))
+        if survey != "refill" or unit is None:
+            parser.error("--survey-refill-stock requires --survey-refill and a named Test 5 troop")
+        stock_troop = unit.name
     local_home = None
     if args.local_home:
         owner, x, y = args.local_home
@@ -5153,7 +5202,7 @@ def main(argv=None):
             if maintenance_once:
                 return bot.run(lambda: bot.maintenance_once(maintenance_once))
             if survey == "refill":
-                return bot.run(lambda: bot.survey_refill(args.survey_refill))
+                return bot.run(lambda: bot.survey_refill(args.survey_refill, stock_troop))
             if survey:
                 return bot.run(lambda: bot.survey_maintenance(survey, args.survey_recall))
             return bot.run()
