@@ -148,13 +148,13 @@ class Reader:
     checkpoint = None
 
     @staticmethod
-    def visible_back_control(im):
+    def visible_back_control(im, *, left_edge=.015):
         """Recognize the gold hooked Back icon in the game navigation header."""
         if not isinstance(im, np.ndarray) or im.ndim != 3:
             return None
         height, width = im.shape[:2]
-        left, top = round(.015 * width), round(.012 * height)
-        right, bottom = round(.074 * width), round(.075 * height)
+        left, top = round(left_edge * width), round(.012 * height)
+        right, bottom = round((left_edge + .059) * width), round(.075 * height)
         crop = im[top:bottom, left:right]
         if not crop.size:
             return None
@@ -338,6 +338,8 @@ class Reader:
             action = "close treatment speedup" if title == "treatment speedup" else "close native map panel"
             return NavigationView(title, action, self.overworld_modal_close(im))
         back = self.visible_back_control(im)
+        if back is None and (atlas_back := self.strategic_map_back(im)) is not None:
+            return NavigationView("strategic map", "back", atlas_back)
         if local := self.local_navigation_heading(im):
             if local == "Choose Army":
                 return NavigationView("armies", "back", back)
@@ -361,6 +363,17 @@ class Reader:
             return NavigationView(scene, "back", back)
 
         return self.local_navigation_view(im, back)
+
+    def strategic_map_back(self, im):
+        """Recognize the atlas by its displaced Back and its native coordinate toolbar."""
+        back = self.visible_back_control(im, left_edge=.003)
+        if back is None:
+            return None
+        fields = [text.strip() for text, _, _ in sorted(self.read(im, 690, 744, 1450, 796), key=lambda item: item[1])]
+        if (len(fields) == 4 and fields[0] == "Display Content" and fields[3] == "Go"
+                and all(re.fullmatch(r"[0-9]{1,4}", field) for field in fields[1:3])):
+            return back
+        return None
 
     def local_navigation_view(self, im, back, local=None, *, modal_visible=False):
         modal_heading = modal_visible or (local is not None and has_modal_title(self.read(im, 415, 195, 1045, 295)))
@@ -6765,7 +6778,10 @@ class Sweeper:
                 if self.deferred_maintenance_at(4) is None and not self.scheduled_work_due():
                     self.observe_fort_move_commander(preview, survey, fort=fort, started_at=started_at)
             current = self.last_im
-            if self.is_current_frame(current) and survey["move_observation"] != "transfer attempted":
+            if survey["move_observation"] == "transfer attempted":
+                # The submitted control closes its own chooser. Back during the fade opens the atlas.
+                return True
+            if self.is_current_frame(current):
                 self.annotate_decision_frame(current, "fort_move_arrival", base=base, scene=survey["move_observation"])
                 reason = ({"commander preview": "selected commander for exact native fort Move",
                            "army chooser": "native army chooser after verified fort Move"}

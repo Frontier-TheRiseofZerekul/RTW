@@ -690,6 +690,32 @@ class SweepTests(unittest.TestCase):
             with self.assertRaisesRegex(s.ScreenStalled, "fort preparation exceeded"):
                 self.bot.workflow_checkpoint()
 
+    def test_fort_move_submission_never_backs_out_of_the_native_transition(self):
+        base = (560, 889)
+        survey = {"name": "Ruins", "base": base, "origin": base, "eligible_targets": [MOB]}
+        move = (.7, .57)
+        self.device.frame = "owned forts"
+        self.bot.open_owned_fort_list = lambda frame: self.bot.shot()
+        self.bot.focus_owned_fort = lambda frame, destination: self.bot.shot()
+        self.reader.owned_fort_controls = lambda *args, **kwargs: {"occupied_slots": 0, "capacity": 5, "move": move}
+        self.reader.fort_move_destination = lambda frame, *args: frame == "armies"
+        self.bot.recover_native_map = Mock()
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "armies"
+
+        def submitted(*args, **kwargs):
+            survey["move_observation"] = "transfer attempted"
+            self.device.frame = "fading Move"
+            self.bot.shot()
+
+        self.device.tap = tap
+        self.bot.observe_fort_move_commander = submitted
+        self.assertTrue(self.bot.survey_owned_fort_move(survey))
+        self.bot.recover_native_map.assert_not_called()
+        self.assertEqual(self.device.taps, [move])
+
     def test_fort_list_waits_for_current_toolbar_after_search_closes(self):
         entry = (.9, .4)
         self.device.frame = "fading search"
@@ -7324,6 +7350,23 @@ class OcrTests(unittest.TestCase):
         blank_gold[1900:2080, 3500:3756] = (106, 162, 179)
         self.assertTrue(reader.order_button_is_gold(blank_gold))
         self.assertIsNone(reader.fort_move_quote(blank_gold, *identity))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_strategic_map_uses_its_own_verified_back(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        with ZipFile(directory / "shire-overnight-450045a/first-native-transfer/world-atlas-recovery.zip") as archive:
+            image = s.cv2.imdecode(np.frombuffer(archive.read("frame-1798900362520166.png"), np.uint8),
+                                   s.cv2.IMREAD_COLOR)
+        reader = s.Reader(2)
+        for width in (960, 1920, 3840):
+            with self.subTest(width=width):
+                frame = s.recognition_frame(image, width)
+                view = reader.navigation_view(frame, lambda: "other")
+                self.assertEqual((view.screen, view.action), ("strategic map", "back"))
+                self.assertAlmostEqual(view.point[0], .033, places=2)
+        wrong_screen = image.copy()
+        wrong_screen[1990:, :] = 0
+        self.assertNotEqual(reader.navigation_view(wrong_screen, lambda: "other").screen, "strategic map")
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_native_fort_move_arrow_during_its_vertical_animation(self):

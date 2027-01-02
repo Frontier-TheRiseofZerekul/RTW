@@ -39,6 +39,7 @@ PARENT_SCREENS = {
     "gold levy": {"settlement"},
     "land overview": {"map"},
     "map land card": {"map"},
+    "strategic map": {"map", "search"},
 }
 
 
