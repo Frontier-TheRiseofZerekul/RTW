@@ -100,6 +100,8 @@ MARCH_SHORTCUT_ROW_TOLERANCE = 8
 MARCH_SHORTCUT_TIMER_TOLERANCE = 3
 REPORT_RETURN_WINDOW = 18
 MAX_MAINTENANCE_VISIT = 32
+SEARCH_RETRY_SECONDS = 60
+EMPTY_SEARCH_STATUS = "search verified empty within the requested levels"
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 SWEEP_HEADING_BOX = (880, 35, 1040, 84)
 MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
@@ -2016,6 +2018,7 @@ class Sweeper:
         self.search_cursor_issue = None
         self.search_power_rejected_level = None
         self.search_observed_empty = False
+        self.empty_search_due_at = 0.0
         self.search_observed_results = False
         self.search_remaining = None
         self.search_targets = OrderedDict()
@@ -2529,6 +2532,7 @@ class Sweeper:
         if self.revision != previous_revision:
             self.status_tasks = None
             self.next_maintenance_check = None
+            self.empty_search_due_at = 0.0
 
     def stop_requested(self):
         return bool(self.stop_file and os.path.isfile(self.stop_file))
@@ -3652,6 +3656,7 @@ class Sweeper:
         self.cache_key = key
         self.empty.clear()
         self.empty_search_scopes.clear()
+        self.empty_search_due_at = 0.0
         self.local_search_pans.clear()
         self.next_local_empty_recovery = 0
         self.travel_observations.clear()
@@ -5714,6 +5719,14 @@ class Sweeper:
                 self.nap_until_work(15)
             return
 
+        if self.monotonic() < self.empty_search_due_at and not self.wake_for_native_search():
+            if self.observe_forts_when_idle() or self.idle_maintenance():
+                return
+            if self.state != EMPTY_SEARCH_STATUS:
+                self.report(EMPTY_SEARCH_STATUS, sweep_block=EMPTY_SEARCH_STATUS)
+            self.wait_after_search(max(0, self.empty_search_due_at - self.monotonic()))
+            return
+
         if self.home_coordinates is None:
             upper = max(rule["max_level"] for rule in rules)
             with self.watch_screen("home search origin", 14):
@@ -5809,7 +5822,9 @@ class Sweeper:
         elif self.search_observed_results:
             status = "search results exhausted without an eligible sweep"
         elif self.search_observed_empty:
-            status = "search verified empty within the requested levels"
+            status = EMPTY_SEARCH_STATUS
+            if not self.once and not self.search_remaining:
+                self.empty_search_due_at = self.monotonic() + SEARCH_RETRY_SECONDS
         else:
             status = "no eligible search verified for this plan"
         if self.search_remaining:
@@ -5822,7 +5837,29 @@ class Sweeper:
             if self.search_observed_empty and not self.search_remaining and self.observe_forts_when_idle():
                 return
             if not self.idle_maintenance():
-                self.wait_after_search(60)
+                delay = (max(0, self.empty_search_due_at - self.monotonic()) if status == EMPTY_SEARCH_STATUS
+                         else SEARCH_RETRY_SECONDS)
+                self.wait_after_search(delay)
+
+    def wake_for_native_search(self):
+        """Accept a fresh result cursor even while an earlier empty query is deferred."""
+        if self.monotonic() >= self.empty_search_due_at or not self.has_fresh_frame():
+            return False
+        frame = self.last_im
+        if self.search_scene(frame) != "search" or self.r.army_order_footer_visible(frame):
+            return False
+        scope = self.r.panel(frame)
+        level, origin, index, count = scope
+        if (type(index) is not int or type(count) is not int or not 1 <= index <= count or level is None
+                or not self.local_scope_allows(origin)
+                or not any(rule["min_level"] <= level <= rule["max_level"] for rule in self.rules())):
+            return False
+        self.workflow_search_result = scope
+        self.empty_search_due_at = 0.0
+        for key in tuple(self.empty_search_scopes):
+            if key[0] == origin and key[1] >= level:
+                del self.empty_search_scopes[key]
+        return True
 
     def wait_after_search(self, seconds):
         """Observe active sweeps while honoring the native search retry delay."""
@@ -5843,6 +5880,8 @@ class Sweeper:
             for order in due:
                 if self.check_due_report(order, quick=self.concurrency() != 1):
                     return
+            if self.wake_for_native_search():
+                return
 
     def matching_active_march(self, im, pending):
         matches = [observation for observation in self.r.observed_sweeping_marches(im)

@@ -917,6 +917,74 @@ class SweepTests(unittest.TestCase):
         self.reader.current_sweep_finished.assert_called_once_with("map", order)
         self.assertEqual(self.device.taps, [])
 
+    def test_empty_search_retry_survives_a_maintenance_watchdog_yield(self):
+        def empty_search(rules):
+            self.bot.search_observed_empty = True
+            return iter(())
+
+        self.bot.candidates = Mock(side_effect=empty_search)
+        self.bot.idle_maintenance = Mock(side_effect=[s.WorkflowRecheck("maintenance stalled"), False])
+        self.bot.wait_after_search = Mock()
+
+        with self.assertRaisesRegex(s.WorkflowRecheck, "maintenance stalled"):
+            self.bot.cycle()
+        self.now += 12
+        self.bot.cycle()
+
+        self.bot.candidates.assert_called_once()
+        self.bot.wait_after_search.assert_called_once_with(48)
+        self.assertEqual(self.device.taps, [])
+
+    def test_empty_search_retry_wakes_for_a_fresh_native_result_scope(self):
+        def empty_search(rules):
+            self.bot.search_observed_empty = True
+            self.bot.empty_search_scopes[(FIXTURE_HOME, 45)] = self.now
+            return iter(())
+
+        self.bot.candidates = Mock(side_effect=empty_search)
+        self.bot.idle_maintenance = Mock(return_value=True)
+        self.bot.cycle()
+
+        result = (40, FIXTURE_HOME, 1, 2)
+        self.device.frame = "search"
+        self.reader.panel = Mock(return_value=result)
+        self.bot.wait_after_search(60)
+
+        self.assertEqual(self.now, TIME + 10)
+        self.assertEqual(self.bot.workflow_search_result, result)
+        self.assertNotIn((FIXTURE_HOME, 45), self.bot.empty_search_scopes)
+        self.assertEqual(self.device.taps, [])
+
+    def test_empty_search_retry_keeps_unverified_native_results_deferred(self):
+        self.bot.empty_search_due_at = TIME + 60
+        self.bot.local_home = FIXTURE_HOME
+        self.device.frame = "search"
+        self.bot.shot()
+        self.reader.panel = Mock()
+        for scope in ((40, FIXTURE_HOME, 0, 2), (40, FIXTURE_HOME, 3, 2),
+                      (46, FIXTURE_HOME, 1, 2), (40, (700, 800), 1, 2)):
+            with self.subTest(scope=scope):
+                self.reader.panel.return_value = scope
+                self.assertFalse(self.bot.wake_for_native_search())
+                self.assertEqual(self.bot.empty_search_due_at, TIME + 60)
+                self.assertIsNone(self.bot.workflow_search_result)
+
+    def test_an_edited_plan_can_search_before_an_empty_scope_retry(self):
+        def empty_search(rules):
+            self.bot.search_observed_empty = True
+            return iter(())
+
+        self.bot.candidates = Mock(side_effect=empty_search)
+        self.bot.idle_maintenance = Mock(return_value=True)
+        self.bot.cycle()
+
+        self.now += 6
+        s.write_json("plan.json", {**PLAN, "plan_id": "new target rules"})
+        self.bot.cycle()
+
+        self.assertEqual(self.bot.candidates.call_count, 2)
+        self.assertEqual(self.device.taps, [])
+
     def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
         scope = (40, (1059, 1217), 2, 4)
         other_scope = (40, (1059, 1217), 3, 4)
