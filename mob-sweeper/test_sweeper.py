@@ -1572,6 +1572,37 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual(self.device.taps, [])
                 self.assertFalse(self.bot.due_scheduled_maintenance())
 
+    def test_full_army_and_expired_recall_timers_do_not_starve_fort_search(self):
+        plan = {**PLAN, "session_id": "native-timer", "forts": {"enabled": True},
+                "selection": {"include": ["Isildur"]},
+                "recall_speedups": {"enabled": True},
+                "levy": {"enabled": True}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.observer = Mock()
+        self.bot.to_map = Mock(return_value=None)
+        driver = RoutingMaintenanceDriver(
+            self, {("refill", "isildur"): None, ("recall_speedup", "balin"): None, ("levy", None): None}, {})
+        driver.native_refill = True
+        self.bot.maintenance_driver = driver
+
+        def record(kind, subject, reason, **kwargs):
+            schedule = self.bot.maintenance.updated_schedule(
+                plan["session_id"], self.bot.revision, kind, subject, TIME - 5, reason, **kwargs)
+            self.bot.maintenance.save({**self.bot.maintenance.data, "schedule": schedule})
+
+        record("refill", "isildur", "army already at full command", full_troops=6000)
+        record("recall_speedup", "balin", "could not verify this returning commander and route")
+        self.assertFalse(self.bot.due_scheduled_maintenance())
+        self.bot.observe_forts_when_idle()
+        self.bot.to_map.assert_called_once()
+        self.assertEqual(driver.observations, [])
+
+        record("levy", None, "native levy timer elapsed", native_deadline=True)
+        self.assertTrue(self.bot.due_scheduled_maintenance())
+        self.assertFalse(self.bot.observe_forts_when_idle())
+        self.bot.to_map.assert_called_once()
+
     def test_empty_search_rechecks_an_unsurveyed_owned_fort_at_the_workflow_wake(self):
         self.bot.plan["forts"] = {"enabled": True}
         self.bot.observer = Mock()

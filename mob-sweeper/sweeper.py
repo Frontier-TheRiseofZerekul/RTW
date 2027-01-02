@@ -5542,6 +5542,25 @@ class Sweeper:
             return "Waiting", "Scheduled after the last observed check", details
         return "Inspection due", "Needs a current screen observation and policy check", details
 
+    def maintenance_tasks(self, kinds):
+        roster = self.maintenance_roster()
+        returns = self.current_return_orders() if "recall_speedup" in kinds else {}
+        roster["return_routes"] = self.current_return_routes(returns)
+        roster["return_jobs"] = {name: return_job_identity(order) for name, order in returns.items()}
+        subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
+                    "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,),
+                    "owned_speedup": (None,), "recall_speedup": sorted(returns), "levy": (None,)}
+        return roster, [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
+
+    def runnable_maintenance_tasks(self, roster, tasks):
+        session = self.plan.get("session_id")
+        entries = self.maintenance.schedule(session, self.revision)["entries"]
+        for kind, subject in tasks:
+            entry = entries.get(kind, {}).get(subject or "", {})
+            if ("full_troops" not in entry and self.maintenance.unresolved_for(
+                    kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None):
+                yield (kind, subject), entry
+
     def handle_maintenance(self, *, only=None):
         self.next_maintenance_check = None
         self.status_tasks = None
@@ -5590,18 +5609,8 @@ class Sweeper:
             self.nap(15)
             return True
 
-        roster = self.maintenance_roster()
-        returns = self.current_return_orders() if "recall_speedup" in kinds else {}
-        roster["return_routes"] = self.current_return_routes(returns)
-        roster["return_jobs"] = {name: return_job_identity(order) for name, order in returns.items()}
-        subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
-                    "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
-                    "recall_speedup": sorted(roster["return_routes"]), "levy": (None,)}
-        tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
-        self.status_tasks = tasks
-        tasks = [(kind, subject) for kind, subject in tasks if self.maintenance.unresolved_for(
-            kind, subject, return_job=roster["return_jobs"].get(subject) if kind == "recall_speedup" else None) is None
-                 and "full_troops" not in self.maintenance.next_check(session_id, self.revision, kind, subject)]
+        roster, self.status_tasks = self.maintenance_tasks(kinds)
+        tasks = [task for task, _ in self.runnable_maintenance_tasks(roster, self.status_tasks)]
 
         def scheduled_entry(task):
             return self.maintenance.next_check(session_id, self.revision, *task)
@@ -5986,11 +5995,9 @@ class Sweeper:
         if not session or not self.maintenance_driver:
             return False
         kinds, _ = self.maintenance_kinds()
-        entries = self.maintenance.schedule(session, self.revision)["entries"]
+        roster, tasks = self.maintenance_tasks(kinds)
         now = self.now()
-        return any(0 < entry["at"] <= now
-                   and self.maintenance.unresolved_for(kind, subject) is None
-                   for kind in kinds for subject, entry in entries.get(kind, {}).items())
+        return any(0 < entry.get("at", 0) <= now for _, entry in self.runnable_maintenance_tasks(roster, tasks))
 
     def observe_forts_when_idle(self, *, continue_only=False):
         """Survey an owned fort without moving an army, or resume a prepared stage."""
