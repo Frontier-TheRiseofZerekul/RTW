@@ -322,6 +322,41 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.recover_native_map(frame))
         self.assertEqual(self.device.taps, [])
 
+    def test_native_recovery_observes_the_parent_after_a_slow_transition(self):
+        from navigation import NavigationView
+
+        back = (0.04, 0.04)
+        frames = iter(("army", "army fading", "army fading", "settlement", "map"))
+        views = {
+            "army": NavigationView("army", "back", back),
+            # Real captures can show the departing title over an already-visible parent.
+            "army fading": NavigationView("army", "back"),
+            "settlement": NavigationView("settlement", "back", back),
+            "map": NavigationView("map"),
+        }
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+
+        def capture():
+            self.now += 2
+            return next(frames)
+
+        self.device.shot = capture
+        recovered = self.bot.recover_native_map(self.bot.shot())
+        self.assertEqual(recovered, "map")
+        self.assertEqual(self.device.taps, [back, back])
+
+    def test_native_recovery_accepts_map_arriving_while_a_control_is_absent(self):
+        from navigation import NavigationView
+
+        frames = iter(("army fading", "map"))
+        self.reader.navigation_view = lambda frame, scene: (
+            NavigationView("army", "back") if frame == "army fading" else NavigationView("map"))
+        self.device.shot = lambda: next(frames)
+
+        self.assertEqual(self.bot.recover_native_map(self.bot.shot()), "map")
+        self.assertEqual(self.device.taps, [])
+
     def test_preview_or_unknown_ack_does_not_count_as_sent(self):
         self.assertEqual(self.commit(), "pending")
         self.assertEqual(self.device.taps, [s.SEND])
@@ -3318,6 +3353,58 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.inputs, [slot])
         self.assertIn("no safe map or Search control verified", self.bot.state)
         self.assertEqual(self.device.taps, [])
+
+    def test_sweeping_resumes_after_a_delayed_maintenance_exit_without_repeating_back(self):
+        from navigation import NavigationView
+
+        back = (0.04, 0.04)
+        views = {
+            "army": NavigationView("army", "back", back),
+            "fading": NavigationView("army", "back"),
+            "city": NavigationView("settlement", "back", back),
+            "map": NavigationView("map"),
+        }
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+        self.device.frame = "map"
+
+        def capture():
+            if self.device.frame == "fading":
+                self.now += 4
+            return self.device.frame
+
+        def tap(*point):
+            self.assertEqual(point, back)
+            self.device.taps.append(point)
+            self.device.frame = {"army": "fading", "city": "map"}[self.device.frame]
+
+        def sleep(seconds):
+            self.now += seconds
+            if self.bot.state.startswith("waiting for a verified navigation result"):
+                self.device.frame = "city"
+
+        def interrupted_maintenance():
+            self.device.frame = "army"
+            self.bot.shot()
+            raise s.WorkflowRecheck("maintenance visit interrupted")
+
+        def next_sweep(_rules):
+            if self.device.taps:
+                self.assertEqual(self.device.frame, "map")
+                self.bot.finished_once = True
+            return ()
+
+        self.device.shot = capture
+        self.device.tap = tap
+        self.bot._sleep = sleep
+        self.bot.candidates = Mock(side_effect=next_sweep)
+        self.bot.idle_maintenance = Mock(side_effect=interrupted_maintenance)
+        self.bot.scheduled_work_due = Mock(side_effect=lambda: self.bot.finished_once)
+        self.assertEqual(self.bot.run_continuous(), 0)
+        self.bot.idle_maintenance.assert_called_once()
+        self.assertEqual(self.bot.candidates.call_count, 2)
+        self.assertEqual(self.device.taps, [back, back])
+        self.assertIsNone(self.bot.navigation_edge)
 
     def test_lost_adb_response_and_restart_block_a_second_send(self):
         self.device.failure = TimeoutError("response lost")

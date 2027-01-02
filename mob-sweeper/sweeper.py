@@ -1935,6 +1935,7 @@ class Sweeper:
         self.last_workflow_check = self.last_game_input = self.monotonic()
         self.next_control_poll = self.last_game_input
         self.workflow_recovering = False
+        self.navigation_edge = None
         self.workflow_search_result = None
         self.frame_current = False
         self.completion_polls = {}
@@ -2576,61 +2577,82 @@ class Sweeper:
         if classify is None or not self.is_current_frame(frame):
             return None
         accepted = {"map", "search"} if preserve_search else {"map"}
-        current = classify(frame, self.search_scene(frame))
-        if current.screen in accepted:
-            self.observe_scene(frame, current.screen)
-            return frame
-        if self.journal["pending"] is not None or self.maintenance.pending is not None:
-            return None
+
+        def observe(image):
+            return classify(image, self.search_scene(image))
+
+        def matches_parent(image, view, source, header):
+            changed = view.screen != source or self.navigation_header_changed(header, self.r.recovery_header(image))
+            return view.screen in accepted or recognized_recovery_transition(source, view.screen, changed)
+
+        current = observe(frame)
+        if self.navigation_edge is not None and matches_parent(frame, current, *self.navigation_edge):
+            self.navigation_edge = None
         visited = []
-        refreshed_control = False
         with self.watch_screen("recover native map", 10,
                                failed_evidence=("navigation-refused", {})):
-            for _ in range(8):
+            while self.is_current_frame(frame):
                 if current.screen in accepted:
+                    self.navigation_edge = None
                     self.observe_scene(frame, current.screen)
                     return frame
-                if current.screen == "closing order":
-                    frame = self.wait_for_search_surface(limit=3)
-                    if not self.is_current_frame(frame):
-                        break
-                    current = classify(frame, self.search_scene(frame))
-                    continue
-                if current.point is None:
-                    if refreshed_control or current.screen in ("unknown", "blocked modal"):
-                        break
-                    refreshed_control = True
-                    frame = self.shot()
-                    updated = classify(frame, self.search_scene(frame))
-                    if updated.screen != current.screen or updated.point is None:
-                        break
-                    current = updated
-                header = self.r.recovery_header(frame)
-                if any(screen == current.screen and np.count_nonzero(cv2.absdiff(header, old) > 20) <= 35
-                       for screen, old in visited):
+                if self.journal["pending"] is not None or self.maintenance.pending is not None:
+                    return None
+                if self.navigation_edge is not None or current.screen == "blocked modal":
+                    # The previous Back/Close may still be taking effect. A fresh observation
+                    # can settle it; a second input against the old screen cannot.
                     break
-                visited.append((current.screen, header))
-                self.tap(current.point, verified_frame=frame)
+                if current.point is None and current.screen == "unknown":
+                    break
+                header = self.r.recovery_header(frame) if current.point is not None else None
+                if header is not None and any(
+                    screen == current.screen and (
+                        screen not in ("unknown", "reports") or not self.navigation_header_changed(header, old))
+                    for screen, old in visited
+                ):
+                    break
+                if header is not None:
+                    visited.append((current.screen, header))
+                    self.navigation_edge = (current.screen, header)
+                    try:
+                        self.tap(current.point, verified_frame=frame)
+                    finally:
+                        if self.frame_current:
+                            self.navigation_edge = None
                 arrived = None
 
                 def observed(image):
                     nonlocal arrived
-                    view = classify(image, self.search_scene(image))
-                    changed = view.screen != current.screen
-                    if not changed:
-                        new_header = self.r.recovery_header(image)
-                        changed = np.count_nonzero(cv2.absdiff(header, new_header) > 20) > 35
-                    if not recognized_recovery_transition(current.screen, view.screen, changed):
+                    view = observe(image)
+                    if view.screen == "blocked modal":
+                        arrived = view
+                        return True
+                    if header is not None:
+                        ready = matches_parent(image, view, current.screen, header)
+                    else:
+                        ready = view.screen in accepted or view.point is not None
+                    if not ready:
                         return False
                     arrived = view
                     return True
 
-                frame = self.wait_for(observed, limit=3)
+                remaining = self.watch_phase["deadline"] - self.monotonic()
+                if remaining <= 0:
+                    break
+                frame = self.wait_for(observed, limit=remaining)
                 if not self.is_current_frame(frame) or arrived is None:
                     break
+                self.navigation_edge = None
                 current = arrived
+                self.observe_scene(frame, current.screen)
+                self.mark_workflow_progress(("navigation", current.screen, len(visited)))
+                self.watch_phase["deadline"] = self.monotonic() + 10
         self.retain_decision_evidence("navigation-refused", "no verified path to the map", screen=current.screen)
         return None
+
+    @staticmethod
+    def navigation_header_changed(before, after):
+        return np.count_nonzero(cv2.absdiff(before, after) > 20) > 35
 
     def recover_owned_overworld(self, owner, home, *, frame=None):
         """Reach the overworld and verify the configured settlement before claiming arrival."""
@@ -5473,9 +5495,12 @@ class Sweeper:
         """Resume at the next verified search result or recover known navigation."""
         self.workflow_recovering = True
         try:
+            observing_edge = self.navigation_edge is not None
+            frame = self.last_im if not observing_edge and self.has_fresh_frame() else self.shot()
             if refresh:
-                self.refresh_stalled_workflow(force=True)
-            frame = self.last_im if self.has_fresh_frame() else self.shot()
+                self.refresh_stalled_workflow(frame, force=True)
+            if observing_edge:
+                return self.recover_native_map(frame, preserve_search=True) is not None
             scene = self.search_scene(frame)
             if scene == "search" and not self.r.army_order_footer_visible(frame):
                 level, origin, index, count = self.r.panel(frame)
@@ -5500,9 +5525,12 @@ class Sweeper:
                 return True
             if scene == "map" and not self.r.army_order_footer_visible(frame):
                 return True
-            recover = getattr(self.maintenance_driver, "recover_to_sweep", None)
+            driver = self.maintenance_driver
+            recover = getattr(driver, "recover_to_sweep", None)
             if recover is not None and recover():
                 return True
+            if getattr(driver, "shares_navigation_recovery", False) is True:
+                return False
             if getattr(self.r, "navigation_view", None) is not None:
                 frame = self.last_im if self.has_fresh_frame() else self.shot()
                 return self.recover_native_map(frame, preserve_search=True) is not None
@@ -5523,6 +5551,8 @@ class Sweeper:
             self.report("pending maintenance belongs to another emulator")
             self.finished_once, self.exit_code = True, 1
             return
+        if self.navigation_edge is not None:
+            raise WorkflowRecheck("waiting for the game to finish navigation")
         self.refresh_stalled_workflow()
         pending = self.journal["pending"]
         if pending is not None:
@@ -6286,6 +6316,10 @@ class Sweeper:
                 except (ScreenStalled, InputNotInvoked):
                     recovered = False
                 except ControlChanged:
+                    continue
+                if not recovered and not self.once and self.navigation_edge is not None:
+                    self.report(f"waiting for a verified navigation result: {error}")
+                    self.nap(10)
                     continue
                 if self.once or not recovered:
                     reason = "one-sweep attempt ended" if recovered else "no safe map or Search control verified"
