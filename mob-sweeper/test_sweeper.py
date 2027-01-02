@@ -363,13 +363,22 @@ class SweepTests(unittest.TestCase):
         frames = [before, different_origin, advanced]
 
         def first_valid(predicate, limit):
-            return next((frame for frame in frames if predicate(frame)), None)
+            for candidate in frames:
+                self.device.frame = candidate
+                frame = self.bot.shot()
+                if predicate(frame):
+                    return frame
+            return None
 
         self.bot.wait_for = first_valid
+        self.device.frame = before
+        self.bot.shot()
         self.assertEqual(self.bot.search_once(before, same_count=True), advanced)
         frames[:] = [changed]
         self.assertEqual(self.bot.search_once(advanced, same_count=True), changed)
         frames[:] = [advanced, before]
+        self.device.frame = advanced
+        self.bot.shot()
         self.assertIsNone(self.bot.search_once(advanced, same_count=True))
         frames[:] = [("unused", None, 0, 0)]
         self.assertIsNone(self.bot.search_once((40, None, None, None)))
@@ -380,12 +389,26 @@ class SweepTests(unittest.TestCase):
         result = (40, start[1], 1, 7)
         self.reader.panel = lambda frame: frame
         self.reader.read = lambda frame, *box: []
+        self.device.frame = start
+        self.bot.shot()
         self.bot.wait_for = lambda predicate, limit: next((f for f in (start, result) if predicate(f)), None)
         self.assertEqual(self.bot.search_once(start), result)
 
         self.reader.read = lambda frame, *box: [("No suitable land tile", 700, 400)]
         self.bot.wait_for = lambda predicate, limit: start if predicate(start) else None
+        self.bot.shot()
         self.assertEqual(self.bot.search_once(start), start)
+
+    def test_native_search_does_not_tap_after_cursor_or_scope_changes(self):
+        before = (40, FIXTURE_HOME, 2, 4)
+        self.reader.panel = lambda frame: frame
+        self.bot.wait_for = Mock(return_value=None)
+        for changed in ((40, FIXTURE_HOME, 3, 4), (40, (318, 481), 2, 4), (40, FIXTURE_HOME, 2, 3)):
+            self.device.frame = changed
+            self.bot.shot()
+            self.assertIsNone(self.bot.search_once(before, same_count=True))
+        self.assertEqual(self.device.taps, [])
+        self.bot.wait_for.assert_not_called()
 
     def test_outside_native_origin_recovers_only_through_verified_home(self):
         self.bot.local_home = FIXTURE_HOME
@@ -578,12 +601,13 @@ class SweepTests(unittest.TestCase):
     def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
         scope = (40, (1059, 1217), 2, 4)
         other_scope = (40, (1059, 1217), 3, 4)
-        self.reader.panel = lambda frame: frame[0]
+        initial, wrong_focus, exact_focus = (scope, False, None), (other_scope, True, None), (scope, True, None)
+        wrong_card, exact_card = (scope, False, (45, (2, 3), "Wrong")), (scope, False, MOB)
+        self.reader.panel = Mock(side_effect=lambda frame: frame[0])
         self.reader.search_focus_ready = lambda frame: frame[1]
-        self.reader.card = lambda frame: frame[2]
-        self.device.frame = (scope, False, None)
-        frames = iter([[(other_scope, True, None), (scope, True, None)],
-                       [(scope, False, (45, (2, 3), "Wrong")), (scope, False, MOB)]])
+        self.reader.card = Mock(side_effect=lambda frame: frame[2])
+        self.device.frame = initial
+        frames = iter([(wrong_focus, exact_focus), (wrong_card, exact_card)])
 
         def ready(predicate, limit):
             for frame in next(frames):
@@ -595,6 +619,29 @@ class SweepTests(unittest.TestCase):
         self.bot.wait_for = ready
         self.assertEqual(self.bot.open_search_candidate(scope), MOB)
         self.assertEqual(self.device.taps, [s.MOB])
+        self.assertEqual([call.args[0] for call in self.reader.panel.call_args_list], [wrong_focus, exact_focus])
+        self.assertEqual([call.args[0] for call in self.reader.card.call_args_list], [wrong_card, exact_card])
+
+    def test_unreadable_card_is_not_tapped_again_and_native_search_advances(self):
+        first = (40, FIXTURE_HOME, 1, 2)
+        second = (*first[:2], 2, 2)
+        self.device.frame = first
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.reader.card = lambda frame: MOB if frame == second else None
+        device_tap = self.device.tap
+
+        def tap(*at):
+            device_tap(*at)
+            if at == s.GO:
+                self.device.frame = second
+
+        self.device.tap = tap
+        self.bot.open_search = Mock(side_effect=AssertionError("verified native cursor must not reopen"))
+        self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := self.bot.shot()) else None
+        self.assertEqual(list(self.bot.search_candidates("current", first, set())), [MOB])
+        self.assertEqual(self.device.taps, [s.MOB, s.GO, s.MOB])
+        self.bot.open_search.assert_not_called()
 
     def test_visible_route_skips_the_search_result_without_opening_its_card(self):
         occupied = (40, FIXTURE_HOME, 1, 2)
@@ -654,6 +701,17 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(list(self.bot.search_candidates("home", observed, set())), [MOB])
         self.assertEqual(attempted, [observed, observed])
         self.bot.restore_search_index.assert_not_called()
+
+    def test_missing_focus_marker_does_not_start_a_second_wait(self):
+        observed = (40, FIXTURE_HOME, 1, 1)
+        self.device.frame = observed
+        self.bot.shot()
+        self.reader.panel = lambda frame: frame
+        self.reader.search_focus_ready = Mock(return_value=False)
+        self.bot.wait_for = Mock(return_value=None)
+        self.assertEqual(list(self.bot.search_candidates("current", observed, set())), [])
+        self.bot.wait_for.assert_called_once()
+        self.assertEqual(self.device.taps, [])
 
     def test_army_back_preserves_restored_native_cursor_without_reopening_search(self):
         first = (40, FIXTURE_HOME, 1, 3)
@@ -1032,6 +1090,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.restore_search_index(following), following)
         self.assertEqual(self.device.taps, [s.GO])
         self.assertEqual(self.device.shot.call_count, 3)
+
+    def test_native_cursor_waits_through_lingering_order_footer_before_any_tap(self):
+        current = (40, FIXTURE_HOME, 2, 5)
+        following = (*current[:2], 3, 5)
+        self.reader.screen = lambda frame: "map" if frame == "order footer fading" else "other"
+        self.reader.army_order_footer_visible = lambda frame: frame == "order footer fading"
+        self.reader.mob_search_panel_ready = lambda frame: frame in (current, following)
+        self.reader.panel = lambda frame: frame
+        self.device.shot = Mock(side_effect=["transition", "order footer fading", current, following])
+        self.bot.open_search = Mock(side_effect=AssertionError("map toolbar still has the fading order footer"))
+        self.bot.shot()
+
+        self.assertEqual(self.bot.restore_search_index(following), following)
+        self.assertEqual(self.device.taps, [s.GO])
+        self.assertEqual(self.device.shot.call_count, 4)
 
     def test_unverified_next_result_does_not_restart_search_from_home(self):
         scope = (40, FIXTURE_HOME, 1, 5)

@@ -1773,7 +1773,7 @@ class Sweeper:
         self.tap(BACK, verified_frame=frame)
         return self.wait_for_search_surface()
 
-    def wait_for_search_surface(self):
+    def wait_for_search_surface(self, *, limit=5):
         def settled(image):
             if self.r.army_order_footer_visible(image):
                 self.observe_scene(image, "order footer closing")
@@ -1784,7 +1784,7 @@ class Sweeper:
                 return True
             return False
 
-        return self.wait_for(settled, limit=5)
+        return self.wait_for(settled, limit=limit)
 
     def to_map(self):
         for n in range(8):
@@ -2201,8 +2201,11 @@ class Sweeper:
         level, origin, index, total = before
         if not level or origin is None or (same_count and (not total or not index)):
             return None
+        frame = self.last_im
+        if not self.is_current_frame(frame) or self.r.panel(frame) != before:
+            return None
         expected = index % total + 1 if index and total else 1
-        self.tap(GO)
+        self.tap(GO, verified_frame=frame)
 
         def resolved(frame):
             l, anchor, i, n = self.r.panel(frame)
@@ -2226,9 +2229,10 @@ class Sweeper:
         self.search_cursor_issue = None
         view = self.last_im if self.frame_current else self.shot()
         screen = self.search_scene(view)
-        if screen == "other":
-            # Back can leave the map controls fading in. Read once before any navigation.
-            view = self.shot()
+        if screen == "other" or (screen == "map" and self.r.army_order_footer_visible(view)):
+            view = self.wait_for_search_surface(limit=3)
+            if not self.is_current_frame(view):
+                return None
             screen = self.search_scene(view)
         if screen != "search":
             if screen != "map":
@@ -2263,24 +2267,33 @@ class Sweeper:
             self.search_cursor_issue = (f"native search changed from level {scope[0]} at {scope[1]} "
                                         f"to level {panel[0]} at {panel[1]}")
 
-    def open_search_candidate(self, scope):
-        level, _, _, _ = scope
+    def search_result_focused(self, frame, scope):
         marker_ready = getattr(self.r, "search_focus_ready", None)
+        return (marker_ready is None or marker_ready(frame)) and self.r.panel(frame) == scope
 
-        def focused(frame):
-            return self.r.panel(frame) == scope and (marker_ready is None or marker_ready(frame))
-
+    def open_search_candidate(self, scope):
+        level, _, index, count = scope
         frame = self.last_im if self.frame_current else self.shot()
-        if not focused(frame):
-            frame = self.wait_for(focused, limit=3)
+        if not self.search_result_focused(frame, scope):
+            frame = self.wait_for(lambda image: self.search_result_focused(image, scope), limit=3)
         if not self.is_current_frame(frame):
+            self.log(f"Search skipped result {index}/{count}: matching focus was not verified")
             return None
         if self.visible_march_at_target(frame):
             return INCOMING_MARCH
         self.tap(MOB, verified_frame=frame)
-        frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and 1 <= card[0] <= level,
-                              limit=3)
-        return self.r.card(frame) if frame is not None else None
+        card = None
+
+        def card_ready(image):
+            nonlocal card
+            card = self.r.card(image)
+            return card is not None and 1 <= card[0] <= level
+
+        frame = self.wait_for(card_ready, limit=3)
+        if not self.is_current_frame(frame):
+            self.log(f"Search skipped result {index}/{count}: mob card unreadable after one focus tap")
+            return None
+        return card
 
     def search_candidates(self, anchor, first, visited):
         level, origin, start, budget = first
@@ -2306,9 +2319,11 @@ class Sweeper:
                 self.reused_search_skips += 1
             else:
                 with self.watch_screen("search result focus", 15):
+                    before_focus = self.previous_input
                     candidate = self.open_search_candidate(observed)
-                    if (candidate is None and self.frame_current and self.search_scene(self.last_im) == "search"
-                            and self.r.panel(self.last_im) == observed):
+                    if (candidate is None and self.previous_input == before_focus
+                            and self.is_current_frame(self.last_im)
+                            and self.search_result_focused(self.last_im, observed)):
                         candidate = self.open_search_candidate(observed)
                 if candidate is None:
                     unreadable_cards = True
