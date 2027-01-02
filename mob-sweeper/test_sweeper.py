@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -721,6 +722,56 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(report["state"], "stopped: observer evidence incomplete")
         self.assertEqual(report["observer"]["gap"]["dropped_total"], 1)
         self.assertEqual(report["pending_dispatch"], pending)
+
+    def test_observer_overflow_after_send_preserves_the_intent_and_blocks_further_inputs(self):
+        with patch.dict(os.environ, {"RTW_SWEEPER_OBSERVER": "1"}):
+            bot = self.make_bot()
+        entered, release = Event(), Event()
+        observer = bot.observer
+        capture = observer._capture
+        frame = np.zeros((60, 90, 3), dtype=np.uint8)
+        self.device.shot = lambda: frame
+        self.reader.screen = lambda im, **kwargs: "armies"
+        self.reader.sweep_target = lambda im: self.reader.target
+
+        def slow_capture(*args):
+            entered.set()
+            if not release.wait(5):
+                raise ValueError("test gate did not release")
+            return capture(*args)
+
+        tap = self.device.tap
+
+        def backed_up_transport(*position):
+            tap(*position)
+            self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
+            while not observer.queue.full():
+                observer.event("timing", stage="capture", elapsed_ms=1)
+
+        self.device.tap = backed_up_transport
+        with patch.object(observer, "_capture", side_effect=slow_capture):
+            try:
+                bot.shot()
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(bot.commit_dispatch(frame, MOB, "Isildur", 279), "pending")
+                bot.shot()
+                self.assertEqual(self.device.taps, [s.SEND])
+                intent = self.journal()["pending"]
+                self.assertEqual(intent["commander"], "Isildur")
+                with self.assertRaises(s.ObserverUnavailable):
+                    bot.tap(s.SEARCH)
+                self.assertEqual(self.device.taps, [s.SEND])
+            finally:
+                release.set()
+                self.assertTrue(observer.close())
+
+        self.assertEqual(bot.run(), 1)
+        status = read_object(s.P("report.json"), {})
+        self.assertEqual(status["state"], "stopped: observer evidence incomplete")
+        self.assertEqual(status["pending_dispatch"], intent)
+        gap = status["observer"]["gap"]
+        self.assertEqual(gap["latest_by_kind"]["input"]["result"], "sent")
+        self.assertEqual(gap["latest_by_kind"]["input"]["input_id"], gap["latest_by_kind"]["frame"]["after_input"])
 
     def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
         from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
