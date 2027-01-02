@@ -3628,6 +3628,81 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445), s.pt(58, 445), s.pt(58, 525), s.pt(58, 525)])
         self.bot.check_reports.assert_called_once()
 
+    def test_one_rail_frame_schedules_all_known_marches_without_tapping_for_a_countdown(self):
+        self.device.frame = "map"
+        self.bot.shot()
+        self.bot.search_scene = Mock(return_value="map")
+        self.bot.last_frame_at = TIME
+        self.bot.frame_received_at = self.bot.monotonic()
+        orders = [
+            {"commander": name, "binding": self.bot.binding, "attempted_at": TIME - i,
+             "eta_at": TIME + seconds, "shortcut_portrait": [i] * 75, "report_checked_at": None}
+            for i, (name, seconds) in enumerate((("Dáin Ironfoot", 95), ("Balin", 33)), 20)
+        ]
+        self.bot.journal["marches"] = orders
+        self.reader.march_rail_matches = Mock(return_value={
+            orders[0]["attempted_at"]: (368, 95), orders[1]["attempted_at"]: (527, 33)})
+        self.bot.observe_march_rail_due()
+        self.reader.march_rail_matches.assert_called_once_with(
+            "map", {order["attempted_at"]: order["shortcut_portrait"] for order in orders})
+        self.assertAlmostEqual(self.bot.next_report_at(), TIME + 31)
+        self.assertEqual(self.device.taps, [])
+
+    @unittest.skipUnless(os.getenv("RTW_RAIL_REPLAY_DIR"), "saved four-march rail was not supplied")
+    def test_saved_four_march_rail_leaves_ready_search_on_map_without_focusing_marches(self):
+        root = Path(os.environ["RTW_RAIL_REPLAY_DIR"])
+        frame = s.cv2.imread(str(root / "frame-1798883666975198.jpg"))
+        self.assertIsNotNone(frame)
+        saved = json.loads((root / "observed-orders.json").read_text(encoding="utf-8"))
+        live = s.Reader(2)
+        expected = {"Dáin Ironfoot": 95, "Gandalf the White": 44, "Balin": 33}
+        portraits = {s.normalized(entry["commander"]): entry["shortcut_portrait"] for entry in saved
+                     if entry.get("shortcut_portrait")}
+        self.reader.march_rail_matches = live.march_rail_matches
+        self.device.frame = frame
+        self.bot.shot()
+        self.bot.search_scene = lambda im: "map"
+        self.assertEqual([seconds for _, seconds, _ in live.march_rail_frame(frame)], [95, 44, 33, 24])
+        self.bot.journal["marches"] = [
+            {"commander": name, "binding": self.bot.binding, "attempted_at": TIME - i,
+             "eta_at": TIME + seconds, "report_checked_at": None,
+             "shortcut_portrait": portraits[s.normalized(name)], "coordinates": [1020 + i, 1200]}
+            for i, (name, seconds) in enumerate(expected.items(), 20)]
+        self.bot.can_inspect_sweeps = lambda: True
+        self.bot.start_session = lambda: None
+        self.bot.restore_search = lambda: None
+        self.bot.candidates = lambda rules: iter([MOB])
+        self.bot.try_send = Mock(return_value="pending")
+        self.bot.cycle()
+        self.bot.try_send.assert_called_once_with(MOB)
+        self.assertAlmostEqual(self.bot.next_report_at(), TIME + 31)
+        self.assertEqual(self.device.taps, [])
+
+    def test_ambiguous_new_rail_allows_one_refresh_and_no_march_taps(self):
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        self.reader.active_march_shortcuts = Mock()
+        self.reader.unassigned_march_shortcuts = Mock(return_value=[604, 525])
+        self.reader.focused_march = lambda im: None
+        self.reader.observed_sweeping_marches = lambda im: []
+        self.assertFalse(self.bot.confirm_active_march(pending))
+        self.assertEqual(self.reader.unassigned_march_shortcuts.call_count, 2)
+        self.assertEqual(self.bot.outbound_report_fallback, pending["attempted_at"])
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_rail_timer_does_not_postpone_unmatched_completion(self):
+        self.device.frame = "map"
+        self.bot.shot()
+        self.bot.search_scene = Mock(return_value="map")
+        order = {"commander": "Balin", "binding": self.bot.binding, "attempted_at": TIME - 20,
+                 "eta_at": TIME + 20, "shortcut_portrait": [50] * 75, "report_checked_at": None}
+        self.bot.journal["marches"] = [order]
+        self.reader.march_rail_matches = Mock(return_value={TIME - 20: (527, 180)})
+        self.bot.observe_march_rail_due()
+        self.assertEqual(self.bot.next_report_at(), TIME - 15)
+        self.assertEqual(self.device.taps, [])
+
     @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
     def test_saved_balin_portrait_follows_row_change_and_badge_increments(self):
         root = Path(os.environ["RTW_RETURN_SHORTCUT_FIXTURES"])
@@ -4072,6 +4147,22 @@ class OcrTests(unittest.TestCase):
         reader.read = Mock(return_value=[("00:00:21", 112, 681), ("00:00:21", 112, 684),
                                          ("00:00:31", 112, 763), ("00:00:37", 112, 766)])
         self.assertEqual(reader.march_shortcut_countdowns(None), [(682.5, 21)])
+
+    def test_march_rail_shares_samples_and_never_falls_back_to_a_known_army(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.march_shortcut_countdowns = Mock(return_value=[(366, 120), (445, 69), (525, 58), (604, 49)])
+        reader.march_shortcut_portrait = Mock(side_effect=lambda im, y: [round(y / 80) * 25] * 75)
+        frame = object()
+        portraits = {"Dáin Ironfoot": [125] * 75, "Gandalf the White": [150] * 75, "Balin": [175] * 75}
+        self.assertEqual(reader.march_rail_matches(frame, portraits),
+                         {"Dáin Ironfoot": (366, 120), "Gandalf the White": (445, 69), "Balin": (525, 58)})
+        self.assertEqual(reader.unassigned_march_shortcuts(frame, 180, portraits.values()), [604])
+        self.assertEqual(reader.march_shortcut_countdowns.call_count, 1)
+        self.assertEqual(reader.march_shortcut_portrait.call_count, 12)
+        self.assertEqual(reader.march_rail_matches(frame, {**portraits, "other": portraits["Balin"]}),
+                         {"Dáin Ironfoot": (366, 120), "Gandalf the White": (445, 69)})
+        reader.march_rail_matches(object(), portraits)
+        self.assertEqual(reader.march_shortcut_countdowns.call_count, 2)
 
     def test_distinct_low_shortcuts_with_equal_timers_or_portraits_are_ambiguous(self):
         reader = s.Reader.__new__(s.Reader)

@@ -13,7 +13,7 @@ report.json    what happened, and what the armies look like now
 commands.json  optional one-off taps and screenshots (answers go to results.json)
 """
 import argparse
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -1291,20 +1291,46 @@ class Reader:
         rows = [y for y, seconds in self.march_shortcut_countdowns(im) if abs(seconds - remaining) <= 1]
         return self.march_shortcut_portrait(im, rows[0]) if len(rows) == 1 else None
 
-    def matching_return_shortcut(self, im, portrait):
-        signature = np.asarray(portrait, dtype=np.int16)
-        if signature.shape != (75,):
-            return None
-        matches = []
+    def march_rail_frame(self, im):
+        """Read countdowns and portrait variants once for this immutable map frame."""
+        previous = getattr(self, "_march_rail_frame", None)
+        if previous is not None and previous[0] is im:
+            return previous[1]
         offset = MARCH_SHORTCUT_ROW_TOLERANCE / 2
-        for y, _ in self.march_shortcut_countdowns(im):
-            # Previous journals sampled fixed y positions. Test a small offset within this same row.
-            for delta in (0, -offset, offset):
-                live = self.march_shortcut_portrait(im, y + delta)
-                if live and np.mean(np.abs(np.asarray(live, dtype=np.int16) - signature)) <= 14:
-                    matches.append(y)
-                    break
-        return matches[0] if len(matches) == 1 else None
+        rows = []
+        for y, seconds in self.march_shortcut_countdowns(im):
+            samples = [pixels for delta in (0, -offset, offset)
+                       if (pixels := self.march_shortcut_portrait(im, y + delta)) is not None]
+            rows.append((y, seconds, np.asarray(samples, dtype=np.int16).reshape(-1, 75)))
+        self._march_rail_frame = im, tuple(rows)
+        return self._march_rail_frame[1]
+
+    def march_rail_matches(self, im, portraits):
+        """Return exclusive portrait bindings, leaving identical and unreadable rows unassigned."""
+        rows = self.march_rail_frame(im)
+        by_portrait = {}
+        claims = Counter()
+        for key, portrait in portraits.items():
+            signature = np.asarray(portrait, dtype=np.int16)
+            if signature.shape != (75,):
+                continue
+            matches = [(y, seconds) for y, seconds, samples in rows
+                       if np.any(np.mean(np.abs(samples - signature), axis=1) <= 14)]
+            claims.update(y for y, _ in matches)
+            if len(matches) == 1:
+                by_portrait[key] = matches[0]
+        return {key: (y, seconds) for key, (y, seconds) in by_portrait.items() if claims[y] == 1}
+
+    def matching_return_shortcut(self, im, portrait):
+        match = self.march_rail_matches(im, {0: portrait}).get(0)
+        return match[0] if match is not None else None
+
+    def unassigned_march_shortcuts(self, im, latest_seconds, known_portraits):
+        """An independently identified march cannot be the newly sent army."""
+        known = self.march_rail_matches(im, dict(enumerate(known_portraits)))
+        excluded = {row for row, _ in known.values()}
+        return sorted((row for row, seconds, _ in self.march_rail_frame(im)
+                       if seconds <= latest_seconds and row not in excluded), reverse=True)
 
     @staticmethod
     def same_march_portrait(first, second):
@@ -1583,6 +1609,7 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.completion_polls = {}
+        self.march_rail_due = {}
         self.maintenance_return_windows = {}
         self.early_return_focus = set()
         self.focused_return_orders = set()
@@ -2868,6 +2895,7 @@ class Sweeper:
                 self.early_return_focus.discard(key)
                 self.focused_return_orders.discard(key)
                 self.completion_polls.pop(key, None)
+                self.march_rail_due.pop(key, None)
                 self.log(f"{order['commander']} still fighting at {tuple(order['coordinates'])}; next round in {seconds}s")
                 changed = True
             updated.append(order)
@@ -4530,6 +4558,23 @@ class Sweeper:
                     and order.get("home") is not None and (eta := self.sweep_completion_eta(order)) is not None
                     and -REPORT_RETURN_WINDOW < eta - now <= budget + 2), default=None)
 
+    def observe_march_rail_due(self):
+        """Schedule known outbound or engaged timers without inspecting individual marches."""
+        read = getattr(self.r, "march_rail_matches", None)
+        if read is None or not self.has_fresh_frame():
+            return
+        orders = {order["attempted_at"]: order for order in self.journal["marches"]
+                  if order.get("binding") == self.binding and order.get("shortcut_portrait") is not None
+                  and order.get("report_checked_at") is None}
+        if not orders or self.search_scene(self.last_im) != "map":
+            return
+        matches = read(self.last_im, {key: order["shortcut_portrait"] for key, order in orders.items()})
+        for key, (_, seconds) in matches.items():
+            expected = self.sweep_completion_eta(orders[key])
+            if expected is None or abs(expected - self.last_frame_at - seconds) > MARCH_SHORTCUT_TIMER_TOLERANCE:
+                continue
+            self.march_rail_due[key] = self.frame_received_at + max(0, seconds - 2)
+
     def report_due_at(self, order):
         if order.get("report_checked_at") is not None:
             return float("inf")
@@ -4538,9 +4583,13 @@ class Sweeper:
         key = order.get("attempted_at")
         if key is None:
             return self.sweep_completion_eta(order) or float("inf")
+        due = self.completion_polls.get(key, key + 5)
         if order.get("engaged_until", 0):
-            return max(order["engaged_until"] - 2, self.completion_polls.get(key, 0))
-        return self.completion_polls.get(key, key + 5)
+            due = max(order["engaged_until"] - 2, self.completion_polls.get(key, 0))
+        rail_due = self.march_rail_due.get(key)
+        if rail_due is not None:
+            due = max(due, self.now() + rail_due - self.monotonic())
+        return due
 
     def next_report_at(self):
         orders = self.journal["marches"]
@@ -4630,6 +4679,7 @@ class Sweeper:
             pending = None
         self.save_journal(pending, self.journal["receipts"], marches=active)
         self.completion_polls.pop(key, None)
+        self.march_rail_due.pop(key, None)
         self.maintenance_return_windows.pop(key, None)
         self.observe_event("progress", verified=True, id=f"return:{key}", reason="matching sweep return and unread report")
         if self.check_reports(checked, quick=quick, initial_frame=frame):
@@ -4699,6 +4749,7 @@ class Sweeper:
             self.finished_once, self.exit_code = True, 1
             return
         if marches:
+            self.observe_march_rail_due()
             next_order = min(marches, key=self.report_due_at)
             quick = not self.once and self.concurrency() != 1
             if self.check_observed_reports(marches, quick=quick, focus_due=True) or self.check_due_report(next_order, quick=quick):
@@ -4911,12 +4962,16 @@ class Sweeper:
             if shortcuts is not None:
                 previous = self.r.focused_march(frame)
                 focused = previous
+                unassigned = getattr(self.r, "unassigned_march_shortcuts", None)
                 prioritized = getattr(self.r, "prioritized_march_shortcuts", None)
                 read_portrait = getattr(self.r, "march_shortcut_portrait", None)
                 match_portrait = getattr(self.r, "matching_return_shortcut", None)
                 countdowns = getattr(self.r, "march_shortcut_countdowns", None)
-                known_portraits = [march["shortcut_portrait"] for march in self.journal["marches"]
-                                   if march.get("binding") == self.binding and march.get("shortcut_portrait") is not None]
+                known_orders = self.current_return_orders() if unassigned else {}
+                known_orders.update({normalized(march["commander"]): march for march in self.journal["marches"]
+                                     if march.get("binding") == self.binding})
+                known_portraits = [march["shortcut_portrait"] for name, march in known_orders.items()
+                                   if name != normalized(pending["commander"]) and march.get("shortcut_portrait") is not None]
 
                 def is_expected(focus):
                     return (focus is not None and normalized(focus["commander"]) == normalized(pending["commander"])
@@ -4946,14 +5001,15 @@ class Sweeper:
                         rows = [y for y, seconds, portrait in rail if seconds <= latest and portrait is not None
                                 and not any(Reader.same_march_portrait(portrait, known)
                                             for known in (*baseline, *known_portraits))]
-                        if len(rows) != 1:
-                            break
                         portraits = {y: portrait for y, _, portrait in rail}
                         expiries = {y: self.frame_received_at + seconds for y, seconds, _ in rail}
                     else:
-                        rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
-                        known_rows = {match_portrait(frame, portrait) for portrait in known_portraits} if match_portrait else set()
-                        rows = [y for y in rows if y not in known_rows]
+                        if unassigned is not None:
+                            rows = unassigned(frame, latest, known_portraits)
+                        else:
+                            rows = prioritized(frame, latest, known_portraits) if prioritized else shortcuts(frame, latest)
+                            known_rows = {match_portrait(frame, portrait) for portrait in known_portraits} if match_portrait else set()
+                            rows = [y for y in rows if y not in known_rows]
                         portraits = {}
                         expiries = {y: self.frame_received_at + seconds for y, seconds in countdowns(frame)} if countdowns else {}
                     tried_rows = []
@@ -4969,7 +5025,23 @@ class Sweeper:
                         else:
                             tried_rows.append(earlier_y)
                     eligible = [y for y in rows if all(abs(y - old) > MARCH_SHORTCUT_ROW_TOLERANCE for old in tried_rows)]
-                    y = next((candidate for candidate in eligible if candidate not in ambiguous_rows), None)
+                    candidates = [candidate for candidate in eligible if candidate not in ambiguous_rows]
+                    identify_one = unassigned is not None or (baseline is not None and read_rail is not None)
+                    if identify_one and len(candidates) != 1:
+                        if not refreshed_rail:
+                            refreshed_rail = True
+                            frame = self.shot()
+                            if not self.is_current_frame(frame):
+                                return False
+                            observation = self.matching_active_march(frame, pending)
+                            if observation is not None or self.r.screen(frame) != "map":
+                                break
+                            previous = self.r.focused_march(frame)
+                            continue
+                        self.log("No unique unassigned march shortcut; awaiting an exact completion")
+                        self.outbound_report_fallback = pending["attempted_at"]
+                        break
+                    y = candidates[0] if candidates else None
                     if y is None:
                         if eligible and not refreshed_rail:
                             refreshed_rail = True
@@ -4993,6 +5065,10 @@ class Sweeper:
                     if not self.is_current_frame(frame):
                         return False
                     if observation is not None:
+                        break
+                    if identify_one:
+                        self.log("Unassigned shortcut did not prove the new march; awaiting an exact completion")
+                        self.outbound_report_fallback = pending["attempted_at"]
                         break
                     if is_expected(focused) or (view is None and self.r.screen(frame) != "map"):
                         break
