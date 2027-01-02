@@ -39,3 +39,9 @@ Sweeping has first claim on a ready commander and a verified current battle comp
 - The integrated launcher has exact counts/ratio settings and per-commander difficulty/level fields with offline tests. Complete current troop data and automated live equip, maintenance, and recalls remain unqualified. The 2022 legacy branch supplies references, not proof of current mechanics.
 
 Support for additional features must not displace these open release gates. Track new requirements and evidence here and in the bug register promptly.
+
+### Owned forts
+
+Use verified owned or authorized forts as sweep bases when nearby targets cannot keep available commanders busy. Prefer the ready commander with the most stamina for the first fort assignment and verify the fort, available capacity, arrival, and local sweep scope. Return, recall, and refill use each commander's current base. The settlement stays in place.
+
+At a fort, keep one original troop type in the native Reinforce formation, including an original slot with zero units and zero reserve. Replace other depleted types with allowed stock that is actually available. Return the commander to the settlement only when the native menu cannot apply a viable reinforcement. Keep other eligible commanders sweeping. This workflow still needs native screen and receipt verification.
