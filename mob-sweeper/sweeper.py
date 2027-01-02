@@ -168,10 +168,8 @@ class Reader:
             title = " ".join(t for t, _, _ in self.read(im, *top_box, scene=True))
             if re.search(r"\bNotification\b", title):
                 return "reports"
-            if "Choose Army" not in title:
-                menu = " ".join(t for t, _, _ in self.read(im, *menu_box, scene=True))
-                if len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2:
-                    return self.map_screen(im)
+            if "Choose Army" not in title and self.world_map_menu_visible(im):
+                return self.map_screen(im)
         top = " ".join(t for t, _, _ in self.read(im, *top_box))
         if "Choose Army" in top:
             return "armies"
@@ -181,6 +179,10 @@ class Reader:
         if re.search(r"ommander|arband|athom|tems", low):
             return self.map_screen(im)
         return "other"
+
+    def world_map_menu_visible(self, im):
+        menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
+        return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
 
     def read_fixed_line(self, im, box, *, minimum_score=.98, scale=1):
         """Recognize a single fixed line at high confidence without text detection."""
@@ -219,6 +221,10 @@ class Reader:
             return True
         heading = " ".join(text for text, _, _ in self.read(im, 95, 28, 450, 88, scene=self.scene_ocr is not None))
         return "Choose Army" in heading or self.screen(im, fast=False) == "armies"
+
+    def army_order_footer_visible(self, im):
+        """The order panel can outlast the army list during Back."""
+        return self.read_fixed_line(im, (910, 686, 1038, 719), minimum_score=.96, scale=2) == "Requires"
 
     def map_screen(self, im):
         panel = " ".join(t for t, _, _ in self.read(im, 310, 210, 625, 345))
@@ -445,7 +451,7 @@ class Reader:
         if (coordinates is None or not self.shared_order_header(im) or not self.order_button_is_gold(im)
                 or self.read_fixed_line(im, (910, 686, 1038, 719)) != "Requires"):
             return None
-        level = self.combat_level_label(self.read_fixed_line(im, (752, 696, 895, 739)) or "")
+        level = self.combat_level_label(self.read_fixed_line(im, (758, 698, 883, 742)) or "")
         power = self.read_fixed_line(im, (621, 697, 730, 744)) or ""
         stamina = self.read_fixed_line(im, (947, 727, 1054, 760)) or ""
         travel = self.read_fixed_line(im, (944, 765, 1064, 800)) or ""
@@ -1576,7 +1582,18 @@ class Sweeper:
         if not self.is_current_frame(frame) or not self.is_army_screen(frame):
             return None
         self.tap(BACK, verified_frame=frame)
-        return self.wait_for(lambda image: self.search_scene(image) in ("map", "search"), limit=3)
+
+        def settled(image):
+            if self.r.army_order_footer_visible(image):
+                self.observe_scene(image, "order footer closing")
+                return False
+            scene = self.search_scene(image)
+            if scene in ("map", "search"):
+                self.observe_scene(image, scene)
+                return True
+            return False
+
+        return self.wait_for(settled, limit=5)
 
     def to_map(self):
         for n in range(8):
@@ -1731,13 +1748,18 @@ class Sweeper:
         frame = self.last_im if self.frame_current else self.shot()
         scene = self.search_scene(frame)
         if scene == "map":
+            if self.r.army_order_footer_visible(frame):
+                self.local_search_issue = "local search startup still shows the army order panel"
+                return None
             selection, coordinates = self.r.map_selection(frame)
             approved_map = ((selection == "settlement" and coordinates == home)
                             or (selection == "land" and coordinates in known_land)
-                            or (selection == "neutral" and self.r.centered_settlement_owner(frame, owner)))
+                            or (selection == "neutral" and (self.r.world_map_menu_visible(frame)
+                                                           or self.r.centered_settlement_owner(frame, owner))))
             if not approved_map:
-                self.local_search_issue = f"local search startup could not verify the settlement or known land ({selection})"
+                self.local_search_issue = f"local search startup could not verify map navigation ({selection})"
                 return None
+            # Opening native Search does not authorize targets. Its fresh level and origin below do.
             frame = self.open_search_panel(frame)
         elif scene != "search":
             self.local_search_issue = f"local search startup could not verify the world map or Mobs panel ({scene})"

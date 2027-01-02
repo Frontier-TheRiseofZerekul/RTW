@@ -61,6 +61,12 @@ class Reader:
     def screen(self, frame, *, fast=True):
         return frame
 
+    def army_order_footer_visible(self, frame):
+        return False
+
+    def world_map_menu_visible(self, frame):
+        return False
+
     def card(self, frame):
         return MOB if frame == "map" else None
 
@@ -425,6 +431,39 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.BACK, s.GO])
         self.assertEqual(self.device.shot.call_count, 3)
 
+    def test_army_back_waits_past_visible_order_footer_without_repeating_back(self):
+        army, fading, settled = "armies", "closing footer", "map"
+        frames = iter((army, fading, settled))
+
+        def capture():
+            self.now += 1.5
+            return next(frames)
+
+        self.device.shot = Mock(side_effect=capture)
+        self.reader.army_order_footer_visible = Mock(side_effect=lambda frame: frame == fading)
+        self.bot.search_scene = Mock(side_effect=lambda frame: frame)
+
+        self.assertEqual(self.bot.leave_army_search(self.bot.shot()), settled)
+        self.bot.search_scene.assert_called_once_with(settled)
+        self.assertEqual(self.device.taps, [s.BACK])
+        self.assertEqual(self.device.shot.call_count, 3)
+
+    def test_army_back_stops_at_deadline_if_order_footer_does_not_close(self):
+        frames = iter(("armies", "closing footer", "closing footer"))
+
+        def capture():
+            self.now += 2.5
+            return next(frames)
+
+        self.device.shot = Mock(side_effect=capture)
+        self.reader.army_order_footer_visible = Mock(return_value=True)
+        self.bot.search_scene = Mock()
+
+        self.assertIsNone(self.bot.leave_army_search(self.bot.shot()))
+        self.bot.search_scene.assert_not_called()
+        self.assertEqual(self.device.taps, [s.BACK])
+        self.assertEqual(self.device.shot.call_count, 3)
+
     def test_card_reopen_reports_changed_origin_without_searching_or_panning(self):
         first = (40, (1059, 1217), 1, 3)
         new_origin = (1065, 1200)
@@ -599,12 +638,13 @@ class SweepTests(unittest.TestCase):
         self.bot.reload()
         land = (320, 485)
         panel = (40, land, None, None)
-        cases = (("neutral", None, True, panel, True), ("land", land, False, panel, True),
-                 ("settlement", FIXTURE_HOME, False, panel, True), ("neutral", None, False, panel, False),
-                 ("land", (322, 485), False, panel, False), ("unresolved", None, False, panel, False),
-                 ("neutral", None, True, (40, (331, 480), None, None), False),
-                 ("neutral", None, True, (35, land, None, None), False))
-        for kind, coordinates, owned, returned, allowed in cases:
+        cases = (("neutral", None, True, False, panel, True), ("land", land, False, False, panel, True),
+                 ("settlement", FIXTURE_HOME, False, False, panel, True), ("neutral", None, False, False, panel, False),
+                 ("land", (322, 485), False, True, panel, False), ("unresolved", None, False, True, panel, False),
+                 ("neutral", None, False, True, panel, True),
+                 ("neutral", None, False, True, (40, (331, 480), None, None), False),
+                 ("neutral", None, True, False, (35, land, None, None), False))
+        for kind, coordinates, owned, menu, returned, allowed in cases:
             with self.subTest(kind=kind, coordinates=coordinates, owned=owned, returned=returned):
                 self.bot.home_coordinates = None
                 self.device.taps.clear()
@@ -613,6 +653,7 @@ class SweepTests(unittest.TestCase):
                 self.reader.panel = lambda frame: frame
                 self.reader.map_selection = lambda frame: (kind, coordinates)
                 self.reader.centered_settlement_owner = Mock(return_value=owned)
+                self.reader.world_map_menu_visible = Mock(return_value=menu)
                 self.bot.shot()
 
                 def open_native(frame):
@@ -623,9 +664,19 @@ class SweepTests(unittest.TestCase):
                 self.bot.open_search_panel = Mock(side_effect=open_native)
                 self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner", known_land=(land,)),
                                  returned if allowed else None)
-                verified_map = owned or coordinates == FIXTURE_HOME or coordinates == land
+                verified_map = owned or coordinates == FIXTURE_HOME or coordinates == land or (kind == "neutral" and menu)
                 self.assertEqual(self.device.taps, [s.SEARCH] if verified_map else [])
                 self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if allowed else None)
+                self.assertIsNone(self.journal().get("pending"))
+
+    def test_local_start_refuses_map_navigation_while_order_footer_is_visible(self):
+        self.device.frame = "map"
+        self.reader.army_order_footer_visible = Mock(return_value=True)
+        self.bot.open_search_panel = Mock()
+
+        self.assertIsNone(self.bot.open_local_search(40, home=FIXTURE_HOME, owner="owner"))
+        self.bot.open_search_panel.assert_not_called()
+        self.assertEqual(self.device.taps, [])
 
     def test_local_search_radius_is_optional_and_requires_whole_map_units(self):
         self.assertNotIn("local_search_radius", validate_plan(PLAN))
@@ -869,6 +920,9 @@ class SweepTests(unittest.TestCase):
         frame = self.bot.shot()
         self.assertEqual(self.bot.r.order_banner(frame), "evenly matched")
         self.assertEqual(self.bot.r.encounter_difficulty(frame), "evenly matched")
+        self.assertEqual(self.bot.r.fast_order_preview(frame),
+                         {"target": (40, [571, 934]), "cost": 10, "stamina": 150, "seconds": 194,
+                          "power": 51810, "difficulty": "evenly matched"})
         self.assertEqual(self.bot.commit_dispatch(frame, mob, commander, 194), "pending")
         self.assertEqual(self.bot.commit_dispatch(frame, mob, commander, 194), "pending")
         self.assertEqual(self.device.taps, [s.SEND])
@@ -1772,6 +1826,22 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_ARMY_EXIT_FIXTURES"), "saved army exit and search frames were not supplied")
+    def test_live_back_transition_footer_disappears_only_on_settled_scene(self):
+        root = Path(os.environ["RTW_ARMY_EXIT_FIXTURES"])
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+        closing = s.cv2.imread(str(root / "shire-qualification-15-95357b5" / "frame-02.jpg"))
+        settled = s.cv2.imread(str(root / "shire-qualification-15-95357b5" / "settled-read-only.jpg"))
+        self.assertIsNotNone(closing)
+        self.assertIsNotNone(settled)
+        self.assertTrue(reader.army_order_footer_visible(closing))
+        self.assertEqual(reader.screen(closing), "other")
+        self.assertFalse(reader.world_map_menu_visible(closing))
+        self.assertFalse(reader.army_order_footer_visible(settled))
+        self.assertTrue(reader.world_map_menu_visible(settled))
+        self.assertEqual(reader.screen(settled), "map")
+        self.assertEqual(reader.map_selection(settled), ("neutral", None))
+
     def test_centered_settlement_owner_requires_one_exact_visible_label(self):
         reader = object.__new__(s.Reader)
         reader.read = Mock(return_value=[("MyTown", 800, 198)])
