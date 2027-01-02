@@ -624,7 +624,7 @@ def patch_branch(document, path, fields, updated):
 
 class Launcher:
     def __init__(self, root, folder):
-        self.root, self.folder = root, Path(folder)
+        self.root, self.folder = root, Path(folder).resolve()
         self.settings = Settings(folder)
         self.runner = LauncherProcess(folder)
         self.pages, self.forms = {}, {}
@@ -845,7 +845,7 @@ class Launcher:
         for form in self.troop_forms:
             if form.winfo_exists():
                 form.refresh_troops()
-        self.pause_button.configure(text="Resume" if self.settings.plan.get("paused") else "Pause")
+        self.update_pause_label()
         self.notice(" | ".join(self.settings.errors), bool(self.settings.errors))
         if self.settings.errors:
             self.tabs.select(len(self.tabs.tabs()) - 1)
@@ -886,24 +886,37 @@ class Launcher:
         return True
 
     def start(self, mode=None):
-        if mode not in LauncherProcess.inspection_modes and not self.save():
+        if mode not in {"--dry-run", *LauncherProcess.inspection_modes} and not self.save():
             return
         if mode in (None, "--once") and self.settings.plan.get("paused"):
             self.notice("Resume the paused plan before starting.", True)
             return
         try:
+            draft = self.current_settings() if mode == "--dry-run" else None
             if mode == "--inspect-maintenance":
                 self.inspect_started = time()
-            self.runner.start(mode)
-        except (ValueError, OSError, RuntimeError) as error:
+            self.runner.start(mode, draft=draft)
+        except (ValueError, OSError, RuntimeError, TypeError) as error:
             self.notice(str(error), True)
             return
         self.launching_mode = mode or "continuous"
         self.last_exit_shown = None
-        messages = {"--dry-run": "Validating the plan", "--inspect-maintenance": "Reading the open maintenance panel",
+        messages = {"--dry-run": "Validating draft settings without saving",
+                    "--inspect-maintenance": "Reading the open maintenance panel",
                     "--inspect-battle": "Reading the open battle report or casualty chart"}
         self.notice(messages.get(mode, "Starting the background runner"))
         self.refresh()
+
+    def last_runner_uses_different_plan(self):
+        context = (self.last_report or {}).get("run_context") or {}
+        recorded = context.get("plan_file")
+        return isinstance(recorded, str) and bool(recorded) and Path(recorded) != self.folder / "plan.json"
+
+    def update_pause_label(self):
+        label = "Resume" if self.settings.plan.get("paused") else "Pause"
+        if self.last_runner_uses_different_plan():
+            label += " saved plan"
+        self.pause_button.configure(text=label)
 
     def toggle_pause(self):
         paused = not self.settings.plan.get("paused", False)
@@ -913,12 +926,19 @@ class Launcher:
             self.notice(str(error), True)
             return
         self.loading = True
-        self.forms["Commanders", ""].controls["paused"][1].set(paused)
+        form = self.forms["Commanders", ""]
+        form.controls["paused"][1].set(paused)
+        form.original["paused"] = form.initial["paused"] = paused
         if not self.advanced_dirty:
             self.fill(self.plan_editor, json.dumps(self.settings.plan, indent=2, ensure_ascii=False))
         self.loading = False
-        self.pause_button.configure(text="Resume" if paused else "Pause")
-        self.notice("Plan paused. An army already marching will continue." if paused else "Plan resumed")
+        self.update_pause_label()
+        message = "Saved plan paused" if paused else "Saved plan resumed"
+        if self.last_runner_uses_different_plan():
+            message += ". The last runner used a different plan."
+        elif paused:
+            message += ". An army already marching will continue."
+        self.notice(message)
 
     def stop(self):
         self.runner.stop()
@@ -959,6 +979,7 @@ class Launcher:
             if view != self.last_report_view:
                 self.last_report_view = view
                 self.last_report = report
+                self.update_pause_label()
                 earnings = report.get("premium_from_sweeps", {})
                 self.mathom.configure(text=self.premium_label(earnings.get("mathom_coins")))
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
@@ -974,6 +995,8 @@ class Launcher:
                     label = source.get("git_revision") or source.get("source_sha256") or "Unknown"
                     plan = report.get("effective_plan_revision") or "unavailable"
                     summary.append(f"Runner build {label[:12]} · Plan {plan[:12]}")
+                if plan_file := (report.get("run_context") or {}).get("plan_file"):
+                    summary.append(f"Runner plan {plan_file}")
                 if "requested_concurrency" in report and type(report.get("confirmed_concurrency")) is int:
                     requested = report["requested_concurrency"]
                     label = LIMIT_UNLIMITED if requested is None else str(requested)

@@ -51,12 +51,13 @@ def write_json(name, data):
     atomic_json(P(name), data)
 
 
-def load_config():
-    return {**CONFIG, **validate_config(read_object(P("config.json"), {}))}
+def load_config(path=None):
+    saved = read_object(P("config.json") if path is None else path, {}, required=path is not None)
+    return {**CONFIG, **validate_config(saved)}
 
 
 def load_plan(path=None):
-    return validate_plan(read_object(path or P("plan.json"), {}))
+    return validate_plan(read_object(P("plan.json") if path is None else path, {}, required=path is not None))
 
 
 def plan_revision(plan):
@@ -6692,6 +6693,7 @@ def main(argv=None):
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
     parser.add_argument("--early-report-badge", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--plan-file", help="Use a separate plan for a supervised operation")
+    parser.add_argument("--config-file", help="Validate a separate connection settings file with --dry-run")
     parser.add_argument("--maintenance-home", "--heal-home", dest="maintenance_home", nargs=3,
                         metavar=("OWNER", "X", "Y"), help="Verify this settlement before a one-visit maintenance run")
     parser.add_argument("--local-home", nargs=3, metavar=("OWNER", "X", "Y"),
@@ -6706,6 +6708,8 @@ def main(argv=None):
                         help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
     parser.add_argument("--expect-revision", help="Require this exact tested Git commit at startup")
     args = parser.parse_args(argv)
+    if args.config_file is not None and not args.dry_run:
+        parser.error("--config-file requires --dry-run")
     if args.expect_revision and not re.fullmatch(r"[0-9a-fA-F]{40}", args.expect_revision):
         parser.error("--expect-revision requires a full Git commit SHA")
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
@@ -6783,7 +6787,7 @@ def main(argv=None):
         if read_only:
             source = verify_startup_source(args.expect_revision)
         if args.dry_run:
-            cfg = load_config()
+            cfg = load_config(args.config_file)
             plan = load_plan(args.plan_file)
             print(f"RTA build {source['git_revision'] or source['source_sha256']} | "
                   f"effective plan {plan_revision(plan)} | config {plan_revision(cfg)}",

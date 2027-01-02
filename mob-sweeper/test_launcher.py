@@ -277,6 +277,40 @@ class WidgetTests(unittest.TestCase):
         self.assertFalse(self.gui.runner.running)
         self.assertFalse((self.path / ".tmp").exists())
 
+    def test_pause_identifies_the_saved_plan_when_headless_used_a_different_file(self):
+        headless = self.path / "observed-plan.json"
+        atomic_json(headless, {"paused": False})
+        atomic_json(self.path / "report.json", {
+            "state": "observed sweeps", "run_context": {"plan_file": str(headless)},
+        })
+        self.gui.refresh()
+        self.assertEqual(self.gui.pause_button.cget("text"), "Resume saved plan")
+        self.assertIn(f"Runner plan {headless}", self.gui.report_text.get("1.0", "end-1c"))
+        self.gui.pause_button.invoke()
+        self.assertIn("last runner used a different plan", self.gui.message.cget("text"))
+        self.assertFalse(read_object(self.path / "plan.json", {})["paused"])
+        self.assertFalse(read_object(headless, {})["paused"])
+
+    def test_dry_run_validates_unsaved_form_values_without_applying_them(self):
+        plan_path, config_path = self.path / "plan.json", self.path / "config.json"
+        before = plan_path.read_bytes(), config_path.read_bytes()
+        self.gui.forms["Commanders", ""].controls["local_search_radius"][1].set("40")
+        self.gui.forms["Connection", ""].controls["ocr_threads"][1].set("8")
+        with patch("launcher_model.subprocess.Popen") as spawn:
+            spawn.return_value.poll.return_value = None
+            self.gui.start("--dry-run")
+            args = spawn.call_args.args[0]
+            self.assertEqual((plan_path.read_bytes(), config_path.read_bytes()), before)
+            plan = Path(args[args.index("--plan-file") + 1])
+            config = Path(args[args.index("--config-file") + 1])
+            self.assertEqual(read_object(plan, {})["local_search_radius"], 40)
+            self.assertEqual(read_object(config, {})["ocr_threads"], 8)
+            spawn.return_value.poll.return_value = 0
+            spawn.return_value.returncode = 0
+            self.gui.refresh()
+        self.assertFalse(plan.exists())
+        self.assertFalse(config.exists())
+
     def test_commander_limits_show_default_number_or_unlimited_and_persist_through_both_views(self):
         controls = self.gui.forms["Commanders", "selection"].controls
         total, concurrent = (controls[key][1] for key in ("max_total_commanders", "max_concurrent"))

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import uuid
 
 from control import atomic_json, launch_identity, runner_source, validate_config, validate_plan
@@ -86,6 +87,7 @@ class LauncherProcess:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
         self.process = self.log = self.stop_file = self.log_path = None
+        self.draft_folder = None
         self.last_exit = None
         self.run_id = None
         self.source = self.source_error = None
@@ -98,9 +100,11 @@ class LauncherProcess:
     def running(self):
         return self.process is not None and self.process.poll() is None
 
-    def start(self, argument=None):
+    def start(self, argument=None, *, draft=None):
         if argument not in self.modes:
             raise ValueError("Unsupported launch option")
+        if draft is not None and argument != "--dry-run":
+            raise ValueError("Unsaved settings require a dry run")
         if self.running:
             raise ValueError("A launcher job is already running")
         if self.source_error:
@@ -115,7 +119,6 @@ class LauncherProcess:
         work.mkdir(exist_ok=True)
         self.stop_file = work / f"launcher-{run_id}.stop"
         self.log_path = work / "launcher-output.log"
-        self.log = self.log_path.open("w", encoding="utf-8")
         env = {**os.environ, "RTW_SWEEPER_STOP_FILE": str(self.stop_file), "PYTHONIOENCODING": "utf-8",
                "TEMP": str(work), "TMP": str(work), "RTA_RUN_ID": run_id,
                "RTA_LAUNCH_SOURCE": json.dumps(self.source)}
@@ -123,12 +126,18 @@ class LauncherProcess:
         if argument:
             arguments.append(argument)
         try:
+            if draft is not None:
+                self.draft_folder = tempfile.TemporaryDirectory(prefix="dry-run-", dir=work)
+                plan, config = (Path(self.draft_folder.name) / name for name in ("plan.json", "config.json"))
+                atomic_json(plan, draft[0])
+                atomic_json(config, draft[1])
+                arguments.extend(("--plan-file", str(plan), "--config-file", str(config)))
+            self.log = self.log_path.open("w", encoding="utf-8")
             self.process = subprocess.Popen(arguments, cwd=self.folder, env=env,
                                             stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT,
                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except OSError:
-            self.log.close()
-            self.log = None
+        except (OSError, TypeError, ValueError):
+            self.close_launch_files()
             raise
         self.run_id = run_id
         self.last_exit = None
@@ -142,13 +151,19 @@ class LauncherProcess:
         if self.running:
             self.stop_file.touch()
 
+    def close_launch_files(self):
+        if self.log:
+            self.log.close()
+            self.log = None
+        if self.draft_folder:
+            self.draft_folder.cleanup()
+            self.draft_folder = None
+
     def refresh(self):
         if self.process is not None and self.process.poll() is not None:
             self.last_exit = self.process.returncode
             self.process = None
-            if self.log:
-                self.log.close()
-                self.log = None
+            self.close_launch_files()
             if self.stop_file:
                 self.stop_file.unlink(missing_ok=True)
         return self.last_exit

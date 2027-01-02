@@ -3621,6 +3621,26 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(printed, requested)
         self.assertIn(f"effective plan {s.plan_revision(printed)}", build.getvalue())
 
+    def test_dry_run_reads_an_explicit_draft_config_through_the_shared_validator(self):
+        s.write_json("config.json", {"adb_server_port": 0})
+        draft = {"ocr_threads": 8}
+        s.write_json("draft-config.json", draft)
+        build = io.StringIO()
+        with (patch.object(s, "Device", side_effect=AssertionError("connected")),
+              patch.object(s, "verify_startup_source", return_value={"git_revision": "fixture"}),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(build)):
+            self.assertEqual(s.main(["--dry-run", "--config-file", s.P("draft-config.json")]), 0)
+        self.assertIn(f"config {s.plan_revision({**s.CONFIG, **draft})}", build.getvalue())
+        self.assertEqual(s.read_object(s.P("config.json"), {}), {"adb_server_port": 0})
+
+    def test_dry_run_refuses_missing_explicit_settings_files(self):
+        with (patch.object(s, "Device", side_effect=AssertionError("connected")),
+              patch.object(s, "verify_startup_source", return_value={"git_revision": "fixture"}),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            for flag in ("--plan-file", "--config-file"):
+                with self.subTest(flag=flag):
+                    self.assertEqual(s.main(["--dry-run", flag, s.P("missing.json")]), 1)
+
     def test_status_reports_fort_adapter_and_ignores_a_catalog_from_another_plan(self):
         s.write_json("report.json", {
             "state": "looking for a mob", "effective_plan_revision": "active-plan",

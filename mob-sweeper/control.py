@@ -239,11 +239,13 @@ def check_row(row, key):
             text(name, "mob name")
 
 
-def read_object(path, default):
+def read_object(path, default, *, required=False):
     try:
         with open(path, encoding="utf-8-sig") as stream:
             value = json.load(stream)
     except FileNotFoundError:
+        if required:
+            raise
         return default
     if not isinstance(value, dict):
         raise ValueError(f"{os.path.basename(path)} must contain a JSON object")
