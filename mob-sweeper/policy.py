@@ -35,6 +35,24 @@ def counts(value, label):
         integer(count, 0, 1_000_000_000, name)
 
 
+def validate_difficulties(difficulties, label):
+    if not isinstance(difficulties, list):
+        raise ValueError(f"{label} must be an array")
+    for difficulty in difficulties:
+        text(difficulty, "difficulty label")
+        if normalized(difficulty) not in VERIFIED_DIFFICULTIES:
+            raise ValueError(f"difficulty label has no verified observation: {difficulty}")
+
+
+def encounter_allowed(plan, commander, difficulty):
+    if difficulty not in VERIFIED_DIFFICULTIES:
+        return False
+    default = plan.get("safety", {}).get("allowed_difficulties", VERIFIED_DIFFICULTIES)
+    name = normalized(commander)
+    rule = next((row for row in reversed(plan.get("sweep", [])) if normalized(row["commander"]) == name), {})
+    return difficulty in {normalized(label) for label in rule.get("allowed_difficulties", default)}
+
+
 def check_policy(plan, check_sweep_rule):
     if "session_id" in plan:
         text(plan["session_id"], "session_id")
@@ -74,6 +92,14 @@ def check_policy(plan, check_sweep_rule):
     if "include" in selection and any(normalized(row["commander"]) not in include for row in plan.get("sweep", [])):
         raise ValueError("sweep overrides must name an included commander")
 
+    sweep = plan.get("sweep", [])
+    names = [normalized(row["commander"]) for row in sweep]
+    for row, name in zip(sweep, names):
+        if "allowed_difficulties" in row:
+            if names.count(name) > 1:
+                raise ValueError(f"Ambiguous difficulty override for {row['commander']}")
+            validate_difficulties(row["allowed_difficulties"], "sweep.allowed_difficulties")
+
     caps = plan.get("caps", {})
     fields(caps, {"max_stamina", "max_runtime_minutes", "stop_on_outcomes"}, "caps")
     if caps:
@@ -97,10 +123,7 @@ def check_policy(plan, check_sweep_rule):
         allowed = safety.get("allowed_difficulties")
         if not isinstance(allowed, list) or not allowed:
             raise ValueError("safety requires allowed_difficulties")
-        for difficulty in allowed:
-            text(difficulty, "difficulty label")
-            if normalized(difficulty) not in VERIFIED_DIFFICULTIES:
-                raise ValueError(f"difficulty label has no verified observation: {difficulty}")
+        validate_difficulties(allowed, "safety.allowed_difficulties")
     if "max_session_losses" in safety:
         text(plan.get("session_id"), "session_id is required with max_session_losses")
         if "max_losses_per_battle" not in safety:

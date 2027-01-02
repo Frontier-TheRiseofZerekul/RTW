@@ -24,7 +24,7 @@ from control import ControlChanged, ObserverUnavailable, atomic_json, read_objec
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
-from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, exclusions, historical_gate,
+from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, encounter_allowed, exclusions, historical_gate,
                     metrics, normalized, occupied, profitable_targets, record_metrics, reward_rates, reward_totals,
                     roster_status, selection_lists, target_score)
 
@@ -2436,8 +2436,7 @@ class Sweeper:
         if reason:
             return reason, None
         safety = self.plan.get("safety", {})
-        allowed = {normalized(label) for label in safety.get("allowed_difficulties", VERIFIED_DIFFICULTIES)}
-        if allowed and difficulty not in allowed:
+        if not encounter_allowed(self.plan, row["name"], difficulty):
             return "encounter difficulty unreadable or disallowed", None
         loss_counts = self.session().get("totals", metrics())["losses"]
         remaining = None

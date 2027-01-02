@@ -23,7 +23,7 @@ Run `RTA.bat` explicitly to open the black-and-gold window. Opening it only read
 
 | Tab | What you can configure |
 | --- | --- |
-| Commanders | Named and excluded commanders, automatic fill, total and simultaneous slots, and individual sweep rules |
+| Commanders | Named and excluded commanders, automatic fill, march slots, and per-commander target levels and encounter difficulty |
 | Risk & rewards | Allowed difficulty, comparable battle requirements, loss limits, reward weights, stamina and runtime caps |
 | Troops | Global and commander-specific inclusion, exclusion, manual counts, reserves, and refill planning |
 | Apothecary | Occupancy threshold, healing budgets, and owned speedup limits |
@@ -96,7 +96,15 @@ In this example, two slots belong to named commanders and up to three eligible c
 }
 ```
 
-Individual `sweep` rules can override roster defaults. Set `min_troops` to require a current deployed troop count along with `min_level`, `max_level`, `min_stamina` and `max_march_minutes`. The optional `min_power` and `avoid` fields remain available. The selected commander, target, current troops and applicable limits are checked before dispatch. The qualified difficulty label is **Evenly matched**. Unknown labels fail closed. A conservative lower bound from comparable verified battles supports the optional win threshold. It describes the verified battle history used by that threshold.
+In **Commanders → Per-commander sweep rules**, edit a named commander to set target levels and encounter difficulty. In JSON put the settings in that commander's `sweep` entry.
+
+```json
+{"commander": "Isildur", "min_level": 40, "max_level": 40, "min_troops": 6000, "allowed_difficulties": ["Evenly matched"]}
+```
+
+The named-rule defaults are levels 1 through 99. Set both bounds to the same number to accept that exact level. Native Search can return targets at or below its setting. The runner checks each actual target and current troop count against the selected commander's rule. **Rules for automatically filled slots** sets the level range for automatic fill.
+
+Leave **Inherit plan default** enabled, or omit the commander's `allowed_difficulties`, to use `safety.allowed_difficulties`. An explicit empty list blocks dispatch for that commander. **Evenly matched** is the only verified label. An unknown or conflicting label blocks dispatch. Exclusions, risk caps, and optional `min_stamina`, `min_power`, `max_march_minutes` and `avoid` fields still apply. The optional win threshold uses comparable verified battles.
 
 Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An unresolved dispatch may already have spent its reserved stamina. Session caps still account for it. After a cap or configured outcome blocks new orders, the runner still tries to match the reports for independently verified marches. Check the report before changing the plan.
 

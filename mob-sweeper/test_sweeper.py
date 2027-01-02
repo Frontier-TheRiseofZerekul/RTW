@@ -2084,6 +2084,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.journal()["receipts"][0]["result"], "victory")
         return bot
 
+    def test_named_difficulty_override_blocks_final_dispatch(self):
+        rule = {**PLAN["sweep"][0], "allowed_difficulties": []}
+        s.write_json("plan.json", {**PLAN, "sweep": [rule]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "skip")
+        self.assertEqual(self.device.taps, [])
+
+    def test_exact_named_level_rejects_a_lower_native_search_result(self):
+        rule = {**PLAN["sweep"][0], "min_level": MOB[0] + 1, "max_level": MOB[0] + 1,
+                "allowed_difficulties": ["Evenly matched"]}
+        s.write_json("plan.json", {**PLAN, "sweep": [rule]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "error")
+        self.assertEqual(self.device.taps, [])
+
     def test_unknown_confirmation_difficulty_blocks_dispatch(self):
         self.reader.encounter_difficulty = lambda frame: None
         self.assertEqual(self.commit(), "skip")

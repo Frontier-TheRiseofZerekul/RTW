@@ -7,7 +7,13 @@ RULE = {
     "max_march_minutes": ("Maximum march minutes", "int"),
     "avoid": ("Avoid mob types", "names"),
 }
-NAMED_RULE = {"commander": ("Commander", "commander"), **RULE}
+NAMED_RULE = {
+    "commander": ("Commander", "commander"),
+    **RULE,
+    "min_level": ("Minimum target level (blank uses 1)", "int"),
+    "max_level": ("Maximum target level (blank uses 99)", "int"),
+    "allowed_difficulties": ("Encounter difficulty", "difficulty_override"),
+}
 TROOP_FIELDS = {
     "include": ("Required troops", "troops"),
     "exclude": ("Excluded troops", "troops"),
@@ -151,6 +157,7 @@ TOOLTIPS = {
     "session_id": "Keep the same ID to carry session limits across a restart.",
     "max_total_commanders": "Named commanders reserve slots. Automatic choices use only the remaining slots.",
     "max_concurrent": "A second slot opens only after the previous commander, destination and timer match a saved order.",
+    "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
     "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",

@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 from control import DEFAULT_CONFIG, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
-from policy import OUTCOMES, VERIFIED_DIFFICULTIES
+from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized
 
 
 INK = "#141311"
@@ -145,6 +145,12 @@ class Table(ttk.Frame):
                 label = row[0]
             elif self.kind == "rows":
                 label = row.get("commander", "Unnamed entry")
+                if "allowed_difficulties" in self.spec:
+                    low, high = row.get("min_level", 1), row.get("max_level", 99)
+                    levels = str(low) if low == high else f"{low}–{high}"
+                    allowed = row.get("allowed_difficulties")
+                    difficulty = "Inherit difficulty" if allowed is None else ", ".join(allowed) or "Block all"
+                    label = f"{label}  ·  Level {levels}  ·  {difficulty}"
             else:
                 label = row
             self.tree.insert("", "end", iid=str(index), text=label)
@@ -210,6 +216,42 @@ class Table(ttk.Frame):
         Dialog(self, "Edit entry" if existing else "Add entry", fields, values, self.choices, accept)
 
 
+class DifficultyOverride(ttk.Frame):
+    def __init__(self, parent, change):
+        super().__init__(parent)
+        self.inherit = tk.BooleanVar(self, value=True)
+        self.change = change
+        ttk.Checkbutton(self, text="Inherit plan default", variable=self.inherit,
+                        command=self.inheritance_changed).pack(anchor="w")
+        self.labels = {}
+        for label in sorted(VERIFIED_DIFFICULTIES):
+            selected = tk.BooleanVar(self)
+            button = ttk.Checkbutton(self, text=label.capitalize(), variable=selected, command=change)
+            button.pack(anchor="w", padx=(16, 0))
+            self.labels[label] = selected, button
+        ttk.Label(self, text="An override with no labels blocks dispatch.", style="Hint.TLabel").pack(anchor="w")
+
+    def inheritance_changed(self):
+        self.refresh()
+        self.change()
+
+    def refresh(self):
+        for _, button in self.labels.values():
+            button.state(["disabled"] if self.inherit.get() else ["!disabled"])
+
+    def set(self, value):
+        self.inherit.set(value is None)
+        selected = {normalized(label) for label in value or ()}
+        for label, (variable, _) in self.labels.items():
+            variable.set(label in selected)
+        self.refresh()
+
+    def get(self):
+        if self.inherit.get():
+            return None
+        return [label.capitalize() for label, (variable, _) in self.labels.items() if variable.get()]
+
+
 class Form(ttk.Frame):
     def __init__(self, parent, fields, choices, change=lambda: None):
         super().__init__(parent)
@@ -225,7 +267,10 @@ class Form(ttk.Frame):
                 choices_for_value = [difficulty.capitalize() for difficulty in sorted(VERIFIED_DIFFICULTIES)]
             elif kind == "outcome":
                 choices_for_value = OUTCOMES
-            if kind in ("counts", "records", "rows", "names", "commanders", "troops", "difficulty", "outcomes"):
+            if kind == "difficulty_override":
+                widget = DifficultyOverride(self, change)
+                variable = None
+            elif kind in ("counts", "records", "rows", "names", "commanders", "troops", "difficulty", "outcomes"):
                 widget = Table(self, kind, spec[0] if spec else None, choices, change)
                 variable = None
             elif kind == "bool":
@@ -274,6 +319,10 @@ class Form(ttk.Frame):
         values = {key: value for key, value in self.original.items() if key not in self.fields}
         for key, (kind, variable, widget) in self.controls.items():
             value = widget.get() if variable is None else variable.get()
+            if kind == "difficulty_override":
+                if value is not None:
+                    values[key] = value
+                continue
             if (value == "" or (value is False and key not in self.original and key != "search_from_stationed_armies")
                     or (not value and variable is None and key not in self.original)):
                 continue

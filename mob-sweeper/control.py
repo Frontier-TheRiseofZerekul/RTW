@@ -121,7 +121,7 @@ def check_row(row, key):
         "min_troops": (1, 1_000_000),
         "max_march_minutes": (1, 1440),
     }
-    allowed = {"commander", "units"} if key == "outfit" else {"commander", "avoid", *bounds}
+    allowed = {"commander", "units"} if key == "outfit" else {"commander", "avoid", "allowed_difficulties", *bounds}
     fields(row, allowed, f"{key} entry")
     text(row.get("commander"), "commander")
     if key == "outfit":

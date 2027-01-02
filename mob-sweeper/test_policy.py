@@ -3,7 +3,7 @@ import unittest
 from control import validate_plan
 from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
                          reconcile_training, troop_override)
-from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, historical_gate, metrics,
+from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, encounter_allowed, historical_gate, metrics,
                     occupied, record_metrics, reward_rates, reward_totals, roster_status, supported_win_floor, target_score)
 
 
@@ -45,6 +45,33 @@ class CommanderPolicyTests(unittest.TestCase):
     def test_legacy_roster_can_exclude_a_listed_commander(self):
         plan = validate_plan({"sweep": [{"commander": "A"}], "selection": {"exclude": ["A"]}})
         self.assertEqual(roster_status(plan, [], "A"), "commander excluded")
+
+    def test_named_difficulties_inherit_or_override_without_bypassing_exclusions(self):
+        plan = validate_plan({
+            "sweep": [
+                {"commander": "Balín", "allowed_difficulties": []},
+                {"commander": "Dáin", "allowed_difficulties": ["Evenly matched"]},
+                {"commander": "Isildur"},
+            ],
+            "selection": {"exclude": ["Dain"]},
+            "safety": {"allowed_difficulties": ["Evenly matched"]},
+        })
+        self.assertFalse(encounter_allowed(plan, "balin", "evenly matched"))
+        self.assertTrue(encounter_allowed(plan, "Dain", "evenly matched"))
+        self.assertTrue(encounter_allowed(plan, "Isildur", "evenly matched"))
+        self.assertTrue(encounter_allowed(validate_plan({}), "Isildur", "evenly matched"))
+        self.assertFalse(encounter_allowed(plan, "Isildur", None))
+        self.assertEqual(roster_status(plan, [], "Dain"), "commander excluded")
+
+    def test_rejects_invalid_or_ambiguous_named_difficulties(self):
+        for invalid in (None, "Evenly matched", ["Unverified"], [1]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_plan({"sweep": [{"commander": "Balin", "allowed_difficulties": invalid}]})
+        with self.assertRaisesRegex(ValueError, "Ambiguous difficulty override"):
+            validate_plan({"selection": {"include": ["Balin"]},
+                           "sweep": [{"commander": "Balín", "allowed_difficulties": []}, {"commander": "Balin"}]})
+        with self.assertRaises(ValueError):
+            validate_plan({"safety": {"allowed_difficulties": []}})
 
     def test_ambiguous_march_does_not_release_capacity(self):
         active = [{**BATTLE, "coordinates": [5, 6]}]
