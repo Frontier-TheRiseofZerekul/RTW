@@ -841,7 +841,8 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.tap.assert_called_once()
 
     def test_training_calibrates_the_exact_batch_and_checks_its_quote(self):
-        self.plan["training"].update(quantities={"Guardian": 50}, max_units=50)
+        self.plan["training"].update(quantities={"Guardian": 50}, max_units=None,
+                                     max_spend={"wood": 20000, "ore": 20000, "grain": 20000, "gold": 0})
         self.bot.d.w = 1920
         self.driver.point = pt
         self.driver.open = Mock(return_value="barracks")
@@ -851,7 +852,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.read.return_value = [("Reserves", 1009, 456), ("4,719", 1136, 455)]
         anchor = (1009, 456)
         left_thumb, right_thumb = (.661354, .4806), (.792017, .4809)
-        expected_cost = {"wood": 900, "ore": 1800, "grain": 2000}
+        expected_cost = {"wood": 901, "ore": 1800, "grain": 2000}
         self.reader.conscript_status.side_effect = lambda frame, **_: {
             "clear": IDLE,
             "maximum": {**IDLE, "empty_draft": None, "draft": {
@@ -900,6 +901,11 @@ class MaintenanceReplay(unittest.TestCase):
                     self.assertEqual(result["preview"], {"troop": "Guardian", "quantity": 50, "spend": expected_cost})
                     self.assertEqual(self.driver.prepared[3], "target")
                     price.assert_called_once()
+                    from maintenance_flow import proposal
+                    totals = self.flow.totals("fixture")
+                    self.assertEqual(proposal("training", self.plan, result, totals)["spend"], expected_cost)
+                    self.assertIsNone(proposal("training", self.plan, result,
+                                               {**totals, "training_spend": {"wood": 19100}}))
                 else:
                     self.assertIn("could not be verified", result["reason"])
                     self.assertIsNone(self.driver.prepared)

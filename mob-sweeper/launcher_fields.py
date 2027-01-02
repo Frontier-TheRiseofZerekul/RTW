@@ -147,7 +147,7 @@ PAGES = {
             "unit_reserves": ("Desired unit reserves", "counts"),
             "resource_reserves": ("Resource reserve floors", "counts"),
             "max_spend": ("Session resource spend limits", "counts"),
-            "max_units": ("Session training unit limit", "int"),
+            "max_units": ("Optional session training unit limit", "session_limit"),
         },
     },
     "Gold Levy": {

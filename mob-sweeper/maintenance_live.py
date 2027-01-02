@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from control import InputNotInvoked
-from maintenance import apothecary_due, eligible_treatment, treatment_grain_budget
+from maintenance import apothecary_due, eligible_treatment, training_units_remaining, treatment_grain_budget
 from maintenance_flow import LEVY_QUEUE, native_refill_enabled, proposal, return_job_identity
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
@@ -1285,8 +1285,8 @@ class GameMaintenance:
         candidates = [troop for troop in candidates if troop_key(troop) in TRAINING_QUEUE_PORTRAITS]
         if not candidates:
             return self.defer("no configured troop has a verified Conscript queue portrait", 300)
-        remaining = settings["max_units"] - sum(trained.values())
-        if remaining <= 0:
+        remaining = training_units_remaining(settings, trained)
+        if remaining == 0:
             return self.defer("training unit cap reached", 300)
         frame = self.open("Barracks")
         if frame is None:
@@ -1314,7 +1314,7 @@ class GameMaintenance:
         if free != subject:
             return {**self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180),
                     "queue_snapshot": snapshot}
-        quantity = min(quantities[troop], remaining)
+        quantity = quantities[troop] if remaining is None else min(quantities[troop], remaining)
         anchor = reserve_near(self.reader.read(panel, 95, 100, 1395, 573), card["position"], card["stock"])
         if card["training"] is not None:
             return self.defer(f"{troop} already has a training batch", 180)
@@ -1332,8 +1332,6 @@ class GameMaintenance:
         if price is None or not self.gold_confirm(selected):
             return self.defer("exact zero-gold training quote or confirmation button unreadable")
         costs, reserves = price
-        if any(amount % quantity for amount in costs.values()):
-            return None
         details = {"troop": troop, "quantity": quantity, "spend": costs}
         evidence = {"training_duration_seconds": draft["duration_seconds"], "training_stock_before": card["stock"],
                     "training_position": list(card["position"])}
@@ -1341,7 +1339,6 @@ class GameMaintenance:
                          (1169 / 1280, 628 / 720), selected)
         return self.observation(ready=True, job={"id": subject, "state": "free"}, preview=details,
                                 resources=reserves, stock={troop: card["stock"]}, demand={},
-                                recipes={troop: {key: value // quantity for key, value in costs.items()}},
                                 verified_ui=True, **evidence)
 
     def find_training_card(self, frame, candidates):

@@ -176,6 +176,8 @@ class MaintenanceTests(unittest.TestCase):
                     "max_spend": {"grain": 100}, "max_units": 1}
         plan = {"session_id": "fixture", "training": training}
         self.assertEqual(validate_plan(plan), plan)
+        unlimited = {**plan, "training": {**training, "max_units": None}}
+        self.assertEqual(validate_plan(unlimited), unlimited)
         with self.assertRaisesRegex(ValueError, r"training\.queues.*Barracks positions"):
             validate_plan({**plan, "training": {**training, "queues": ["barracks-1"]}})
 

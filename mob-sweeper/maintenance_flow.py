@@ -6,7 +6,7 @@ from control import ControlChanged, InputNotInvoked, atomic_json, read_object
 from maintenance import (
     allocate_troops, apothecary_due, choose_healing, choose_levy, choose_owned_recall_item, choose_training, due_training_slot,
     eligible_treatment, fort_reinforcement_plan, levy_limit, recall_rules, reconcile_training, required_levy_mode,
-    required_troop_types, treatment_grain_budget, troop_override,
+    required_troop_types, training_units_remaining, treatment_grain_budget, troop_override,
 )
 from policy import normalized, roster_status, selection_lists, troop_counts, troop_key
 from troop_ratios import ratio_mix_details
@@ -214,6 +214,32 @@ def fort_refill_preview(plan, observed, totals):
             "army_before": before, "stock_before": stock, "army_after": draft, "allocation": offered}
 
 
+def native_training_preview(settings, observed, totals):
+    preview = observed.get("preview")
+    if not isinstance(preview, dict) or set(preview) != {"troop", "quantity", "spend"}:
+        return None
+    troop, quantity, cost = preview["troop"], preview["quantity"], preview["spend"]
+    if (not name(troop) or type(quantity) is not int or quantity <= 0 or not count_map(cost) or not cost
+            or troop not in observed["stock"]):
+        return None
+    includes = {troop_key(unit) for unit in settings.get("include", [])}
+    excludes = {troop_key(unit) for unit in settings.get("exclude", [])}
+    key = troop_key(troop)
+    target = settings.get("quantities", {}).get(troop)
+    if target is None or key in excludes or (includes and key not in includes):
+        return None
+    remaining = training_units_remaining(settings, totals["trained"])
+    if quantity != (target if remaining is None else min(target, remaining)):
+        return None
+    available, reserves = observed["resources"], settings.get("resource_reserves", {})
+    spent, budget = totals["training_spend"], settings["max_spend"]
+    if any(value <= 0 or resource not in available or resource not in budget
+           or value > available[resource] - reserves.get(resource, 0)
+           or value > budget[resource] - spent.get(resource, 0) for resource, value in cost.items()):
+        return None
+    return preview
+
+
 def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
     """Build the intent from a complete observed preview and the live plan's budgets."""
     if plan.get("paused") or observed.get("ready") is not True:
@@ -250,6 +276,19 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
             return None
         if not all(count_map(observed.get(key)) for key in ("stock", "resources", "demand")):
             return None
+        if observed.get("verified_ui") is True:
+            batch = native_training_preview(settings, observed, totals)
+            if batch is None:
+                return None
+            duration, stock, position = (observed.get(key) for key in
+                                          ("training_duration_seconds", "training_stock_before", "training_position"))
+            if (type(duration) is not int or duration <= 0 or stock != observed["stock"][batch["troop"]]
+                    or not isinstance(position, list) or len(position) != 2
+                    or not all(type(value) in (int, float) and isfinite(value) for value in position)):
+                return None
+            return {**batch, "queue_id": job["id"], "previous_job_id": job.get("job_id"),
+                    "verified_ui": True, "training_duration_seconds": duration,
+                    "training_stock_before": stock, "training_position": position}
         recipes = observed.get("recipes")
         if not isinstance(recipes, dict) or not all(name(k) and count_map(v) for k, v in recipes.items()):
             return None
@@ -262,17 +301,7 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         preview = observed.get("preview")
         if (batch and isinstance(preview, dict) and type(preview.get("quantity")) is int
                 and count_map(preview.get("spend")) and preview == batch):
-            details = {**batch, "queue_id": job["id"], "previous_job_id": job.get("job_id")}
-            if observed.get("verified_ui") is True:
-                duration, stock, position = (observed.get(key) for key in
-                                              ("training_duration_seconds", "training_stock_before", "training_position"))
-                if (type(duration) is not int or duration <= 0 or stock != observed["stock"][batch["troop"]]
-                        or not isinstance(position, list) or len(position) != 2
-                        or not all(type(value) in (int, float) and isfinite(value) for value in position)):
-                    return None
-                details.update(verified_ui=True, training_duration_seconds=duration,
-                               training_stock_before=stock, training_position=position)
-            return details
+            return {**batch, "queue_id": job["id"], "previous_job_id": job.get("job_id")}
         return None
 
     settings = plan.get("apothecary", {})

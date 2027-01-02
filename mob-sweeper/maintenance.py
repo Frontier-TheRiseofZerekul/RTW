@@ -127,14 +127,14 @@ def validate_maintenance(plan):
         unique = {troop_key(value) if key == "priorities" else value for value in values}
         if len(unique) != len(values):
             raise ValueError(f"training.{key} repeats a name")
-    if "max_units" in training:
+    if training.get("max_units") is not None:
         integer(training["max_units"], 0, 1_000_000, "training.max_units")
     if training.get("enabled"):
         text(plan.get("session_id"), "training requires a session_id")
         if any(queue not in TRAINING_POSITIONS for queue in queues):
             raise ValueError("training.queues must use these Barracks positions: " + ", ".join(TRAINING_POSITIONS))
-        if not queues or not training.get("max_spend") or "max_units" not in training:
-            raise ValueError("training needs designated queues and per-session spend and unit limits")
+        if not queues or not training.get("max_spend"):
+            raise ValueError("training needs designated queues and per-session resource limits")
 
     levy = plan.get("levy", {})
     budgets = ("max_gems_per_claim", "max_gems_per_session", "gem_reserve")
@@ -431,6 +431,11 @@ def due_training_slot(queue, now, pending_ids):
     return "refresh", now
 
 
+def training_units_remaining(config, trained):
+    limit = config.get("max_units")
+    return None if limit is None else max(0, limit - sum(trained.values()))
+
+
 def choose_training(config, stock, resources, spent, trained, demand, recipes, *, minimum_batches=None):
     """Return a batch only when costs and reserves for every resource are known."""
     minimum_batches = minimum_batches or {}
@@ -438,6 +443,7 @@ def choose_training(config, stock, resources, spent, trained, demand, recipes, *
     declared = config.get("quantities", {})
     included = {troop_key(name) for name in config.get("include", [])}
     allowed = list(dict.fromkeys([*config.get("priorities", []), *declared, *sorted(demand)]))
+    remaining = training_units_remaining(config, trained)
     for name in allowed:
         key = troop_key(name)
         if key in excluded or (included and key not in included) or name not in recipes or name not in stock:
@@ -447,7 +453,7 @@ def choose_training(config, stock, resources, spent, trained, demand, recipes, *
             need = max(0, demand.get(name, 0) + config.get("unit_reserves", {}).get(name, 0) - stock[name])
         if type(need) is not int or need <= 0:
             continue
-        quantity = min(need, max(0, config["max_units"] - sum(trained.values())))
+        quantity = need if remaining is None else min(need, remaining)
         cost = recipes[name]
         if not cost or any(type(amount) is not int or amount <= 0 or resource not in resources
                            or resource not in config["max_spend"] for resource, amount in cost.items()):
