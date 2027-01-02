@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -820,6 +821,23 @@ class OcrTests(unittest.TestCase):
                          {"wounded": 1, "dead": 3, "removed_from_army": 4})
         self.assertIsNone(reader.battle_chart_losses(frame, {**summary, "level": 41}))
         self.assertEqual(attempts, [546])
+
+    def test_chart_contrast_fallback_still_requires_two_matching_amounts(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for second, expected in (("0", 0), ("9", None)):
+            with self.subTest(second=second):
+                reader = s.Reader.__new__(s.Reader)
+                reader.ocr_seconds = 0
+                reader.ocr_calls = 0
+                observations = iter([("0", .97), ("0", .999), ("0", .94), (second, .999)])
+
+                def recognize(image, **options):
+                    amount, confidence = next(observations)
+                    return SimpleNamespace(txts=[amount], scores=[confidence])
+
+                reader.ocr = recognize
+                self.assertEqual(reader.chart_cell(frame, 546), expected)
+                self.assertEqual(reader.ocr_calls, 4)
 
     def test_receipt_parser_replays_observed_report_layout(self):
         reader = s.Reader.__new__(s.Reader)

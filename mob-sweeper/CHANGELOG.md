@@ -13,7 +13,8 @@
 - Compared live raw, PNG and gzip-compressed raw captures on the same map. Raw had the lowest median capture-to-decision time.
 - Uses current-location search first and disables directional swipes by default. Opens the selected mob after its centered marker is visible, retries the same verified index once, and reads a new scope in place if opening a card changes the starting point. Due reports and maintenance can interrupt between search results.
 - Keeps confirmed marches eligible for report reconciliation after a session cap stops new orders.
-- Passed 102 local tests and headless plan validation.
+- Retries low-confidence casualty cells with normalized contrast while requiring two matching readings. Verified the fix against a live chart with zero wounded and one dead.
+- Passed 103 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 

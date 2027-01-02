@@ -738,14 +738,25 @@ class Reader:
             if not cell.size:
                 return None
             cell = cv2.resize(cell, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-            started = time.perf_counter()
-            result = self.ocr(cell, use_det=False, use_cls=False, use_rec=True)
-            self.ocr_seconds += time.perf_counter() - started
-            self.ocr_calls += 1
-            if (not result.txts or len(result.txts) != 1 or not result.scores or result.scores[0] < .98
-                    or not re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
+
+            def read_amount(image):
+                started = time.perf_counter()
+                result = self.ocr(image, use_det=False, use_cls=False, use_rec=True)
+                self.ocr_seconds += time.perf_counter() - started
+                self.ocr_calls += 1
+                if (result.txts and len(result.txts) == 1 and result.scores and result.scores[0] >= .98
+                        and re.fullmatch(r"\d+(?:,\d{3})*", result.txts[0])):
+                    return result.txts[0]
                 return None
-            readings.append(result.txts[0])
+
+            amount = read_amount(cell)
+            if amount is None:
+                gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
+                contrast = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
+                amount = read_amount(cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR))
+            if amount is None:
+                return None
+            readings.append(amount)
         return int(readings[0].replace(",", "")) if readings[0] == readings[1] else None
 
     def battle_chart_losses(self, im, summary=None):
