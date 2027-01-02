@@ -2797,6 +2797,7 @@ class Sweeper:
                   "march_seconds": seconds, "attempted_at": self.now(), "session_id": session_id,
                   "commander_level": row.get("level"), "defender_power": defender_power,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
+                  "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
         self.save_journal(intent, self.journal["receipts"], sessions)
         try:
@@ -2896,10 +2897,16 @@ class Sweeper:
             pending = self.journal["pending"]
         if pending is None or pending.get("binding") != self.binding:
             return False
+        if not review and pending != self.journal["pending"] and pending not in self.journal["marches"]:
+            return False
+        require_losses = (pending.get("requires_exact_losses", False)
+                          or "max_session_losses" in self.plan.get("safety", {}))
+        quick = quick and not require_losses
         started = self.monotonic()
         self.quick_report_open_at = None
         with self.watch_screen("battle report", 14 if quick else 35):
-            result = self.find_report(pending, quick=quick, review=review, initial_frame=initial_frame)
+            result = self.find_report(pending, quick=quick, review=review, initial_frame=initial_frame,
+                                      require_losses=require_losses)
         if quick or (initial_frame is not None and not result):
             frame = self.last_im
             needs_exit = self.frame_current and frame is not None and self.r.screen(frame) == "reports"
@@ -2916,7 +2923,7 @@ class Sweeper:
         if self.quick_report_open_at is not None:
             self.report_open_to_exit_ms.append((exit_ready - self.quick_report_open_at) * 1000)
 
-    def find_report(self, pending, *, quick=False, review=False, initial_frame=None):
+    def find_report(self, pending, *, quick=False, review=False, initial_frame=None, require_losses=False):
         im = initial_frame if self.is_current_frame(initial_frame) else self.shot()
         screen = self.r.screen(im)
         if screen in ("reports", "search", "map", "armies"):
@@ -2975,6 +2982,10 @@ class Sweeper:
                 casualties = self.read_battle_chart(battle) if losses is None and not quick else None
                 if casualties is not None:
                     losses = casualties["removed_from_army"]
+                if require_losses and losses is None:
+                    self.log(f"Matched battle for {pending['commander']}; verified casualties still required")
+                    return False
+                self.action_allowed()
                 self.record_receipt(pending, battle, result, rewards, losses, casualties)
                 return True
         return False
@@ -2988,12 +2999,12 @@ class Sweeper:
         return battle is not None and battle != previous
 
     def read_battle_chart(self, battle):
-        self.tap(BATTLE_CHART)
+        self.tap(BATTLE_CHART, verified_frame=self.last_im)
         chart = self.wait_for(self.r.battle_chart, limit=6)
         if chart is None:
             return None
         casualties = self.r.battle_chart_losses(chart, battle)
-        self.tap(BATTLE_CHART_CLOSE)
+        self.tap(BATTLE_CHART_CLOSE, verified_frame=chart)
         return casualties
 
     def report_rows(self, im):
@@ -3451,7 +3462,7 @@ class Sweeper:
         if marches:
             oldest = min(marches, key=lambda march: march["eta_at"])
             next_order = min(marches, key=self.report_due_at)
-            quick = not self.once and self.concurrency() > 1 and not self.plan.get("safety", {}).get("max_session_losses")
+            quick = not self.once and self.concurrency() > 1
             if self.check_due_report(next_order, quick=quick):
                 self.report("battle verified")
                 return

@@ -1957,6 +1957,62 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.REPORTS, s.REPORTS])
         self.assertEqual(self.bot.report_due_at(order), self.now + 30)
 
+    def test_loss_cap_requires_exact_casualties_before_releasing_either_order(self):
+        for pending, edited in ((True, False), (False, False), (False, True)):
+            with self.subTest(pending=pending, edited=edited):
+                self.check_loss_capped_overlapping_orders(pending, edited)
+
+    def check_loss_capped_overlapping_orders(self, pending, edited):
+        self.bot = self.make_bot()
+        plan = {**PLAN, "session_id": "loss-cap", "selection": {"max_concurrent": 2}}
+        capped = {**plan, "safety": {"max_session_losses": 200, "max_losses_per_battle": 100,
+                                   "allowed_difficulties": ["evenly matched"]}}
+        s.write_json("plan.json", capped)
+        self.bot.reload()
+        self.bot.save_journal(None, [], {}, [])
+        self.bot.start_session()
+        first = {"binding": self.bot.binding, "plan_revision": self.bot.revision, "session_id": "loss-cap",
+                 "commander": "Isildur", "level": 40, "coordinates": [120, 340], "attempted_at": TIME,
+                 "cost": 10, "march_seconds": 194, "loss_reservation": 100}
+        if edited:
+            first["requires_exact_losses"] = True
+            s.write_json("plan.json", plan)
+            self.bot.reload()
+        second = {**first, "commander": "Balin", "coordinates": [121, 340], "attempted_at": TIME + 5,
+                  "eta_at": TIME + 299}
+        self.bot.save_journal(first if pending else None, [], marches=[second] if pending else [first, second])
+        self.now = TIME + 194
+        self.device.frame = "reports"
+        self.device.taps.clear()
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 57}
+        self.reader.battle_evidence = lambda frame: ({"commander_xp": 39988}, None)
+        self.reader.battle_chart = lambda frame: frame == "chart"
+        self.reader.battle_chart_losses = Mock(return_value=None)
+        original = self.journal()
+        self.assertFalse(self.bot.check_due_report(first, quick=True))
+        self.assertEqual(self.journal(), original)
+        self.assertEqual(self.device.taps, [s.BATTLE_CHART, s.BATTLE_CHART_CLOSE])
+        self.now += 15
+        self.reader.battle_chart_losses.return_value = {"wounded": 48, "dead": 74, "removed_from_army": 122}
+        self.assertTrue(self.bot.check_due_report(first, quick=True))
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.journal()["marches"], [second])
+        self.assertEqual(self.journal()["receipts"][0]["losses"], 122)
+        totals = self.bot.session()["totals"]
+        self.assertEqual(totals["losses"], {"known_total": 122, "verified_receipts": 1, "unreadable_receipts": 0})
+        self.assertEqual(totals["rewards"]["gems"]["unreadable_receipts"], 1)
+        self.assertFalse(self.bot.check_reports(first, quick=True))
+        self.assertFalse(self.bot.check_reports(second, quick=True))
+        self.assertEqual(len(self.device.taps), 4)
+        self.assertEqual(len(self.journal()["receipts"]), 1)
+        if edited:
+            s.write_json("plan.json", capped)
+            self.bot.reload()
+        with patch.object(s, "comparable_reports", return_value=[{"losses": 20, "result": "victory"}]):
+            self.assertEqual(self.bot.matchup(ROW, MOB, 51810, 10, 194, "evenly matched")[0],
+                             "insufficient verified session loss budget")
+
     def test_early_badge_reuses_checked_frame_and_records_only_matching_receipt(self):
         self.bot.early_report_badge = True
         self.bot.badge_before_send = (6, self.now)
