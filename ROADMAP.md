@@ -6,6 +6,8 @@
 
 **Live runner paused at user direction; fix known defects before starting the next integrated trial.** No arbitrary commander ceiling. The user may specify a total/concurrent cap or select Unlimited, meaning all genuinely available eligible slots the game permits. The latest integrated, tested revision and exact effective plan must be reported by the runner; a stale checkout or mixed executable must not silently launch.
 
+Sweeping has first claim on a ready commander and a verified current battle completion. Give maintenance available idle time or use it to prepare an otherwise unavailable army. A refused or unresolved maintenance task keeps its own reservation and reason while independent sweep work continues from a verified game screen.
+
 | Priority | Capability | Release acceptance |
 |---|---|---|
 | P0 | Shared screen/state engine | A recognized current state authorizes each action; fresh frame after action and verified next state; no blind redundant clicks, repeated search loops, stale footer/quote, or unbounded retries. Preserve a durable intent and refuse uncertain duplicate actions. |

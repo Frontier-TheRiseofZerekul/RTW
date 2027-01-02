@@ -23,6 +23,7 @@ class DecisionEvidence:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.frames = deque()
+        self.inputs = deque(maxlen=32)
         self.frame_bytes = 0
         self.queue = Queue(maxsize=1)
         self.lock = Lock()
@@ -47,6 +48,9 @@ class DecisionEvidence:
         if self.frames and self.frames[-1][1]["frame"] == frame_id:
             self.frames[-1][1]["observations"][key] = fields
 
+    def record_input(self, frame_id, **fields):
+        self.inputs.append({"frame": frame_id, **fields})
+
     def status(self):
         with self.lock:
             return {"directory": str(self.directory), "incomplete": self.incomplete,
@@ -64,7 +68,10 @@ class DecisionEvidence:
         elif slot == "maintenance-submitted":
             offer = next((row["frame"] for _, row in reversed(frames) if "maintenance_offer" in row["observations"]), None)
             frames = [item for item in frames if item[1]["frame"] in (offer, last_frame)]
-        case = {**context, "slot": slot, "first_frame": first_frame, "last_frame": last_frame,
+        related = {row["after_input"] for _, row in frames} - {None}
+        inputs = [row for row in self.inputs if row["input_id"] in related
+                  or row["frame"] is not None and first_frame <= row["frame"] <= last_frame]
+        case = {**context, "slot": slot, "first_frame": first_frame, "last_frame": last_frame, "inputs": inputs,
                 "frames_not_buffered": not_buffered, "frames_sampled_out": observed_count - len(frames)}
         with self.lock:
             try:

@@ -2178,7 +2178,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(gap["latest_by_kind"]["input"]["result"], "sent")
         self.assertEqual(gap["latest_by_kind"]["input"]["input_id"], gap["latest_by_kind"]["frame"]["after_input"])
 
-    def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
+    def test_cycle_keeps_same_emulator_receipt_when_its_adapter_is_unavailable(self):
         from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
 
         self.path = Path(s.P("maintenance_receipts.json"))
@@ -2189,8 +2189,10 @@ class SweepTests(unittest.TestCase):
         self.bot.cycle()
         self.assertIsNotNone(self.bot.maintenance.pending)
         restarted = self.make_bot()
+        pending = restarted.maintenance.pending
         restarted.cycle()
-        self.assertEqual(restarted.state, "pending maintenance needs its qualified adapter and emulator")
+        self.assertFalse(restarted.finished_once)
+        self.assertEqual(restarted.maintenance.pending, pending)
         self.assertEqual(self.device.taps, [])
         restarted.maintenance_driver = driver
         driver.frame = TRAINING_PROOF
@@ -2203,6 +2205,67 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(report["maintenance"]["training"]["units_submitted"], {"Militia": 4})
         self.assertEqual(report["maintenance"]["training"]["spend"], {"grain": 12})
         self.assertEqual(driver.inputs, ["training"])
+
+    def test_pending_training_without_adapter_leaves_current_reports_and_ready_sweeps_enabled(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
+
+        slot = ("training", "upper_left")
+        plan = {**PLAN, "session_id": "initial", "training": MAINTENANCE_PLAN["training"]}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: None})
+        self.assertEqual(self.bot.maintenance.step("training", self.bot.plan, self.bot.revision, driver,
+                                                  self.bot.action_allowed, subject=slot[1]),
+                         "pending maintenance has no exact receipt")
+        pending_training = self.bot.maintenance.pending
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 82}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = order["eta_at"]
+        self.device.serial = "different emulator"
+        wrong_emulator = self.make_bot()
+        wrong_emulator.cycle()
+        self.assertEqual(wrong_emulator.state, "pending maintenance belongs to another emulator")
+        self.assertEqual(self.device.taps, [s.SEND])
+        self.device.serial = "fixture"
+        restarted = self.make_bot()
+        self.device.frame = "map"
+        self.reader.current_sweep_finished = lambda frame, march: frame == "map" and march == order
+        restarted.check_reports = Mock(return_value=True)
+        restarted.candidates = Mock(return_value=(MOB,))
+        restarted.cycle()
+        restarted.check_reports.assert_called_once()
+        restarted.candidates.assert_not_called()
+        held_order, = restarted.journal["marches"]
+        self.assertEqual(held_order["report_checked_at"], self.now)
+        restarted.save_journal(None, [], marches=[])
+        next_mob = 40, (121, 340), "Marshal"
+        self.reader.card = lambda frame: next_mob if frame == "map" else None
+        self.reader.target = (40, [121, 340])
+        restarted.candidates.return_value = (next_mob,)
+        restarted.cycle()
+        self.assertEqual(self.device.taps, [s.SEND, s.SWEEP, s.SEND])
+        self.assertEqual(restarted.maintenance.pending, pending_training)
+        self.assertEqual(driver.inputs, [slot])
+
+    def test_underfilled_first_commander_does_not_block_dispatching_the_next_ready_army(self):
+        plan = {**PLAN, "session_id": "fill-priority",
+                "sweep": [{**PLAN["sweep"][0], "commander": name, "min_troops": 300}
+                          for name in ("Balin", "Isildur")],
+                "refill": {"enabled": True, "reserves": {"Militia": 4}, "max_units_per_session": 6}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.device.frame = "map"
+        self.reader.armies = lambda _: [{**ROW, "name": "Balin", "y": 230, "troop_count": 250},
+                                        {**ROW, "troop_count": 500}]
+        driver = RoutingMaintenanceDriver(self, {("refill", "balin"): None}, {})
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: (MOB,)
+        self.bot.cycle()
+        self.assertEqual(self.device.taps, [s.SWEEP, s.SEND])
+        self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
+        self.assertEqual(self.bot.cmd["Balin"]["waiting_for"], "current troop count below the plan minimum")
+        self.assertEqual(driver.observations, [])
 
     def test_hybrid_sweep_hands_verified_auto_candidate_to_refill_before_send_across_restart(self):
         from test_maintenance_flow import REFILL, REFILL_PROOF
@@ -2234,13 +2297,22 @@ class SweepTests(unittest.TestCase):
         restarted = self.make_bot()
         restarted.maintenance_driver = driver
         restarted.find = lambda _: iter([mob])
+        self.device.frame = "map"
+
+        def leave_army(_):
+            self.device.frame = "map"
+            return restarted.shot()
+
+        restarted.leave_army_search = leave_army
         self.assertEqual(restarted.maintenance_roster()["verified_auto"], {"isildur"})
         self.assertIn("limit", s.roster_status(restarted.plan, restarted.commander_reservations(), "Faramir"))
         restarted.cycle()
+        self.assertIsNone(self.journal()["pending"])
         self.assertEqual(driver.inputs, [("refill", "isildur")])
         self.assertEqual(driver.observations[:2], [("refill", "balin"), ("refill", "isildur")])
         self.assertEqual(restarted.maintenance.data["receipts"][0]["allocation"], {"militia": 3})
-        self.assertEqual(self.device.taps, [s.SEND, s.SWEEP, s.SEND])
+        restarted.cycle()
+        self.assertEqual(self.device.taps, [s.SEND, s.SWEEP, s.SWEEP, s.SEND])
         self.assertEqual(self.journal()["pending"]["commander"], "Isildur")
         returned = self.make_bot()
         returned.maintenance_driver = driver
@@ -2313,7 +2385,7 @@ class SweepTests(unittest.TestCase):
         self.bot.journal["marches"].append({**order, "attempted_at": self.now - 5})
         self.assertEqual(self.bot.current_return_routes(), {})
 
-    def test_live_maintenance_yields_to_sweeps_after_one_visit(self):
+    def test_due_maintenance_is_serviced_after_an_eligible_sweep_then_a_natural_idle(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
 
         plan = {**PLAN, "session_id": "one-visit", "training": MAINTENANCE_PLAN["training"],
@@ -2328,6 +2400,10 @@ class SweepTests(unittest.TestCase):
         with patch.object(self.bot, "try_send", return_value="pending") as dispatch:
             self.bot.cycle()
         dispatch.assert_called_once_with(MOB)
+        self.assertEqual(driver.observations, [])
+        self.bot.candidates = lambda _: ()
+        self.bot.wait_after_search = Mock()
+        self.bot.cycle()
         self.assertEqual(driver.observations, [("heal", None)])
         self.assertEqual(driver.inputs, [])
         self.assertEqual(self.bot.maintenance.next_check("one-visit", self.bot.revision, "heal", None)["at"], treatment_at)
@@ -2343,8 +2419,12 @@ class SweepTests(unittest.TestCase):
         driver.return_to_sweep = Mock(return_value=False)
         driver.recover_to_sweep = Mock(return_value=True)
         self.bot.maintenance_driver = driver
-        self.bot.candidates = lambda _: (MOB,)
+        self.bot.candidates = lambda _: ()
+        self.bot.wait_after_search = Mock()
         with patch.object(self.bot, "try_send", return_value="pending") as dispatch:
+            self.bot.cycle()
+            dispatch.assert_not_called()
+            self.bot.candidates = lambda _: (MOB,)
             self.bot.cycle()
         dispatch.assert_called_once_with(MOB)
         driver.recover_to_sweep.assert_called_once_with()
@@ -2545,7 +2625,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertEqual(read_object(s.P("plan.json"), {}), PLAN)
 
-    def test_local_restart_prioritizes_a_same_session_maintenance_receipt(self):
+    def test_local_restart_reconciles_same_session_maintenance_after_eligible_search(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
 
         plan = {**PLAN, "session_id": "local-restart", "training": MAINTENANCE_PLAN["training"]}
@@ -2553,6 +2633,8 @@ class SweepTests(unittest.TestCase):
         slot = ("training", "upper_left")
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: None})
         self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: ()
+        self.bot.wait_after_search = Mock()
         self.bot.cycle()
         pending = self.bot.maintenance.pending
         self.assertIsNotNone(pending)
@@ -2563,9 +2645,10 @@ class SweepTests(unittest.TestCase):
 
         restarted = self.make_bot()
         restarted.maintenance_driver = driver
-        restarted.open_local_search = Mock(side_effect=AssertionError("searched before reconciling maintenance"))
+        restarted.open_local_search = Mock(side_effect=AssertionError("already verified home"))
+        restarted.wait_after_search = Mock()
         def candidates(_):
-            self.assertIsNone(restarted.maintenance.pending)
+            self.assertEqual(restarted.maintenance.pending, pending)
             return ()
 
         restarted.candidates = candidates
@@ -2647,7 +2730,7 @@ class SweepTests(unittest.TestCase):
         driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
         driver.restore = False
         self.bot.maintenance_driver = driver
-        self.bot.candidates = lambda _: self.fail("sweep must not run while a maintenance view is open")
+        self.bot.candidates = lambda _: ()
         self.bot.cycle()
         self.assertEqual(driver.inputs, [slot])
         self.assertEqual(self.bot.state, "maintenance check stopped; sweep screen not verified")

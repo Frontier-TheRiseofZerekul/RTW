@@ -1549,7 +1549,6 @@ class Sweeper:
         self.maintenance = MaintenanceFlow(P("maintenance_receipts.json"), self.binding, clock)
         self.maintenance_driver = maintenance_driver
         self.next_maintenance_check = None
-        self.maintenance_yield = False
         self.status_tasks = None
         self.finished_once = False
         self.exit_code = 0
@@ -1678,6 +1677,9 @@ class Sweeper:
         issued_at = self.now() - elapsed_ms / 1000
         frame_id = self.trace_epoch + self.capture_count if prior_frame_current else None
         operation_name = operation.__name__
+        if self.decision_evidence:
+            self.decision_evidence.record_input(frame_id, input_id=input_id, at=issued_at, operation=operation_name,
+                                                position=args, mutation=mutation, result=result)
         self.observe_event("input", at=issued_at, input_id=input_id, frame=frame_id,
                            operation=operation_name, position=args, mutation=mutation,
                            result=result, phase=phase.get("phase"),
@@ -1814,7 +1816,10 @@ class Sweeper:
         for s in self.sent:
             lv[str(s[2])] = lv.get(str(s[2]), 0) + 1
         session_id = self.plan.get("session_id")
-        totals = self.session().get("totals") if session_id else None
+        session = self.journal["sessions"].get(session_id, {})
+        if session.get("binding") != self.binding:
+            session = {}
+        totals = session.get("totals")
         if totals is None:
             totals = metrics()
             for battle in self.journal["receipts"]:
@@ -1823,7 +1828,6 @@ class Sweeper:
         rewards = reward_totals(totals)
         totals = {**totals, "rewards": rewards}
         requested_concurrency = self.concurrency()
-        session = self.session()
         run_minutes = max(0, (t - session.get("started_at", self.started)) / 60)
         completions = sum(totals["outcomes"].values())
         active = [march for march in self.journal["marches"] if march["binding"] == self.binding]
@@ -1881,7 +1885,7 @@ class Sweeper:
                 "decision_evidence": self.decision_evidence.status() if self.decision_evidence else None,
                 "requested_concurrency": requested_concurrency,
                 "confirmed_concurrency": len(outbound),
-                "peak_verified_outbound_concurrency": self.session().get("peak_concurrent", 0),
+                "peak_verified_outbound_concurrency": session.get("peak_concurrent", 0),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "state": self.state,
                 "plan_id": self.plan.get("plan_id"), "minutes_running": round((t - self.started) / 60, 1),
                 "sweeps_total": len(self.sent), "sweeps_last_hour": len([s for s in self.sent if t - s[0] < 3600]),
@@ -1946,6 +1950,7 @@ class Sweeper:
             self.plan, self.revision, self.plan_error = plan, plan_revision(plan), None
         if self.revision != previous_revision:
             self.status_tasks = None
+            self.next_maintenance_check = None
 
     def stop_requested(self):
         return bool(self.stop_file and os.path.isfile(self.stop_file))
@@ -2900,6 +2905,8 @@ class Sweeper:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
             return "unreadable"
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
+        refill_candidates = []
+        refill_due = False
         included, _ = selection_lists(self.plan)
         selection = self.plan.get("selection", {})
         auto = selection.get("auto_fill", selection.get("mode") == "auto")
@@ -2940,9 +2947,8 @@ class Sweeper:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
                 if why:
-                    if (self.can_prepare_low_troop_refill(why)
-                            and self.qualify_refill(row["name"]) == "maintenance"):
-                        return "maintenance"
+                    if self.can_prepare_low_troop_refill(why):
+                        refill_candidates.append(row["name"])
                     unsuited += why in ("mob level", "mob type")
                     continue
                 travel_limit = rule["max_march_minutes"] * 60
@@ -2987,8 +2993,11 @@ class Sweeper:
                         if result == "pending" and self.journal["pending"] is not None:
                             self.order_captures.append(self.capture_count - first_capture)
                             self.order_ocr_calls.append(getattr(self.r, "ocr_calls", 0) - first_ocr)
-                        if result in ("pending", "maintenance"):
+                        if result == "pending":
                             return result
+                        if result == "maintenance":
+                            refill_due = True
+                            continue
                         self.leave_army_search(im)
                         return "skip" if result == "skip" else "error"
                     rank = (score if score is not None else 0, -secs)
@@ -3013,6 +3022,8 @@ class Sweeper:
             page += 1
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
+            if refill_due or any(self.qualify_refill(name) == "maintenance" for name in refill_candidates):
+                return "maintenance"
             self.leave_army_search(im)
             if blocked:
                 return "unreadable"
@@ -3353,7 +3364,7 @@ class Sweeper:
         if self.plan.get("troops") and "refill" in unsupported_maintenance:
             self.log("Dispatch skipped: requested troop composition cannot be verified")
             return "skip"
-        if "refill" in supported_maintenance:
+        if "refill" in supported_maintenance and (needs_refill or self.plan.get("troops")):
             readiness = self.qualify_refill(row["name"])
             if readiness:
                 return readiness
@@ -3904,6 +3915,11 @@ class Sweeper:
             block = "Earlier dispatch still needs a matching receipt"
         if not block and any(order["binding"] != self.binding for order in self.journal["marches"]):
             block = "An unresolved march belongs to another emulator"
+        if not block and pending and pending["binding"] != self.binding:
+            block = "A pending maintenance receipt belongs to another emulator"
+        session = self.journal["sessions"].get(self.plan.get("session_id"))
+        if not block and session and session["binding"] != self.binding:
+            block = "The effective session belongs to another emulator"
         if not block and mode not in ("heal", "training"):
             block = self.cap_reason()
         composition_block = self.plan.get("troops") and (
@@ -3917,10 +3933,12 @@ class Sweeper:
                 enabled = None
             if pending and kind == pending["kind"]:
                 state, reason = "Pending verification", "Awaiting the exact maintenance receipt"
-                if not available or self.once:
-                    reason = "The pending receipt needs its qualified adapter and run mode"
-                elif pending["binding"] != self.binding:
+                if pending["binding"] != self.binding:
                     reason = "The pending receipt belongs to another emulator"
+                elif not available or self.once:
+                    reason = "The pending receipt needs its qualified adapter and run mode"
+                elif pending["session_id"] != self.plan.get("session_id"):
+                    reason = "The pending receipt belongs to a different session"
                 elif run_block:
                     reason = run_block
                 elif pending.get("receipt_retry_at", 0) > now:
@@ -3993,15 +4011,25 @@ class Sweeper:
         self.status_tasks = None
         if self.maintenance.pending is not None:
             driver = self.maintenance_driver
-            if (driver is None or self.once or self.maintenance.pending["kind"] not in driver.kinds
-                    or self.maintenance.pending["binding"] != self.binding):
-                self.report("pending maintenance needs its qualified adapter and emulator")
+            if self.maintenance.pending["binding"] != self.binding:
+                self.report("pending maintenance belongs to another emulator")
                 self.finished_once, self.exit_code = True, 1
                 return True
+            if (driver is None or self.once or self.maintenance.pending["kind"] not in driver.kinds
+                    or self.maintenance.pending["session_id"] != self.plan.get("session_id")):
+                return False
             if self.now() < self.maintenance.pending.get("receipt_retry_at", 0):
+                self.next_maintenance_check = self.maintenance.pending["receipt_retry_at"]
                 return False
             kind, subject = self.maintenance.pending["kind"], self.maintenance.pending.get("queue_id")
-            reason = self.maintenance.reconcile(driver)
+            try:
+                reason = self.maintenance.reconcile(driver)
+            except ScreenStalled as error:
+                self.action_allowed()
+                self.maintenance.defer_pending_receipt()
+                reason = f"maintenance receipt check deferred: {error}"
+            if self.maintenance.pending:
+                self.next_maintenance_check = self.maintenance.pending["receipt_retry_at"]
             self.observe_maintenance(kind, subject, reason)
             self.report(reason)
             if not self.leave_maintenance(driver):
@@ -4053,15 +4081,17 @@ class Sweeper:
                                                subject=subject, roster=roster)
             except ObserverUnavailable:
                 raise
-            except InputNotInvoked as error:
+            except (InputNotInvoked, ScreenStalled) as error:
                 self.action_allowed()
                 if self.maintenance.pending is not None:
-                    raise
-                reason = f"maintenance input could not be verified before submission: {error}"
-                retry = getattr(driver, "unreadable_retry_seconds", 120)
-                schedule = self.maintenance.updated_schedule(session_id, self.revision, kind, subject,
-                                                             self.now() + retry, reason)
-                self.maintenance.save({**self.maintenance.data, "schedule": schedule})
+                    self.maintenance.defer_pending_receipt()
+                    reason = f"maintenance submission still needs its exact receipt: {error}"
+                else:
+                    reason = f"maintenance input could not be verified before submission: {error}"
+                    retry = getattr(driver, "unreadable_retry_seconds", 120)
+                    schedule = self.maintenance.updated_schedule(session_id, self.revision, kind, subject,
+                                                                 self.now() + retry, reason)
+                    self.maintenance.save({**self.maintenance.data, "schedule": schedule})
             self.observe_maintenance(kind, subject, reason)
             visited.append({"kind": kind, "subject": subject, "outcome": reason})
             if self.maintenance.pending is not None:
@@ -4081,13 +4111,18 @@ class Sweeper:
                 self.report("maintenance check stopped; sweep screen not verified")
                 self.finished_once, self.exit_code = True, 1
                 return True
-            self.maintenance_yield = one_visit
-        self.next_maintenance_check = min((due(task) for task in tasks), default=None)
+        pending = self.maintenance.pending
+        self.next_maintenance_check = (pending.get("receipt_retry_at") if pending
+                                       else min((due(task) for task in tasks), default=None))
         return False
 
     def leave_maintenance(self, driver):
-        if driver.return_to_sweep(self.action_allowed):
-            return True
+        try:
+            self.check_dwell()
+            if driver.return_to_sweep(self.action_allowed):
+                return True
+        except ScreenStalled:
+            pass  # The fallback uses a new bound and verifies the current surface.
         recover = getattr(driver, "recover_to_sweep", None)
         if recover is None:
             return False
@@ -4232,13 +4267,31 @@ class Sweeper:
             self.check_due_report(order, quick=quick, observe_only=True, focus_due=focus_due) for order in orders)
 
     def scheduled_work_due(self):
-        now = self.now()
-        if self.has_fresh_frame() and any(
-                self.observed_return(self.last_im, march) or self.report_return_shortcut(self.last_im, march) is not None
-                for march in self.journal["marches"]):
+        return self.has_fresh_frame() and any(
+            self.observed_return(self.last_im, march) or self.report_return_shortcut(self.last_im, march) is not None
+            for march in self.journal["marches"])
+
+    def idle_maintenance(self):
+        """Use a verified pause in sweeping without taking over a fresh report window."""
+        pending = self.maintenance.pending
+        driver = self.maintenance_driver
+        if not pending and not driver:
+            return False
+        budget = MAX_MAINTENANCE_VISIT if getattr(driver, "one_visit_per_cycle", False) is True else 22
+        defer_until = self.deferred_maintenance_at(budget) if driver else None
+        if defer_until is not None:
+            self.next_maintenance_check = defer_until
+            return False
+        started_at = self.now()
+        phase = "maintenance reconciliation" if pending else "maintenance"
+        with self.watch_screen(phase, budget, failed_evidence=("maintenance-refused", {"pending": pending})):
+            if self.handle_maintenance():
+                return True
+        self.protect_returns_during_maintenance(started_at)
+        if self.check_observed_reports(self.journal["marches"], quick=not self.once and self.concurrency() != 1):
+            self.report("battle verified")
             return True
-        return (not self.maintenance_yield and self.next_maintenance_check is not None
-                and now >= self.next_maintenance_check)
+        return False
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
@@ -4247,7 +4300,6 @@ class Sweeper:
         return self.nap(seconds)
 
     def cycle(self):
-        self.maintenance_yield = False
         self.reload()
         if self.plan_error or self.plan.get("paused"):
             self.report("invalid plan; paused" if self.plan_error else "paused")
@@ -4256,14 +4308,10 @@ class Sweeper:
             else:
                 self._sleep(3)
             return
-        if self.maintenance.pending is not None:
-            started_at = self.now()
-            budget = MAX_MAINTENANCE_VISIT if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
-            with self.watch_screen("maintenance reconciliation", budget,
-                                   failed_evidence=("maintenance-refused", {"pending": self.maintenance.pending})):
-                if self.handle_maintenance():
-                    return
-            self.protect_returns_during_maintenance(started_at)
+        if self.maintenance.pending and self.maintenance.pending["binding"] != self.binding:
+            self.report("pending maintenance belongs to another emulator")
+            self.finished_once, self.exit_code = True, 1
+            return
         pending = self.journal["pending"]
         if pending is not None:
             self.reconcile_dispatch(pending)
@@ -4286,21 +4334,9 @@ class Sweeper:
         limit = self.cap_reason()
         if limit:
             self.next_maintenance_check = None
-        if not limit:
-            budget = MAX_MAINTENANCE_VISIT if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
-            defer_until = self.deferred_maintenance_at(budget) if self.maintenance_driver else None
-            if defer_until is not None and self.maintenance.pending is None:
-                self.next_maintenance_check = defer_until
-            else:
-                started_at = self.now()
-                with self.watch_screen("maintenance", budget, failed_evidence=("maintenance-refused", {})):
-                    if self.handle_maintenance():
-                        return
-                self.protect_returns_during_maintenance(started_at)
-                if marches and self.check_observed_reports(marches, quick=quick):
-                    self.report("battle verified")
-                    return
         if must_wait or (limit and marches):
+            if not limit and self.idle_maintenance():
+                return
             next_check = self.next_report_at()
             wait_seconds = max(0, next_check - self.now()) if next_check is not None else 30
             state = limit or "waiting for confirmed marches"
@@ -4316,6 +4352,8 @@ class Sweeper:
             self.finished_once = True
             return
         if self.plan.get("troops") and "refill" in self.maintenance_kinds()[1]:
+            if self.idle_maintenance():
+                return
             self.report("sweep waiting for verified troop composition; other configured maintenance can run")
             self.nap_until_work(15)
             return
@@ -4331,6 +4369,8 @@ class Sweeper:
             self.do_outfits()
         rules = self.rules()
         if not rules:
+            if self.idle_maintenance():
+                return
             self.report("waiting for a plan")
             if self.once:
                 self.finished_once, self.exit_code = True, 1
@@ -4350,6 +4390,8 @@ class Sweeper:
                 if opened is None:
                     reason = issue or "home search origin could not be verified"
                     self.report(reason, sweep_block=reason)
+                    if self.maintenance.pending and self.idle_maintenance():
+                        return
                     self.nap_until_work(15)
                     return
         self.search_issue = None
@@ -4361,7 +4403,6 @@ class Sweeper:
             if self.scheduled_work_due():
                 self.report("scheduled work due; yielding target search")
                 return
-            self.maintenance_yield = False
             try:
                 with self.watch_screen("army selection", 18, failed_evidence=("dispatch-refused", {"mob": mob})):
                     outcome = self.try_send(mob)
@@ -4407,6 +4448,8 @@ class Sweeper:
                     self.finished_once, self.exit_code = True, 1
                     return
                 self.report("qualified commander awaiting refill inspection")
+                if not self.idle_maintenance():
+                    self.nap_until_work(2)
                 return
             if self.stop_now():
                 return
@@ -4418,7 +4461,6 @@ class Sweeper:
             self.mark_idle(True)
             self.report()
         self.save_search()
-        self.maintenance_yield = False
         if self.scheduled_work_due():
             self.report("scheduled work due; yielding target search")
             return
@@ -4441,7 +4483,8 @@ class Sweeper:
         if self.once or self.plan.get("scoring"):
             self.finished_once, self.exit_code = True, 1
         else:
-            self.wait_after_search(60)
+            if not self.idle_maintenance():
+                self.wait_after_search(60)
 
     def wait_after_search(self, seconds):
         """Observe active sweeps while honoring the native search retry delay."""
@@ -4655,6 +4698,8 @@ class Sweeper:
     def hold(self, mob):
         self.mark_idle(False)
         if self.to_map() is None:
+            return
+        if self.idle_maintenance():
             return
         marches = self.journal["marches"]
         now = self.now()
@@ -4957,11 +5002,8 @@ class Sweeper:
             self.report("local sweep start requires configured commanders")
             return 1
         pending_maintenance = self.maintenance.pending
-        if pending_maintenance and (
-                not self.maintenance_driver or self.once or pending_maintenance["binding"] != self.binding
-                or pending_maintenance["kind"] not in self.maintenance_driver.kinds
-                or pending_maintenance["session_id"] != self.plan.get("session_id")):
-            self.report("local startup requires the original maintenance session, adapter and emulator")
+        if pending_maintenance and pending_maintenance["binding"] != self.binding:
+            self.report("pending maintenance belongs to another emulator")
             return 1
         self.local_owner = owner
         orders = [order for order in [self.journal["pending"], *self.journal["marches"]] if order]

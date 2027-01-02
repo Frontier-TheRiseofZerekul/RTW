@@ -564,10 +564,7 @@ class MaintenanceFlow:
         observed = observe_receipt(kind, intent) if observe_receipt else driver.observe(kind, subject)
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
-            misses = intent.get("receipt_misses", 0)
-            delay = (45, 120, 300, 600)[min(misses, 3)]
-            self.save({**self.data, "pending": {**intent, "receipt_misses": misses + 1,
-                                               "receipt_retry_at": self.now() + delay}})
+            self.defer_pending_receipt()
             return "pending maintenance has no exact receipt"
         at, _ = self.deferred_check(kind, subject, observed)
         post_speedup = None
@@ -575,6 +572,13 @@ class MaintenanceFlow:
             treatment_at, reason = self.deferred_check("heal", None, observed)
             post_speedup = {"at": treatment_at, "reason": reason}
         return self.record_receipt(intent, proof, observed["observed_at"], subject, at, post_speedup)
+
+    def defer_pending_receipt(self):
+        intent = self.pending
+        misses = intent.get("receipt_misses", 0)
+        delay = (45, 120, 300, 600)[min(misses, 3)]
+        self.save({**self.data, "pending": {**intent, "receipt_misses": misses + 1,
+                                           "receipt_retry_at": self.now() + delay}})
 
     def record_receipt(self, intent, proof, verified_at, subject, next_check, post_speedup=None):
         if intent != self.pending or intent["binding"] != self.binding:
