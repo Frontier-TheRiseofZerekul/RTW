@@ -5972,18 +5972,21 @@ class Sweeper:
                    and self.maintenance.unresolved_for(kind, subject) is None
                    for kind in kinds for subject, entry in entries.get(kind, {}).items())
 
-    def observe_forts_when_idle(self):
-        """Survey the native list and a nearby owned fort without moving an army."""
+    def observe_forts_when_idle(self, *, continue_only=False):
+        """Survey an owned fort without moving an army, or resume a prepared stage."""
         if (not self.plan.get("forts", {}).get("enabled") or not self.observer
-                or self.journal["pending"] is not None or self.maintenance.pending is not None):
+                or self.journal["pending"] is not None or self.maintenance.pending is not None
+                or self.due_scheduled_maintenance() or self.scheduled_work_due()):
             return False
         catalog = self.fort_catalog
         surveys = []
         if catalog and catalog["revision"] == self.revision:
+            if self.resume_owned_fort_preparation(catalog):
+                return True
             if not self.unsurveyed_owned_forts(catalog):
                 return False
             surveys = catalog.get("surveys", [])
-        if self.deferred_maintenance_at(12) is not None or self.due_scheduled_maintenance():
+        if continue_only or self.deferred_maintenance_at(12) is not None:
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
@@ -6014,11 +6017,8 @@ class Sweeper:
                 with self.watch_screen("survey owned fort search", 18, failed_evidence=("fort-survey", {})):
                     surveyed = self.survey_owned_fort_origin(page)
                 if surveyed:
-                    survey = self.fort_catalog["survey"]
-                    self.observe_fort_transfer_preparation(survey)
-                    state = survey["state"]
-                    if state in {"native fort origin verified", "native fort search count verified",
-                                 "native army chooser observed after fort Move", "native fort Move commander preview observed"}:
+                    state = self.fort_catalog["survey"]["state"]
+                    if state in {"native fort origin verified", "native fort search count verified"}:
                         self.report(state)
                         return True
                     page = self.last_im
@@ -6078,7 +6078,8 @@ class Sweeper:
         excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
         now = self.now()
         seen = {tuple(survey["base"]) for survey in catalog.get("surveys", ())
-                if "result_count" in survey or now < survey.get("retry_at", float("inf"))}
+                if ("result_count" in survey and not survey.get("scope_recheck"))
+                or now < survey.get("retry_at", float("inf"))}
         return [row for row in catalog.get("visible_forts", ()) if row["access"] == "owned"
                 and row["base"] != self.local_home and row["base"] not in excluded and row["base"] not in seen]
 
@@ -6154,19 +6155,60 @@ class Sweeper:
         self.retain_decision_evidence("fort-survey", survey["state"])
         return True
 
-    def observe_fort_transfer_preparation(self, survey):
+    def resume_owned_fort_preparation(self, catalog):
+        """Run one remaining observation step during the next idle scheduler cycle."""
+        if self.deferred_maintenance_at(10) is not None:
+            return False
         minimum = self.plan["forts"].get("minimum_fort_targets", 1)
-        scope = survey.get("cursor")
-        if (scope is None or scope[3] < minimum or survey.get("capacity", 0) <= survey.get("occupied_slots", 0)
-                or self.deferred_maintenance_at(10) is not None):
-            return
-        with self.watch_screen("verify owned fort targets", 18, failed_evidence=("fort-targets", {})):
+        now = self.now()
+        for survey in catalog.get("surveys", ()):
+            scope = survey.get("cursor")
+            base = survey["base"]
+            if (scope is None or scope[1] != base or scope[3] < minimum
+                    or survey.get("capacity", 0) <= survey.get("occupied_slots", 0)):
+                continue
+            if "eligible_targets" not in survey:
+                if self.observe_fort_transfer_preparation(survey):
+                    catalog["survey"] = survey
+                    self.report(survey["state"])
+                    return True
+                continue
+            if (len(survey["eligible_targets"]) < minimum or "move_observation" in survey
+                    or now < survey.get("move_retry_at", 0)):
+                continue
+            catalog["survey"] = survey
+            survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
+            if self.survey_owned_fort_move(survey):
+                survey["state"] = ("native fort Move commander preview observed" if survey.get("move_commander")
+                                   else "native army chooser observed after fort Move")
+            self.report(survey["state"])
+            return True
+        return False
+
+    def observe_fort_transfer_preparation(self, survey):
+        """Verify targets on the still-current native cursor, preserving the prior count."""
+        scope, base = survey["cursor"], survey["base"]
+        minimum = self.plan["forts"].get("minimum_fort_targets", 1)
+
+        def matching_scope(frame):
+            return (self.is_current_frame(frame) and self.search_scene(frame) == "search"
+                    and not self.r.army_order_footer_visible(frame) and self.r.panel(frame) == scope)
+
+        with self.watch_screen("verify owned fort targets", 18, failed_evidence=("fort-targets", {"base": base})):
+            frame = self.last_im
+            matched = matching_scope(frame)
+            if matched and not self.has_fresh_frame():
+                matched = matching_scope(self.shot())
+            if not matched:
+                if not survey.get("scope_recheck"):
+                    survey.update(scope_recheck=True, retry_at=self.now() + SEARCH_RETRY_SECONDS)
+                return False
+            survey.pop("scope_recheck", None)
             survey["eligible_targets"] = self.read_fort_targets(scope, minimum)
-        if len(survey["eligible_targets"]) < minimum:
-            return
-        if self.survey_owned_fort_move(survey):
-            survey["state"] = ("native fort Move commander preview observed" if survey.get("move_commander")
-                               else "native army chooser observed after fort Move")
+            if len(survey["eligible_targets"]) >= minimum:
+                self.mark_workflow_progress(("owned fort has eligible targets", base))
+                survey["state"] = "native fort targets verified"
+        return True
 
     def read_fort_targets(self, scope, minimum):
         """Use the same native cursor and exclusions as sweeping, without issuing an order."""
@@ -6210,8 +6252,8 @@ class Sweeper:
                     or self.deferred_maintenance_at(4) is not None or self.scheduled_work_due()):
                 return False
             self.annotate_decision_frame(frame, "fort_move_source", base=base, controls=controls, keep_for_phase=True)
-            self.tap(controls["move"], verified_frame=frame)
             survey["move_observation"] = "unclassified"
+            self.tap(controls["move"], verified_frame=frame)
             destination = (survey["name"], base)
             preview = self.wait_for(lambda view: self.r.fort_move_destination(view, *destination), limit=4)
             observed = self.is_current_frame(preview)
@@ -6454,6 +6496,10 @@ class Sweeper:
             if self.state != EMPTY_SEARCH_STATUS:
                 self.report(EMPTY_SEARCH_STATUS, sweep_block=EMPTY_SEARCH_STATUS)
             self.wait_after_search(max(0, self.empty_search_due_at - self.monotonic()))
+            return
+
+        if (not self.once and self.fort_catalog and self.workflow_search_result is None
+                and self.observe_forts_when_idle(continue_only=True)):
             return
 
         if self.home_coordinates is None:
