@@ -5322,6 +5322,30 @@ class OcrTests(unittest.TestCase):
         overlay[0] = ("Dáin Irofoot", 733, 281)
         self.assertEqual(reader.observed_sweeping_marches(None), ())
 
+    def test_focused_march_reads_one_clipped_overlay_letter_with_a_unique_native_timer(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.screen = lambda frame: "map"
+        card = [("Aragorn II, King of Men", 1148, 148),
+                ("566,930", 1115, 308), ("577,940", 1285, 307)]
+        label = ("ragorn ll, King of Men", 747, 282)
+        timer = ("00:00:51", 741, 301)
+        overlay = [label, timer]
+        reader.read = lambda frame, *box: card if box == (1010, 114, 1390, 328) else overlay
+        rail = [(367, 51)]
+        reader.march_shortcut_countdowns = lambda frame: rail
+        self.assertEqual(reader.observed_sweeping_marches(None),
+                         ({"commander": "Aragorn II, King of Men", "coordinates": [577, 940],
+                           "remaining_seconds": 51},))
+        for bad_rail in ([], [(367, 50)], [(367, 51), (450, 51)]):
+            rail[:] = bad_rail
+            self.assertEqual(reader.observed_sweeping_marches(None), ())
+        rail[:] = [(367, 51)]
+        for wrong in ("ragorn l, King of Men", "aragorn II, King of Men II", "ragom II, King of Men"):
+            overlay[0] = (wrong, 747, 282)
+            self.assertEqual(reader.observed_sweeping_marches(None), ())
+        overlay[:] = [label, timer, ("ragorn II, King of Men", 806, 343), ("00:00:51", 806, 360)]
+        self.assertEqual(reader.observed_sweeping_marches(None), ())
+
     def test_battle_detail_handles_level_joined_to_commander_name(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {

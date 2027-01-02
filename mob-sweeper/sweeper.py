@@ -1457,16 +1457,29 @@ class Reader:
         return ({**card, "remaining_seconds": seconds},) if seconds is not None else ()
 
     def focused_march_countdown(self, im, commander):
-        """Read a positive timer aligned with one exact on-map commander name."""
+        """Bind the focused movement card to a single matching map countdown."""
         overlay = self.read(im, 490, 145, 1000, 620)
+        wanted = normalized(commander)
         markers = [(x, y) for text, x, y in overlay
-                   if normalized(self.commander_label(text)) == normalized(commander)]
+                   if normalized(self.commander_label(text)) == wanted]
+        clipped = not markers and len(wanted) >= 8 and wanted[0].isalpha()
+        if clipped:
+            # The portrait can cover the first glyph of the map label. The full
+            # name still comes from the movement card. Roman I glyphs can read as l.
+            suffix = "".join("[il]" * len(part) if re.fullmatch(r"i{1,4}", part) else re.escape(part)
+                             for part in re.split(r"\b", wanted[1:]))
+            markers = [(x, y) for text, x, y in overlay if re.fullmatch(suffix, normalized(text))]
         if len(markers) != 1:
             return None
         x, y = markers[0]
         times = [seconds for text, tx, ty in overlay if abs(tx - x) <= 20 and 10 <= ty - y <= 23
                  and (seconds := self.display_seconds(text)) is not None and seconds > 0]
-        return times[0] if len(times) == 1 else None
+        if len(times) != 1:
+            return None
+        remaining = times[0]
+        if clipped and sum(seconds == remaining for _, seconds in self.march_shortcut_countdowns(im)) != 1:
+            return None
+        return remaining
 
     def active_march_shortcuts(self, im, latest_seconds):
         """Locate visible positive countdowns beside the regular army shortcut buttons."""
