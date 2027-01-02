@@ -2052,6 +2052,7 @@ class Sweeper:
         self.frame_current = False
         self.completion_polls = {}
         self.march_rail_due = {}
+        self.observed_outbound_overlap = ()
         self.maintenance_return_windows = {}
         self.early_return_focus = set()
         self.focused_return_orders = set()
@@ -5390,6 +5391,7 @@ class Sweeper:
         activity = getattr(self.r, "march_rail_activity", None)
         states = {y: state for y, _, state in activity(self.last_im)} if activity is not None else {}
         next_rounds = {}
+        outbound = []
         for key, (row, seconds) in matches.items():
             status = states.get(row)
             if status in ("returning_victory", "returning_defeat"):
@@ -5405,6 +5407,21 @@ class Sweeper:
             if expected is None or abs(expected - self.last_frame_at - seconds) > MARCH_SHORTCUT_TIMER_TOLERANCE:
                 continue
             self.march_rail_due[key] = self.frame_received_at + max(0, seconds - 2)
+            coordinates = order.get("coordinates")
+            if (status == "marching" and not order.get("dispatch_unverified") and not order.get("engaged_until")
+                    and isinstance(coordinates, list) and len(coordinates) == 2
+                    and all(type(axis) is int for axis in coordinates)):
+                outbound.append({"attempted_at": key, "commander": order["commander"],
+                                 "coordinates": coordinates, "remaining_seconds": seconds})
+        if (len(outbound) == len({normalized(order["commander"]) for order in outbound})
+                == len({tuple(order["coordinates"]) for order in outbound})):
+            outbound.sort(key=lambda order: order["attempted_at"])
+            overlap = tuple(order["attempted_at"] for order in outbound)
+            if overlap != self.observed_outbound_overlap:
+                self.observed_outbound_overlap = overlap
+                if outbound:
+                    self.observe_event("outbound_overlap", verified=True, observed_at=self.last_frame_at,
+                                       marches=outbound)
         if next_rounds:
             updated = [next_rounds.get(order["attempted_at"], order) for order in self.journal["marches"]]
             self.save_journal(self.journal["pending"], self.journal["receipts"], marches=updated)

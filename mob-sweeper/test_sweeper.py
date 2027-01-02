@@ -4520,6 +4520,35 @@ class SweepTests(unittest.TestCase):
         self.assertAlmostEqual(self.bot.next_report_at(), TIME + 31)
         self.assertEqual(self.device.taps, [])
 
+    def test_outbound_concurrency_documents_exact_distinct_marches_in_one_frame(self):
+        self.device.frame = "map"
+        self.bot.shot()
+        self.bot.search_scene = Mock(return_value="map")
+        self.bot.observe_event = Mock()
+        self.bot.last_frame_at = TIME
+        self.bot.frame_received_at = self.bot.monotonic()
+        self.bot.journal["marches"] = [
+            {"commander": name, "binding": self.bot.binding, "attempted_at": TIME - index,
+             "coordinates": [1020 + index, 1200], "eta_at": TIME + seconds,
+             "shortcut_portrait": [index] * 75, "report_checked_at": None,
+             "dispatch_unverified": name == "Faramir"}
+            for index, (name, seconds) in enumerate((("DÃ¡in Ironfoot", 95), ("Balin", 33),
+                                                     ("Isildur", 34), ("Faramir", 42)), 20)
+        ]
+        self.reader.march_rail_matches = Mock(return_value={TIME - 20: (360, 95), TIME - 21: (445, 33),
+                                                           TIME - 22: (525, 34), TIME - 23: (605, 42)})
+        self.reader.march_rail_activity = Mock(return_value=((360, 95, "marching"), (445, 33, "marching"),
+                                                           (525, 34, "draw"), (605, 42, "marching")))
+        self.bot.observe_march_rail_due()
+        self.bot.observe_march_rail_due()
+        self.bot.observe_event.assert_called_once_with(
+            "outbound_overlap", verified=True, observed_at=TIME,
+            marches=[{"attempted_at": TIME - 21, "commander": "Balin", "coordinates": [1041, 1200],
+                      "remaining_seconds": 33},
+                     {"attempted_at": TIME - 20, "commander": "DÃ¡in Ironfoot", "coordinates": [1040, 1200],
+                      "remaining_seconds": 95}])
+        self.assertEqual(self.device.taps, [])
+
     @unittest.skipUnless(os.getenv("RTW_RAIL_REPLAY_DIR"), "saved four-march rail was not supplied")
     def test_saved_four_march_rail_leaves_ready_search_on_map_without_focusing_marches(self):
         root = Path(os.environ["RTW_RAIL_REPLAY_DIR"])
