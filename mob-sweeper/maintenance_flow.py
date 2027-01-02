@@ -331,9 +331,9 @@ def confirmation(intent, observed):
             if (observed.get("in_town") is True and observed.get("commander") == intent["commander"]
                     and observed.get("capacity") == intent["capacity"] and type(used) is int
                     and intent["command_before"] <= used <= intent["capacity"]
-                    and 0 < gained <= intent["max_gain"]):
+                    and gained > 0):
                 return {"troops_added": gained, "troop_count": count, "command_used": used,
-                        "full": used == intent["capacity"]}
+                        "full": used == intent["capacity"], "exceeds_estimated_gain": gained > intent["max_gain"]}
             return None
         if (observed.get("saved") is not True or observed.get("commander") != intent["commander"]
                 or observed.get("capacity") != intent["capacity"]):

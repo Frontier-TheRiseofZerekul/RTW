@@ -189,6 +189,24 @@ class FlowTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNone(proposal("refill", plan, {**before, **change}, empty_totals()))
 
+    def test_native_refill_receipt_keeps_game_readback_even_above_internal_estimate(self):
+        commander = "Fixture Commander"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
+        before = {"native": True, "ready": True, "in_town": True, "commander": commander,
+                  "capacity": 66, "command_used": 65, "troop_count": 6599,
+                  "positioned_stock": {"Guardian": 200}, "positioned_cost": {"Guardian": 1}}
+        after = {"in_town": True, "commander": commander, "capacity": 66, "command_used": 66, "troop_count": 6601}
+        driver = FixtureDriver(self, "refill", before, after)
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="fixture commander"),
+                         "maintenance verified")
+        self.assertIsNone(flow.pending)
+        self.assertEqual(driver.inputs, ["refill"])
+        self.assertEqual(flow.totals("test")["refill_units"], 2)
+        proof = flow.data["receipts"][-1]["proof"]
+        self.assertTrue(proof["exceeds_estimated_gain"])
+        self.assertEqual(proof["troop_count"], 6601)
+
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},
                   "troops": {"ratios": {"Militia": 50, "Guardian": 50},
