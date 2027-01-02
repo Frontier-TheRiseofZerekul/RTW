@@ -143,7 +143,7 @@ class SweepTests(unittest.TestCase):
         return bot
 
     def commit(self):
-        return self.bot.commit_dispatch(self.device.frame, MOB, "Isildur", 279)
+        return self.bot.commit_dispatch(self.bot.shot(), MOB, "Isildur", 279)
 
     def journal(self):
         return read_object(s.P("dispatch.json"), {})
@@ -474,15 +474,75 @@ class SweepTests(unittest.TestCase):
         def wait(predicate, limit):
             self.assertEqual(limit, 1.5)
             for frame in ("stale", "selected"):
-                captures.append(frame)
+                self.device.frame = frame
+                captured = self.bot.shot()
+                captures.append(captured)
+                if predicate(captured):
+                    return captured
+            return None
+
+        self.bot.wait_for = wait
+        self.device.frame = "before tap"
+        self.assertEqual(self.bot.select_order(self.bot.shot(), ROW["name"], ROW["y"]), "selected")
+        self.assertEqual(captures, ["stale", "selected"])
+        self.assertEqual(self.device.taps, [s.pt(243, ROW["y"] + 75)])
+
+    def test_unreadable_new_order_cannot_dispatch_a_preselection_frame(self):
+        s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
+        self.bot.reload()
+        rows = [{**ROW, "name": "Balin"}, {**ROW, "name": "Isildur", "y": 315}]
+        self.reader.armies = lambda frame: rows
+        self.reader.sweep_target = lambda frame: self.reader.target
+        self.bot.is_army_screen = lambda frame: True
+        self.bot.highlighted = lambda frame, y: y == (130 if frame == "balin selected" else 315)
+        self.reader.order = lambda frame: (True, 279, 20) if frame == "balin selected" else (True, None, None)
+        self.device.frame = "balin selected"
+        previous = self.bot.shot()
+
+        def wait(predicate, limit):
+            for _ in range(2):
+                self.device.frame = "isildur selected, quote unreadable"
+                frame = self.bot.shot()
                 if predicate(frame):
                     return frame
             return None
 
         self.bot.wait_for = wait
-        self.assertEqual(self.bot.select_order("before tap", ROW["name"], ROW["y"]), "selected")
-        self.assertEqual(captures, ["stale", "selected"])
-        self.assertEqual(self.device.taps, [s.pt(243, ROW["y"] + 75)])
+        self.assertIsNone(self.bot.select_order(previous, "Isildur", 315))
+        self.assertIsNone(self.bot.select_order(previous, "Balin", 130))
+        self.assertEqual(self.bot.commit_dispatch(previous, MOB, "Balin", 279), "error")
+        self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Balin", 279), "error")
+        self.assertEqual(self.bot.commit_dispatch(self.bot.last_im, MOB, "Isildur", 279), "error")
+        self.assertEqual(self.device.taps, [s.pt(243, 315 + 75)])
+        self.assertNotIn("pending", self.journal())
+
+    def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
+        s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
+        self.bot.reload()
+        balin = {**ROW, "name": "Balin"}
+        isildur = {**ROW, "y": 315}
+        self.reader.armies = lambda frame: [balin, isildur]
+        self.reader.sweep_target = lambda frame: self.reader.target
+        self.bot.is_army_screen = lambda frame: frame in ("balin selected", "isildur selected")
+        self.bot.highlighted = lambda frame, y: y == (130 if frame == "balin selected" else 315)
+        self.reader.order = lambda frame: (True, 279, 20) if frame == "balin selected" else (True, None, None)
+        self.bot.travel_observations["isildur", *MOB[1]] = 200, self.now
+        self.bot.leave_known_screen = lambda frame: None
+        choose_balin, choose_isildur = s.pt(243, 205), s.pt(243, 390)
+        tap = self.device.tap
+
+        def tap_without_balin_transition(*coords):
+            tap(*coords)
+            if coords == s.SWEEP:
+                self.device.frame = "balin selected"
+            if coords == choose_isildur:
+                self.device.frame = "isildur selected"
+
+        self.device.tap = tap_without_balin_transition
+        self.device.frame = "map"
+        self.assertEqual(self.bot.try_send(MOB), "unreadable")
+        self.assertEqual(self.device.taps, [s.SWEEP, choose_isildur, choose_balin])
+        self.assertNotIn("pending", self.journal())
 
     def test_empty_upper_bound_prevents_requerying_a_lower_bound_at_the_same_origin(self):
         self.bot.low = 30
@@ -639,7 +699,7 @@ class SweepTests(unittest.TestCase):
                                          {("refill", "isildur"): {**REFILL_PROOF, "commander": "Isildur"}})
         self.bot.maintenance_driver = driver
         self.assertEqual(self.bot.maintenance_roster()["verified_auto"], set())
-        self.assertEqual(self.bot.commit_dispatch("armies", mob, "Isildur", 279), "maintenance")
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), mob, "Isildur", 279), "maintenance")
         self.assertEqual(self.device.taps, [s.SEND])
         self.assertFalse(self.journal()["pending"])
         self.assertEqual(self.bot.session()["refill_reservations"], ["isildur"])
@@ -954,7 +1014,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.commit(), "error")
         self.reader.target = (40, [121, 340])
         self.reader.row = {**ROW, "name": "Balin"}
-        self.assertEqual(self.bot.commit_dispatch("armies", (40, (121, 340), "Marshal"), "Balin", 279), "pending")
+        self.assertEqual(self.bot.commit_dispatch(self.bot.shot(), (40, (121, 340), "Marshal"), "Balin", 279), "pending")
         restarted = self.make_bot()
         self.assertEqual(len(restarted.journal["marches"]), 1)
         self.assertEqual(restarted.journal["pending"]["commander"], "Balin")

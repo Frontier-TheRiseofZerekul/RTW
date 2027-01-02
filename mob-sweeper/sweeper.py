@@ -1982,6 +1982,12 @@ class Sweeper:
                 if name in checked:
                     continue
                 checked.add(name)
+                # A previous selection can move the list even when its quote never settles.
+                row = next((visible_row for visible_row in self.r.armies(im)
+                            if normalized(visible_row["name"]) == name
+                            and ARMY_NAME_TOP <= visible_row["y"] < ARMY_NAME_BOTTOM), None)
+                if row is None:
+                    continue
                 rule, why = self.check_row(row, mob)
                 if rule is None:
                     if why == "previous battle losses awaiting verification":
@@ -1996,6 +2002,9 @@ class Sweeper:
                 if selected is None:
                     self.cmd[rule["commander"]]["waiting_for"] = "selected army or march preview unreadable"
                     blocked += 1
+                    if not self.frame_current or not self.is_army_screen(self.last_im):
+                        return "unreadable"
+                    im = self.last_im
                     continue
                 im = selected
                 ok, secs, cost = self.r.order(im)
@@ -2029,11 +2038,12 @@ class Sweeper:
                         best = (row["name"], secs, rule["commander"], rank)
             if best or (included and included <= checked and not auto) or not scrolls_left:
                 break
-            names = {r["name"] for r in rows}
+            visible = self.r.armies(im)
+            names = {r["name"] for r in visible if ARMY_NAME_TOP <= r["y"] < ARMY_NAME_BOTTOM}
             clipped_top = any(row["y"] < ARMY_NAME_TOP for row in visible)
             if page == 0:
                 scroll_up = clipped_top
-            if len(rows) < 2 and not clipped_top:
+            if len(names) < 2 and not clipped_top:
                 break
             moved = self.scroll_armies(names, up=scroll_up)
             scrolls_left -= 1
@@ -2072,6 +2082,9 @@ class Sweeper:
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
     def select_order(self, frame, commander, y):
+        if not self.frame_current or frame is not self.last_im:
+            self.log(f"Army selection stopped for {commander}: preview frame is stale")
+            return None
         reason = "army screen unreadable"
         names = []
 
@@ -2110,7 +2123,7 @@ class Sweeper:
             return resolved == "ready" or (resolved == "wrong" and names != previous_highlight) or samples >= 2
 
         current = self.wait_for(settled, limit=1.5)
-        if current is not None and resolved == "ready":
+        if current is not None and current is self.last_im and self.frame_current and resolved == "ready":
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
         return None
@@ -2118,11 +2131,15 @@ class Sweeper:
     def commit_dispatch(self, im, mob, commander, preview_seconds):
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
+        if not self.frame_current or im is not self.last_im:
+            self.log("Dispatch skipped: preview frame is stale")
+            return "error"
         level, coordinates, name = mob
         if not name.strip() or not self.is_army_screen(im) or self.r.sweep_target(im) != (level, list(coordinates)):
             self.log("Dispatch skipped: exact army screen and target could not be matched")
             return "error"
-        selected = [row for row in self.r.armies(im) if self.highlighted(im, row["y"])]
+        selected = [row for row in self.r.armies(im)
+                    if ARMY_NAME_TOP <= row["y"] < ARMY_NAME_BOTTOM and self.highlighted(im, row["y"])]
         if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
             self.log("Dispatch skipped: highlighted commander could not be matched")
             return "error"
