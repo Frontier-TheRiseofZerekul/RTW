@@ -207,6 +207,22 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(proof["exceeds_estimated_gain"])
         self.assertEqual(proof["troop_count"], 6601)
 
+    def test_native_refill_uses_actual_gain_when_capacity_estimate_is_zero(self):
+        commander = "Dáin Ironfoot"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
+        before = {"native": True, "ready": True, "in_town": True, "commander": commander,
+                  "capacity": 66, "command_used": 65, "troop_count": 6600,
+                  "positioned_stock": {"Guardian": 5482}, "positioned_cost": {"Guardian": 1}}
+        after = {**before, "command_used": 66, "troop_count": 6620}
+        driver = FixtureDriver(self, "refill", before, after)
+        flow = self.journal()
+        self.assertEqual(flow.step("refill", plan, "revision", driver, lambda: None, subject="dain ironfoot"),
+                         "maintenance verified")
+        self.assertEqual(flow.totals("test")["refill_units"], 20)
+        self.assertEqual(flow.data["receipts"][-1]["proof"]["estimated_max_gain"], 0)
+        self.assertEqual(driver.inputs, ["refill"])
+
+
     def test_ratio_requires_exact_native_selection_and_exposes_final_mix(self):
         config = {**PLAN, "refill": {**PLAN["refill"], "max_units_per_session": 20},
                   "troops": {"ratios": {"Militia": 50, "Guardian": 50},

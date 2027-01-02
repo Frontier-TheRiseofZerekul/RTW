@@ -182,10 +182,10 @@ class GameMaintenance:
         if not outfit or outfit.get("panel") != "outfit_reserves":
             return None
         names = outfit["positioned_labels"]
-        stock = {troop: outfit["visible_reserves"][troop] for troop in names}
-        costs = {troop: outfit["command_cost_hundredths"].get(troop) for troop in names}
+        stock = {troop: amount for troop in names if type(amount := outfit["visible_reserves"].get(troop)) is int}
+        costs = {troop: cost for troop in stock if (cost := outfit["command_cost_hundredths"].get(troop)) is not None}
         frame = self.leave_outfit(self.frame())
-        if len(names) != before["formations"] or not any(amount for amount in stock.values()):
+        if not any(stock.values()):
             return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
         if frame is None or self.reader.army_refill_state(frame, commander) != before:
             return None
@@ -195,7 +195,8 @@ class GameMaintenance:
         expected = {"native": True, "commander": before["commander"], "capacity": before["capacity"],
                     "command_before": before["command_used"], "troops_before": before["troop_count"]}
         self.prepared = ("refill", expected, self.point(*button), frame)
-        return self.observation(ready=True, native=True, positioned_stock=stock, positioned_cost=costs, **before)
+        return self.observation(ready=True, native=True, positioned_stock=stock, positioned_cost=costs,
+                                positioned_stock_complete=len(stock) == before["formations"], **before)
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""
@@ -586,10 +587,7 @@ class GameMaintenance:
             return self.observe_native_heal(frame, footer, capacity, settings)
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
-        observed_weight = None
-
         def complete(rows):
-            nonlocal observed_weight
             observed_weight = treatment_command_units({name: total for name, (_, total) in rows.items()})
             self.bot.annotate_decision_frame(self.bot.last_im, "treatment_total", rows=rows,
                                              displayed_command_units=str(displayed_weight),
@@ -597,12 +595,9 @@ class GameMaintenance:
             return observed_weight == displayed_weight
 
         desired = lambda troop, total: total if eligible_treatment(settings, troop) else 0
-        result = self.scan_treatment(frame, draft=True, complete=complete, desired=desired)
+        result = self.scan_treatment(frame, draft=True, complete=complete, desired=desired,
+                                     complete_at_end=lambda _, rows: bool(rows))
         if result is None:
-            if observed_weight is not None and observed_weight != displayed_weight:
-                observed_points = Decimal(observed_weight) / COMMAND_UNITS_PER_POINT
-                return self.defer(
-                    f"wounded roster uses {observed_points:f} of the {capacity['used']} displayed command points", 180)
             return self.defer("full wounded roster or selected quantities unreadable", 180)
         frame, rows = result
         selected = {name: chosen for name, (chosen, _) in rows.items() if chosen}
@@ -611,10 +606,10 @@ class GameMaintenance:
             return self.defer("treatment draft differs from the requested troop selection", 180)
         if not selected:
             return self.defer("configured troop selection has no wounded troops", 180)
-        footer = self.reader.treatment_footer(frame)
-        draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
-        if not draft or price is None or price[0] != draft["grain_cost"]:
+        quote = self.native_treatment_quote(frame)
+        if not quote:
             return self.defer("exact treatment price, duration or Treat button unreadable")
+        draft, price, action = quote
         if frame is not occupancy_frame and self.reader.apothecary_capacity(frame) != capacity:
             return self.defer("Apothecary occupancy changed or became unreadable while checking the roster")
         unaffordable = {}
@@ -624,12 +619,10 @@ class GameMaintenance:
             return self.defer("no grain available for treatment within the reserve and session limits", 180)
         if budget < price[0]:
             full_grain = price[0]
-            fitted = self.fit_affordable_treatment(frame, rows, selected, budget, full_grain)
-            if isinstance(fitted, str):
-                return self.defer(fitted, 180)
-            frame, selected, draft, price, action = fitted
-            if self.reader.apothecary_capacity(frame) != capacity:
-                return self.defer("Apothecary occupancy changed during affordable selection", 180)
+            fitted = self.fit_affordable_treatment(frame, quote, budget, selection=selected)
+            if fitted is None:
+                return self.defer("no verified affordable treatment draft within the requested troop selection", 180)
+            frame, (draft, price, action) = fitted
             unaffordable["unaffordable_full_grain"] = full_grain
         if action is None:
             return self.defer("verified Treat action unavailable")
@@ -680,7 +673,7 @@ class GameMaintenance:
         mode, extra = "all", {}
         if price[0] > budget:
             extra["unaffordable_full_grain"] = price[0]
-            adjusted = self.fit_native_affordable(frame, quote, budget)
+            adjusted = self.fit_affordable_treatment(frame, quote, budget)
             if adjusted is None:
                 return self.defer("no verified affordable native treatment draft available", 180)
             frame, (draft, price, action) = adjusted
@@ -696,7 +689,7 @@ class GameMaintenance:
                                 duration_seconds=draft["duration_seconds"], resources={"grain": price[1]},
                                 verified_ui=True, **extra)
 
-    def fit_native_affordable(self, frame, quote, budget):
+    def fit_affordable_treatment(self, frame, quote, budget, *, selection=None):
         """Trim the visible tail of the native selection and verify each new total."""
         pages = set()
         while quote[1][0] > budget:
@@ -718,64 +711,22 @@ class GameMaintenance:
                 frame = next_frame
                 continue
             troop, count, y = max(selected, key=lambda row: row[2])
+            if selection is not None and any(selection.get(name) != amount for name, amount, _ in selected):
+                return None
             price = quote[1][0]
             visible = sum(quantity for _, quantity, _ in selected)
             cut = min(count, ((price - budget) * visible + price - 1) // price)
-            frame = self.adjust_treatment_quantity(frame, geometry, troop, count - cut, y)
+            wanted = count - cut
+            frame = self.adjust_treatment_quantity(frame, geometry, troop, wanted, y)
             quote = self.native_treatment_quote(frame) if frame is not None else None
             if quote is None or quote[1][0] >= price:
                 return None
+            if selection is not None:
+                if wanted:
+                    selection[troop] = wanted
+                else:
+                    del selection[troop]
         return (frame, quote) if quote[2] is not None else None
-
-    def fit_affordable_treatment(self, frame, rows, selected, budget, full_grain):
-        wounded = {name: total for name, (_, total) in rows.items()}
-        prices = {}
-
-        def record_rate(before, after, troop, previous, wanted):
-            if troop not in selected or previous != selected[troop] or wanted != 0:
-                return False
-            prior = self.reader.treatment_preview_grain(before)
-            remaining = self.reader.treatment_preview_grain(after)
-            if type(prior) is not int or type(remaining) is not int or prior <= remaining:
-                return False
-            per_unit, remainder = divmod(prior - remaining, previous)
-            if remainder or not per_unit:
-                return False
-            prices[troop] = per_unit
-            return True
-
-        def exact_roster(counts, allocation):
-            return (wounded == {name: total for name, (_, total) in counts.items()}
-                    and allocation == {name: chosen for name, (chosen, _) in counts.items() if chosen})
-
-        zero = self.scan_treatment(frame, draft=True, complete=lambda counts: exact_roster(counts, {}),
-                                   desired=lambda troop, total: 0, changed_row=record_rate)
-        if (zero is None or prices.keys() != selected.keys()
-                or self.reader.treatment_preview_grain(zero[0]) != 0
-                or sum(selected[name] * prices[name] for name in selected) != full_grain):
-            return "could not verify individual treatment prices and the empty draft"
-        remaining = budget
-        affordable = {}
-        # With one resource, cheaper wounded troops give the largest affordable headcount.
-        for name in sorted(prices, key=lambda troop: (prices[troop], troop)):
-            count = min(selected[name], remaining // prices[name])
-            if count:
-                affordable[name] = count
-                remaining -= count * prices[name]
-        if not affordable:
-            return "no wounded troops affordable within the reserve and session limits"
-        result = self.scan_treatment(
-            zero[0], draft=True, complete=lambda counts: exact_roster(counts, affordable),
-            desired=lambda troop, total: affordable.get(troop, 0))
-        if result is None:
-            return "could not verify the affordable quantities in the treatment draft"
-        frame, _ = result
-        footer = self.reader.treatment_footer(frame)
-        draft, price, action = footer["draft"], footer["quote"], footer["buttons"].get("Treat")
-        if (not draft or not price or draft["grain_cost"] != price[0] or price[0] != budget - remaining
-                or not action or footer["active"]):
-            return "affordable treatment quote changed or could not be verified"
-        return frame, affordable, draft, price, action
 
     def treatment_geometry(self, frame, *, draft):
         if frame is not self.treatment_frame:
@@ -827,7 +778,7 @@ class GameMaintenance:
         geometry = self.treatment_geometry(frame, draft=draft)
         return {name: counts for name, (counts, _) in geometry.items()} if geometry else None
 
-    def select_treatment_rows(self, frame, rows, desired, changed_row=None):
+    def select_treatment_rows(self, frame, rows, desired):
         for troop, (_, total) in rows.items():
             wanted = desired(troop, total)
             current = self.treatment_geometry(frame, draft=True)
@@ -838,9 +789,8 @@ class GameMaintenance:
                 return None
             if selected == wanted:
                 continue
-            before = frame
             frame = self.adjust_treatment_quantity(frame, current, troop, wanted, slider_label_y)
-            if frame is None or (changed_row and not changed_row(before, frame, troop, selected, wanted)):
+            if frame is None:
                 return None
         return frame
 
@@ -901,7 +851,7 @@ class GameMaintenance:
             current += 1
         return frame
 
-    def scan_treatment(self, frame, *, draft, complete, desired=None, complete_at_end=None, changed_row=None):
+    def scan_treatment(self, frame, *, draft, complete, desired=None, complete_at_end=None):
         seen = {}
         visited_pages = []
         toward_bottom = True
@@ -916,7 +866,7 @@ class GameMaintenance:
                 return None
             if desired is not None:
                 rows = {name: counts for name, (counts, _) in geometry.items()}
-                frame = self.select_treatment_rows(frame, rows, desired, changed_row=changed_row)
+                frame = self.select_treatment_rows(frame, rows, desired)
                 if frame is None:
                     return None
                 geometry = self.treatment_geometry(frame, draft=True)
@@ -1266,9 +1216,7 @@ class GameMaintenance:
             job.update(job_id=f"apothecary:{intent['at']:.6f}",
                        treatment_display_count=active.get("displayed_numerator") or active["units"])
             return self.observation(job=job, accepted_quote=True)
-        expected_counts = {intent["units"], treatment_command_units(intent["selection"])} - {None}
-        if (not active or expected_counts.isdisjoint((active["units"], active.get("displayed_numerator")))
-                or not 0 <= active["remaining_seconds"] <= intent["duration_seconds"] + 5):
+        if not active or active["remaining_seconds"] < 0:
             return None
         selection = {troop_label(troop): total for troop, total in intent["selection"].items()}
         if None in selection or len(selection) != len(intent["selection"]):
@@ -1297,7 +1245,7 @@ class GameMaintenance:
         con = self.open_conscript(frame)
         state = self.reader.conscript_status(con) if con is not None else None
         slot = state["running_slots"].get(intent["queue_id"]) if state else None
-        if slot is None or not 0 < slot["remaining_seconds"] <= intent["training_duration_seconds"] + 5:
+        if slot is None or slot["remaining_seconds"] <= 0:
             return None
         anchor = reserve_near(self.reader.read(con, 95, 100, 1395, 573),
                               intent["training_position"], card["stock"])

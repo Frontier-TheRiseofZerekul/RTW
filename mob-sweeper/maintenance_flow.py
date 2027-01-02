@@ -63,13 +63,12 @@ def native_refill_preview(plan, observed, totals):
     if not native_refill_enabled(plan, commander):
         return None
     used, capacity, troops = (observed.get(field) for field in ("command_used", "capacity", "troop_count"))
-    if not (type(used) is type(capacity) is type(troops) is int and 0 < used < capacity <= 1000
-            and 0 < troops < capacity * 100):
+    if not (type(used) is type(capacity) is type(troops) is int and 0 < used < capacity and troops > 0):
         return None
     try:
         stock = troop_counts(observed.get("positioned_stock"), "auto refill positioned stock")
-        costs = troop_counts(observed.get("positioned_cost"), "auto refill command costs")
-        if not stock or stock.keys() != costs.keys() or not all(costs.values()):
+        costs = troop_counts(observed.get("positioned_cost", {}), "auto refill command costs")
+        if not any(stock.values()):
             return None
         troop_settings = plan.get("troops", {})
         base = {k: v for k, v in troop_settings.items() if k != "commanders"}
@@ -79,16 +78,25 @@ def native_refill_preview(plan, observed, totals):
         rules = troop_override(troop_override({"reserves": settings.get("reserves", {})}, base), override)
     except ValueError:
         return None
-    spare = capacity * 100 - troops * min(costs.values())
-    exposures = {troop: min(stock[troop], spare // cost) for troop, cost in costs.items()}
-    maximum = min(sum(exposures.values()), spare // min(costs.values()))
-    if maximum <= 0 or any(stock[troop] - needed < rules["reserves"].get(troop, 0)
-                           for troop, needed in exposures.items() if needed):
-        return None
-    if rules["global_reserve"] and sum(stock.values()) - maximum < rules["global_reserve"]:
-        return None
-    if maximum > settings.get("max_units_per_session", float("inf")) - totals["refill_units"]:
-        return None
+    limit = settings.get("max_units_per_session")
+    protected = limit is not None or rules["global_reserve"] or any(rules["reserves"].values())
+    exposures = {}
+    maximum = None
+    if stock.keys() == costs.keys() and all(costs.values()):
+        cheapest = min(costs.values())
+        spare = max(0, capacity * 100 - troops * cheapest)
+        exposures = {troop: min(stock[troop], spare // cost) for troop, cost in costs.items()}
+        maximum = min(sum(exposures.values()), spare // cheapest)
+    if protected:
+        if observed.get("positioned_stock_complete") is False or not maximum:
+            return None
+        if any(stock[troop] - needed < rules["reserves"].get(troop, 0)
+               for troop, needed in exposures.items() if needed):
+            return None
+        if rules["global_reserve"] and sum(stock.values()) - maximum < rules["global_reserve"]:
+            return None
+        if limit is not None and maximum > limit - totals["refill_units"]:
+            return None
     return {"native": True, "commander": commander, "capacity": capacity, "command_before": used,
             "troops_before": troops, "max_gain": maximum}
 
@@ -333,7 +341,8 @@ def confirmation(intent, observed):
                     and intent["command_before"] <= used <= intent["capacity"]
                     and gained > 0):
                 return {"troops_added": gained, "troop_count": count, "command_used": used,
-                        "full": used == intent["capacity"], "exceeds_estimated_gain": gained > intent["max_gain"]}
+                        "full": used == intent["capacity"], "estimated_max_gain": intent["max_gain"],
+                        "exceeds_estimated_gain": gained > intent["max_gain"]}
             return None
         if (observed.get("saved") is not True or observed.get("commander") != intent["commander"]
                 or observed.get("capacity") != intent["capacity"]):
@@ -376,7 +385,6 @@ def confirmation(intent, observed):
         return None
     if kind in ("training", "heal") and intent.get("verified_ui") is True:
         remaining = job.get("remaining_seconds")
-        duration = intent["training_duration_seconds" if kind == "training" else "duration_seconds"]
         if (observed.get("accepted_quote") is not True or not exact_job(job, "busy")
                 or not name(job.get("job_id")) or job["job_id"] == intent["previous_job_id"]
                 or type(remaining) is not int or remaining < 0):
@@ -388,8 +396,6 @@ def confirmation(intent, observed):
             return {"job_id": job["job_id"], "remaining_seconds": remaining,
                     "treatment_display_count": displayed, "troop_count_verified": intent["units"],
                     "spend_source": "exact accepted draft", "wallet_delta_verified": False}
-        if remaining > duration + 5:
-            return None
         if kind == "training" and (type(job.get("quantity")) is not int
                                    or (job.get("troop"), job["quantity"]) != (intent["troop"], intent["quantity"])):
             return None
@@ -470,10 +476,12 @@ def valid_intent(value):
             or type(misses) is not int or misses < 0):
         return False
     if native:
+        estimate = value["max_gain"]
         return (name(value["commander"])
-                and all(type(value[field]) is int and value[field] > 0 for field in required - {"commander"})
-                and value["command_before"] < value["capacity"]
-                and value["troops_before"] + value["max_gain"] <= value["capacity"] * 100)
+                and all(type(value[field]) is int and value[field] > 0
+                        for field in ("capacity", "command_before", "troops_before"))
+                and (estimate is None or type(estimate) is int and estimate >= 0)
+                and value["command_before"] < value["capacity"])
     if kind == "heal" and "native_treatment" in value:
         mode = value["native_treatment"]
         return (mode in ("all", "affordable") and value.get("verified_ui") is True

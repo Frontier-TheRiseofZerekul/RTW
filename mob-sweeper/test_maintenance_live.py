@@ -663,7 +663,7 @@ class MaintenanceReplay(unittest.TestCase):
             if frame in ("ready", "training") and box == (95, 100, 1395, 573):
                 return [("Reserves", 393, 456), ("5,482", 519, 455)]
             if frame == "training":
-                return [("+0/300", 472, 400), ("00:06:38", 425, 422)]
+                return [("+0/300", 472, 400), ("00:06:55", 425, 422)]
             return []
 
         states = {"ready": IDLE, "draft": {**IDLE, "empty_draft": None, "draft": {
@@ -692,10 +692,10 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertIn("no exact receipt", reason)
         self.assertFalse(self.flow.data["receipts"])
         self.scene("barracks receipt")
-        states["training"]["running_slots"] = {"upper_left": ACTIVE_SLOT}
+        states["training"]["running_slots"] = {"upper_left": {"remaining_seconds": 415}}
         self.assertEqual(self.flow.reconcile(self.driver), "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["trained"], {"Guardians": 300})
-        self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 498)
+        self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 515)
         self.bot.tap.assert_called_once()
 
     def test_training_calibrates_the_exact_batch_and_checks_its_quote(self):
@@ -1253,7 +1253,7 @@ class CapturedScreens(unittest.TestCase):
         bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100)
         driver = GameMaintenance(bot, pt, (0, 0))
         selection = {"guard of the tower": 4, "guardian": 73, "herald": 54, "dunedain": 36}
-        intent = {"selection": selection, "units": 167, "duration_seconds": 130, "at": 98}
+        intent = {"selection": selection, "units": 167, "duration_seconds": 120, "at": 98}
 
         receipt = driver.heal_receipt(intent)
 

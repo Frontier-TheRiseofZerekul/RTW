@@ -1083,7 +1083,7 @@ class Reader:
         return (x, y) if .12 <= np.count_nonzero(gold) / gold.size <= .70 else None
 
     def army_refill_state(self, im, commander):
-        """Read the selected name and troop total from both the roster and formation labels."""
+        """Bind the selected commander to the game's direct roster count."""
         header = self.outfit_commander(im)
         if not header or normalized(header) != normalized(commander) or self.army_refill_control(im) is None:
             return None
@@ -1092,10 +1092,10 @@ class Reader:
         counts = [int(token.strip().replace(",", "")) for token, x, y in self.read(im, 600, 174, 1350, 435)
                   if 640 <= x <= 1325 and 205 <= y <= 429
                   and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", token.strip())]
-        if not command or len(rows) != 1 or not 1 <= len(counts) <= 3 or sum(counts) != rows[0]["troop_count"]:
+        if not command or len(rows) != 1 or type(rows[0]["troop_count"]) is not int:
             return None
         return {"commander": header, "capacity": command["capacity"], "command_used": command["used"],
-                "troop_count": sum(counts), "formations": len(counts), "in_town": True}
+                "troop_count": rows[0]["troop_count"], "formations": len(counts), "in_town": True}
 
     def outfit_field_evidence(self, im):
         """Preserve scoped text for review without treating OCR tokens as a draft allocation."""
