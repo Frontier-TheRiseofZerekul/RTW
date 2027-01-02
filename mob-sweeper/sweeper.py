@@ -259,6 +259,9 @@ class Reader:
         local = self.read_fixed_line(im, (115, 25, 290, 83), minimum_score=.96)
         if local in LOCAL_TITLES:
             return self.local_navigation_view(im, back, local)
+        if (self.read_fixed_line(im, (665, 207, 822, 241), minimum_score=.95) == "Main Hall"
+                and self.read_fixed_line(im, (884, 190, 1053, 231), minimum_score=.95) == "Apothecary"):
+            return self.local_navigation_view(im, back, "Settlement")
         scene = scene() if callable(scene) else scene
         if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
             return NavigationView("closing order")

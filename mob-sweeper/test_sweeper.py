@@ -4763,6 +4763,32 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reader.navigation_view(frame, broad_scene),
                          s.NavigationView("conscript exit", "discard draft", s.pt(860, 575)))
 
+    def test_native_settlement_anchors_remain_readable_during_map_exit(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.overworld_modal = Mock(return_value=None)
+        reader.visible_back_control = Mock(return_value=None)
+        reader.read_fixed_line = Mock(side_effect=[None, "Main Hall", "Apothecary"])
+        reader.read = Mock(return_value=[])
+        broad_scene = Mock(side_effect=AssertionError("verified settlement anchors should skip broader detection"))
+        frame = object()
+        self.assertEqual(reader.navigation_view(frame, broad_scene), s.NavigationView("settlement", "back"))
+
+        reader.read_fixed_line.side_effect = [None, "Main Hall", None]
+        reader.army_order_footer_visible = Mock(return_value=False)
+        reader.scene_ocr = None
+        self.assertEqual(reader.navigation_view(frame, lambda: "map"), s.NavigationView("map"))
+
+    @unittest.skipUnless(os.getenv("RTW_SETTLEMENT_EXIT_CAPTURE"), "retained settlement exit bundle not supplied")
+    def test_actual_settlement_exit_distinguishes_fading_city_and_settled_map(self):
+        reader = s.Reader(2)
+        with ZipFile(os.environ["RTW_SETTLEMENT_EXIT_CAPTURE"]) as replay:
+            views = {}
+            for name in sorted(n for n in replay.namelist() if n.endswith(".png")):
+                image = s.cv2.imdecode(np.frombuffer(replay.read(name), dtype=np.uint8), s.cv2.IMREAD_COLOR)
+                frame = s.recognition_frame(image, 1920)
+                views[name] = reader.navigation_view(frame, lambda: reader.screen(frame))
+        self.assertEqual(list(views.values()), [s.NavigationView("settlement", "back"), s.NavigationView("map")])
+
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_EXIT_CAPTURE"), "retained navigation exit bundle not supplied")
     def test_actual_departing_army_title_has_no_actionable_back(self):
         reader = s.Reader(2)
