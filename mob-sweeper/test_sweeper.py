@@ -364,6 +364,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.MOB] * 3)
 
     def test_completion_deadline_cannot_restart_a_focused_two_result_search(self):
+        s.write_json("plan.json", {**PLAN, "selection": {"max_concurrent": 2}})
         first = (40, FIXTURE_HOME, 1, 2)
         second = (*first[:2], 2, first[3])
         cards = {"card 1": MOB, "card 2": (40, (121, 340), "Marshal")}
@@ -399,7 +400,10 @@ class SweepTests(unittest.TestCase):
         self.device.tap = tap
         self.bot.open_search = open_search
         self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := self.bot.shot()) else None
-        self.assertEqual(list(self.bot.search_candidates("current", first, set())), list(cards.values()))
+        self.bot.candidates = lambda rules: self.bot.search_candidates("current", first, set())
+        self.bot.try_send = Mock(side_effect=["skip", "pending"])
+        self.bot.cycle()
+        self.assertEqual([entry.args[0] for entry in self.bot.try_send.call_args_list], list(cards.values()))
         self.assertEqual(reopened, ["card 1"])
         self.assertEqual(self.device.taps, [s.MOB, s.GO, s.MOB])
         self.assertEqual(self.bot.search_remaining, 0)
