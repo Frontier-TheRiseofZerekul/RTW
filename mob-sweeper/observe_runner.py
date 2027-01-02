@@ -428,7 +428,8 @@ def monitor(root, output, duration, poll):
                     if previous and previous["at"] == event["time"] and not thumbnail:
                         thumbnail = previous["thumbnail"]
                     capture_index[sequence] = {"seq": sequence, "at": event["time"], "scene": event.get("scene"),
-                                               "fingerprint": event.get("fingerprint"), "thumbnail": thumbnail}
+                                               "fingerprint": event.get("fingerprint"), "thumbnail": thumbnail,
+                                               "after_input": event.get("after_input")}
                     capture_index.move_to_end(sequence)
                     if len(capture_index) > 48:
                         capture_index.popitem(last=False)
@@ -459,11 +460,18 @@ def monitor(root, output, duration, poll):
 
         if changed:
             last_input = direct_scanner.last or scanner.last_action
-            before_input = capture_index.get(last_input.get("frame")) if last_input else None
-            if before_input and not 0 <= last_input["at"] - before_input["at"] <= 30:
+            frame_id = last_input.get("frame_id", last_input.get("frame")) if last_input else None
+            input_at = last_input.get("at", last_input.get("time")) if last_input else None
+            input_id = last_input.get("input_id") if last_input else None
+            before_input = capture_index.get(frame_id)
+            if before_input and not 0 <= input_at - before_input["at"] <= 30:
                 before_input = None
             if before_input and before_input["thumbnail"] not in frames.frames:
                 before_input = {**before_input, "thumbnail": None}
+            after_input = next((frame for frame in capture_index.values()
+                                if input_id and frame["after_input"] == input_id), None)
+            if after_input and after_input["thumbnail"] not in frames.frames:
+                after_input = {**after_input, "thumbnail": None}
             atomic_json(output / "current.json", {"report": report, "maintenance": maintenance, "screenshots": list(frames.frames),
                                                    "recent_log": list(activity), "findings": list(findings),
                                                    "action_trace_available": trace.identity is not None or direct.identity is not None,
@@ -475,7 +483,8 @@ def monitor(root, output, duration, poll):
                                                                    "verified_eligible_idle": eligible_idle.snapshot(time.time()),
                                                                    "traced_stages": {stage: summarize_times(times)
                                                                                      for stage, times in detailed_timing.items()}},
-                                                   "last_input": last_input, "input_capture": before_input})
+                                                   "last_input": last_input, "input_capture": before_input,
+                                                   "first_capture_after_input": after_input})
         time.sleep(poll)
 
 

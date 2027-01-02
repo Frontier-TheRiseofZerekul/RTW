@@ -941,6 +941,15 @@ class Sweeper:
         self.next_loss_review = 0
         self.loss_blocked_commanders = set()
         self.input_trace_file = os.environ.get("RTW_SWEEPER_INPUT_TRACE")
+        self.observer = None
+        if os.environ.get("RTW_SWEEPER_OBSERVER") == "1":
+            from observer_feed import ObserverFeed
+
+            self.observer = ObserverFeed(P(".tmp/observer-feed"))
+        self.trace_epoch = (time.time_ns() // 1_000_000) * 1000
+        self.trace_inputs = 0
+        self.input_awaiting_capture = None
+        self.last_traced_scene = None
         self.report_dwell_ms = deque(maxlen=256)
         self.report_open_to_exit_ms = deque(maxlen=256)
         self.quick_report_open_at = None
@@ -1036,7 +1045,7 @@ class Sweeper:
                               "screen_fingerprint": phase["fingerprint"]}
         raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
 
-    def input(self, operation, *args, ready=None):
+    def input(self, operation, *args, ready=None, mutation=False):
         if ready is None:
             ready = time.perf_counter_ns()
         self.action_allowed()
@@ -1049,25 +1058,39 @@ class Sweeper:
         if self.previous_input is not None:
             self.input_gap_ms.append((invoked - self.previous_input) / 1_000_000)
         self.previous_input = invoked
+        prior_frame_current = self.frame_current
         self.frame_current = False
         try:
             operation(*args)
         except Exception:
-            self.trace_input(operation, args, invoked, "unconfirmed")
+            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "unconfirmed")
             raise
         else:
-            self.trace_input(operation, args, invoked, "sent")
+            self.trace_input(operation, args, invoked, ready, mutation, prior_frame_current, "sent")
 
-    def trace_input(self, operation, args, invoked, result):
+    def trace_input(self, operation, args, invoked, ready, mutation, prior_frame_current, result):
         elapsed_ms = (time.perf_counter_ns() - invoked) / 1_000_000
         self.input_seconds += elapsed_ms / 1000
         path = self.input_trace_file
-        if not path:
+        if not path and not self.observer:
             return
         phase = self.watch_phase or {}
-        row = {"at": self.now(), "phase": phase.get("phase"), "state": self.state,
-               "action": operation.__name__, "args": args, "result": result,
+        self.trace_inputs += 1
+        input_id = f"{self.trace_epoch}:{self.trace_inputs}"
+        self.input_awaiting_capture = input_id
+        issued_at = self.now() - elapsed_ms / 1000
+        frame_id = self.trace_epoch + self.capture_count if prior_frame_current else None
+        operation_name = operation.__name__
+        self.observe_event("input", at=issued_at, input_id=input_id, frame=frame_id,
+                           operation=operation_name, position=args, mutation=mutation,
+                           result=result, phase=phase.get("phase"),
+                           ready_time=issued_at - (invoked - ready) / 1_000_000_000)
+        if not path:
+            return
+        row = {"at": issued_at, "phase": phase.get("phase"), "state": self.state,
+               "action": operation_name, "args": args, "result": result,
                "frame": self.capture_count, "fingerprint": phase.get("fingerprint"),
+               "frame_id": frame_id, "input_id": input_id,
                "dispatch_ms": round(elapsed_ms, 2)}
         try:
             if os.path.exists(path) and os.path.getsize(path) >= 256_000:
@@ -1077,8 +1100,25 @@ class Sweeper:
         except OSError:
             pass
 
-    def tap(self, p, delay=0):
-        self.input(self.d.tap, *p)
+    def observe_event(self, kind, **fields):
+        if self.observer:
+            self.observer.event(kind, **fields)
+
+    def observe_scene(self, frame, label):
+        if self.observer and frame is self.last_im and self.frame_current:
+            key = (self.trace_epoch + self.capture_count, label)
+            if key != self.last_traced_scene and self.observer.scene(*key, at=self.now()):
+                self.last_traced_scene = key
+
+    def observe_maintenance(self, reason):
+        if reason == "maintenance verified":
+            receipt = self.maintenance.data["receipts"][-1]
+            self.observe_event("progress", verified=True, id=f"maintenance:{receipt['at']}", reason=reason)
+        else:
+            self.observe_event("maintenance_observation", reason=reason)
+
+    def tap(self, p, delay=0, *, mutation=False):
+        self.input(self.d.tap, *p, mutation=mutation)
         if delay:
             self.wait(delay)
 
@@ -1106,6 +1146,11 @@ class Sweeper:
         if hasattr(self.d, "capture_transport_ms"):
             self.capture_transport_ms.append(self.d.capture_transport_ms)
             self.capture_decode_ms.append(self.d.capture_decode_ms)
+        if self.observer:
+            self.observer.capture(self.trace_epoch + self.capture_count, self.last_im,
+                                  at=self.last_frame_at, after_input=self.input_awaiting_capture)
+            self.observe_event("timing", stage="capture", elapsed_ms=(self.monotonic() - start) * 1000)
+        self.input_awaiting_capture = None
         phase = self.watch_phase
         if phase is not None and isinstance(self.last_im, np.ndarray):
             thumbnail = cv2.resize(self.last_im, (32, 18), interpolation=cv2.INTER_AREA)
@@ -1287,6 +1332,7 @@ class Sweeper:
             im = self.last_im if current else self.shot()
             s = self.r.screen(im)
             if s == "map":
+                self.observe_scene(im, s)
                 self.stuck = 0
                 return im
             if s in ("search", "other search", "armies", "reports"):
@@ -2059,6 +2105,9 @@ class Sweeper:
                 return readiness
             self.maintenance.invalidate_refill(self.plan["session_id"], self.revision, normalized(row["name"]))
         ready = time.perf_counter_ns()
+        if self.observer:
+            self.observe_event("readiness", at=self.now(), verified=True, eligible_count=1,
+                               valid_until=self.now() + 2)
         self.action_allowed()
         session_id = self.plan.get("session_id")
         sessions = deepcopy(self.journal["sessions"])
@@ -2079,7 +2128,7 @@ class Sweeper:
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
         self.save_journal(intent, self.journal["receipts"], sessions)
         try:
-            self.input(self.d.tap, *SEND, ready=ready)
+            self.input(self.d.tap, *SEND, ready=ready, mutation=True)
         except (ControlChanged, ScreenStalled):
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions)
@@ -2122,7 +2171,10 @@ class Sweeper:
 
     def wait_for_screen(self, expected, limit=5):
         predicate = self.is_army_screen if expected == "armies" else lambda im: self.r.screen(im) == expected
-        return self.wait_for(predicate, limit)
+        frame = self.wait_for(predicate, limit)
+        if frame is not None:
+            self.observe_scene(frame, expected)
+        return frame
 
     def wait_for(self, predicate, limit=5):
         started = time.perf_counter_ns()
@@ -2177,6 +2229,8 @@ class Sweeper:
     def find_report(self, pending, *, quick=False, review=False):
         im = self.shot()
         screen = self.r.screen(im)
+        if screen in ("reports", "search", "map", "armies"):
+            self.observe_scene(im, screen)
         summary = screen == "reports" and self.r.battle_detail(im) is not None
         if screen != "map" and not summary and self.r.battle_chart(im):
             self.tap(BATTLE_CHART_CLOSE)
@@ -2341,6 +2395,8 @@ class Sweeper:
         unresolved = self.journal["pending"]
         self.save_journal(None if unresolved == pending else unresolved,
                           [*self.journal["receipts"], receipt], sessions, remaining)
+        self.observe_event("progress", verified=True, id=f"battle:{pending['attempted_at']}",
+                           reason="matched battle receipt")
         where = tuple(receipt["coordinates"])
         self.sent.append((receipt["reported_at"], receipt["commander"], receipt["level"], where))
         self.used[where] = self.now() + 1800
@@ -2514,6 +2570,7 @@ class Sweeper:
             if self.now() < self.maintenance.pending.get("receipt_retry_at", 0):
                 return False
             reason = self.maintenance.reconcile(driver)
+            self.observe_maintenance(reason)
             self.report(reason)
             if not driver.return_to_sweep(self.action_allowed):
                 self.report("maintenance screen did not return to the map")
@@ -2572,6 +2629,7 @@ class Sweeper:
             inspected = True
             reason = self.maintenance.step(kind, self.plan, self.revision, driver, self.action_allowed,
                                            subject=subject, roster=roster)
+            self.observe_maintenance(reason)
             visited.append({"kind": kind, "subject": subject, "outcome": reason})
             if self.maintenance.pending is not None:
                 self.report(reason)
@@ -2815,6 +2873,9 @@ class Sweeper:
             live = sum(march.get("session_id") == session_id and march["eta_at"] > now for march in marches)
             session["peak_concurrent"] = max(session.get("peak_concurrent", 0), live)
         self.save_journal(None, self.journal["receipts"], sessions, marches)
+        self.observe_event("progress", verified=True, id=f"outbound:{pending['attempted_at']}",
+                           reason="matched outbound commander, target and timer")
+        self.observe_event("readiness", verified=True, eligible_count=0)
         return True
 
     def reconcile_dispatch(self, pending):
@@ -2892,6 +2953,14 @@ class Sweeper:
         self.nap_until_work(seconds)
 
     def run(self):
+        try:
+            return self.run_continuous()
+        finally:
+            if self.observer:
+                self.observe_event("readiness", verified=True, eligible_count=0)
+                self.observer.close()
+
+    def run_continuous(self):
         self.log("Started. Press Ctrl+C here to stop, or set paused to true in plan.json.")
         fails = 0
         last_recovery = None

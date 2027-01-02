@@ -29,7 +29,10 @@ class GameMaintenance:
         return self.reader.find_text(frame, "^" + label + "$", box)
 
     def title(self, frame, label):
-        return self.text(frame, label, (115, 23, 550, 102))
+        found = self.text(frame, label, (115, 23, 550, 102))
+        if found:
+            self.bot.observe_scene(frame, label)
+        return found
 
     def frame(self):
         return self.bot.last_im if self.bot.frame_current else self.bot.shot()
@@ -482,7 +485,7 @@ class GameMaintenance:
         if (ready is None or ready[0] != kind or not self.bot.frame_current or self.bot.last_im is not ready[3]
                 or any(intent.get(key) != value for key, value in ready[1].items())):
             raise ControlChanged("Maintenance intent no longer matches its prepared controls")
-        self.bot.tap(ready[2])
+        self.bot.tap(ready[2], mutation=True)
 
     def observe_receipt(self, kind, intent):
         if intent.get("verified_ui") is not True:

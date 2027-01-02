@@ -1,6 +1,8 @@
 """Deterministic tests. No emulator, host input, or network access."""
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -551,6 +553,24 @@ class SweepTests(unittest.TestCase):
         self.reader.invalidate = lambda: observed.append("cleared")
         self.bot.input(lambda: observed.append("operation"))
         self.assertEqual(observed, ["cleared", "operation"])
+
+    def test_observer_links_known_frames_to_one_guarded_input(self):
+        with patch.dict(os.environ, {"RTW_SWEEPER_OBSERVER": "1"}):
+            bot = self.make_bot()
+        self.addCleanup(bot.observer.close)
+        frames = iter([np.zeros((60, 90, 3), dtype=np.uint8), np.ones((60, 90, 3), dtype=np.uint8)])
+        self.device.shot = lambda: next(frames)
+        bot.observe_scene(bot.shot(), "map")
+        bot.tap(s.SEARCH)
+        bot.observe_scene(bot.shot(), "search")
+        self.assertTrue(bot.observer.close())
+        events = [json.loads(line) for line in bot.observer.events.read_text().splitlines()]
+        action, = [event for event in events if event["kind"] == "input"]
+        before = next(event for event in events if event.get("scene") == "map")
+        after = next(event for event in events if event.get("scene") == "search")
+        self.assertEqual(action["frame"], before["seq"])
+        self.assertEqual(after["after_input"], action["input_id"])
+        self.assertEqual(self.device.taps, [s.SEARCH])
 
     def test_cycle_surfaces_maintenance_receipt_and_blocks_default_runner_while_pending(self):
         from test_maintenance_flow import FixtureDriver, PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF

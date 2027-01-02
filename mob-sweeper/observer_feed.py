@@ -31,9 +31,9 @@ class ObserverFeed:
             return False
         return True
 
-    def capture(self, sequence, frame, *, at=None, scene=None):
+    def capture(self, sequence, frame, *, at=None, scene=None, after_input=None):
         """Queue a reference to an immutable capture. All resizing, encoding and I/O run off-thread."""
-        return self._put(("capture", sequence, frame, time() if at is None else at, scene))
+        return self._put(("capture", sequence, frame, time() if at is None else at, scene, after_input))
 
     def scene(self, sequence, label, *, at=None):
         """Bind an already recognized scene to the capture that supplied the evidence."""
@@ -57,7 +57,7 @@ class ObserverFeed:
         with self.events.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, separators=(",", ":")) + "\n")
 
-    def _capture(self, sequence, frame, at, scene):
+    def _capture(self, sequence, frame, at, scene, after_input):
         tiny = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
         fingerprint = blake2s((tiny // 16).tobytes(), digest_size=8).hexdigest()
         thumb = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
@@ -71,7 +71,8 @@ class ObserverFeed:
         temp.write_bytes(raw)
         temp.replace(image)
         row = {"kind": "frame", "time": at, "seq": sequence, "scene": scene, "fingerprint": fingerprint,
-               "image": image.name, "image_sha256": sha256(raw).hexdigest(), "dropped_total": self.dropped}
+               "image": image.name, "image_sha256": sha256(raw).hexdigest(), "dropped_total": self.dropped,
+               "after_input": after_input}
         self.frames[sequence] = row
         if len(self.frames) > 24:
             self.frames.popitem(last=False)

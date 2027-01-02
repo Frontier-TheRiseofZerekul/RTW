@@ -100,7 +100,7 @@ class MaintenanceReplay(unittest.TestCase):
                 return (1130, 740)
             return None
 
-        def tap(point):
+        def tap(point, **kwargs):
             if point == (820, 740):
                 self.scene("draft")
             else:
@@ -232,7 +232,7 @@ class MaintenanceReplay(unittest.TestCase):
             self.scene("draft")
             return "draft"
 
-        def tap(_):
+        def tap(_, **kwargs):
             self.assertEqual(read_object(self.path, {})["pending"]["spend"], COSTS)
             self.scene("barracks receipt")
 
@@ -267,7 +267,7 @@ class MaintenanceReplay(unittest.TestCase):
             remaining, owned = state[frame]
             return {"remaining_seconds": remaining, "visible_items": {ITEM: {"seconds": 10800, "owned": owned}}}
 
-        def tap(_):
+        def tap(_, **kwargs):
             self.assertEqual(read_object(self.path, {})["pending"]["item"], ITEM)
             self.clock += 19
             self.scene("after speedup")
