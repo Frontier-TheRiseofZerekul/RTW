@@ -2381,14 +2381,14 @@ class Sweeper:
         self.workflow_checkpoint()
 
     @contextmanager
-    def watch_screen(self, phase, seconds, *, failed_evidence=None, reconcile=False):
+    def watch_screen(self, phase, seconds, *, failed_evidence=None, reconcile=False, independent=False):
         previous = self.watch_phase
         now = self.monotonic()
         capture_at = self.capture_seconds
         ocr_at = getattr(self.r, "ocr_seconds", 0.0)
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
-                            "parent": previous,
+                            "parent": None if independent else previous,
                             "reconcile": reconcile or bool(previous and previous["reconcile"]),
                             "fingerprint": None, "unchanged_since": now,
                             "progress_at": now, "progress_seen": set(),
@@ -2937,7 +2937,7 @@ class Sweeper:
     def recover_native_map(self, frame, *, preserve_search=False):
         """Use one guarded, observed navigation edge at a time from the current frame."""
         classify = getattr(self.r, "navigation_view", None)
-        if classify is None or not self.is_current_frame(frame):
+        if classify is None or frame is not None and not self.is_current_frame(frame):
             return None
         accepted = {"map", "search"} if preserve_search else {"map"}
         still_closing = getattr(self.r, "navigation_still_closing", None)
@@ -2953,12 +2953,14 @@ class Sweeper:
             changed = view.screen != source or self.navigation_header_changed(header, self.r.recovery_header(image))
             return view.screen in accepted or recognized_recovery_transition(source, view.screen, changed)
 
-        current = observe(frame)
-        if self.navigation_edge is not None and matches_parent(frame, current, *self.navigation_edge):
-            self.navigation_edge = None
-        visited = []
-        with self.watch_screen("recover native map", 10,
+        # Cleanup has its own progress window after the operation's preparation budget ends.
+        with self.watch_screen("recover native map", 10, independent=True,
                                failed_evidence=("navigation-refused", {})):
+            frame = self.shot() if frame is None else frame
+            current = observe(frame)
+            if self.navigation_edge is not None and matches_parent(frame, current, *self.navigation_edge):
+                self.navigation_edge = None
+            visited = []
             while self.is_current_frame(frame):
                 if current.screen in accepted:
                     self.navigation_edge = None
@@ -3025,7 +3027,7 @@ class Sweeper:
                 self.observe_scene(frame, current.screen)
                 self.mark_workflow_progress(("navigation", current.screen, len(visited)))
                 self.watch_phase["deadline"] = self.monotonic() + 10
-        self.retain_decision_evidence("navigation-refused", "no verified path to the map", screen=current.screen)
+            self.retain_decision_evidence("navigation-refused", "no verified path to the map", screen=current.screen)
         return None
 
     @staticmethod
@@ -5667,14 +5669,15 @@ class Sweeper:
         return False
 
     def leave_maintenance(self, driver):
+        shared = getattr(driver, "shares_navigation_recovery", False) is True
         try:
-            self.check_dwell()
+            if not shared:
+                self.check_dwell()
             if driver.return_to_sweep(self.action_allowed):
                 return True
         except ScreenStalled:
-            pass  # The fallback uses a new bound and verifies the current surface.
-        if (getattr(driver, "shares_navigation_recovery", False) is True
-                and self.journal["pending"] is None and self.maintenance.pending is None):
+            pass  # The fallback verifies the current surface for legacy drivers.
+        if shared:
             return False
         recover = getattr(driver, "recover_to_sweep", None)
         if recover is None:

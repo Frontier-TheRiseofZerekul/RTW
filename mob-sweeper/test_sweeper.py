@@ -827,6 +827,46 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(read_object(s.P("maintenance_receipts.json"), {})["pending"], pending)
         self.assertEqual(submit.inputs, [slot])
 
+    def test_maintenance_recovery_reaches_map_after_preparation_budget_expires(self):
+        from maintenance_live import GameMaintenance
+
+        back = (.04, .04)
+        screens = ("conscript", "barracks", "settlement", "map")
+        self.reader.navigation_view = lambda frame, scene: (
+            s.NavigationView("barracks", "back") if frame == "barracks fading" else
+            s.NavigationView(frame, "back", back) if frame != "map" else s.NavigationView("map"))
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+
+        def capture():
+            self.now += 1.25
+            frame = self.device.frame
+            if frame == "barracks fading":
+                self.device.frame = "barracks"
+            return frame
+
+        def tap(x, y):
+            self.device.taps.append(((x, y), self.device.frame))
+            self.device.frame = ("barracks fading" if self.device.frame == "conscript"
+                                 else screens[screens.index(self.device.frame) + 1])
+
+        self.device.shot = capture
+        self.device.tap = tap
+        driver = GameMaintenance(self.bot, s.pt, back)
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                self.bot.navigation_edge = None
+                self.device.taps.clear()
+                self.device.frame = "conscript"
+                self.bot.shot()
+                driver.opened = "Conscript"
+                with self.bot.watch_screen("maintenance", 2):
+                    self.now += 3 if stale else 0
+                    self.assertTrue(self.bot.leave_maintenance(driver))
+                self.assertEqual(self.device.taps, [(back, screen) for screen in screens[:-1]])
+                self.assertEqual(self.device.frame, "map")
+                self.assertIsNone(self.bot.navigation_edge)
+                self.assertIsNone(self.bot.maintenance.pending)
+
     def test_native_recovery_observes_the_parent_after_a_slow_transition(self):
         from navigation import NavigationView
 
@@ -6175,6 +6215,24 @@ class OcrTests(unittest.TestCase):
                 frame = s.recognition_frame(s.cv2.imdecode(raw, s.cv2.IMREAD_COLOR), 1920)
                 self.assertTrue(reader.world_map_menu_visible(frame))
             read.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_actual_training_exit_frames_distinguish_barracks_from_ready_back(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        archive = directory / "shire-overnight-99827da/training-exit-0706/navigation-refused.zip"
+        reader = s.Reader(2)
+        with ZipFile(archive) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            self.assertEqual(manifest["reason"], "maintenance exceeded its screen time budget")
+            self.assertEqual(len(manifest["frames"]), 2)
+            ready = []
+            for retained in manifest["frames"]:
+                array = np.frombuffer(bundle.read(retained["file"]), np.uint8)
+                frame = s.recognition_frame(s.cv2.imdecode(array, s.cv2.IMREAD_COLOR), 1920)
+                view = reader.navigation_view(frame, lambda: "unknown")
+                self.assertEqual((view.screen, view.action), ("barracks", "back"))
+                ready.append(view.point is not None)
+        self.assertEqual(ready, [False, True])
 
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_native_army_order_reuses_the_exact_page_title_after_modal_checks(self):

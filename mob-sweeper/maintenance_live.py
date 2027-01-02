@@ -797,13 +797,14 @@ class GameMaintenance:
         return True
 
     def recover_to_sweep(self):
-        frame = self.bot.last_im if self.bot.has_fresh_frame() else self.bot.shot()
+        frame = self.bot.last_im if self.bot.has_fresh_frame() else None
         recover = getattr(type(self.bot), "recover_native_map", None)
         if recover is not None:
             result = recover(self.bot, frame, preserve_search=True)
             if result is not None:
                 self.opened = None
             return result is not None
+        frame = self.bot.shot() if frame is None else frame
         if self.conscript_exit_button(frame) is not None:
             self.opened = "Conscript"
         elif self.reader.treatment_speed_inventory(frame) is not None:
