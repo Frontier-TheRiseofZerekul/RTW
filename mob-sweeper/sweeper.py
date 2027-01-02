@@ -1640,6 +1640,15 @@ class Sweeper:
                               "screen_fingerprint": phase["fingerprint"]}
         raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
 
+    def mark_verified_army_progress(self, name):
+        phase = self.watch_phase
+        if phase is None or phase["phase"] != "army selection":
+            return
+        completed = phase.setdefault("verified_armies", set())
+        if name not in completed:
+            completed.add(name)
+            phase["deadline"] = max(phase["deadline"], self.monotonic() + 6)
+
     def is_current_frame(self, frame):
         if frame is None or not self.frame_current or frame is not self.last_im:
             return False
@@ -3008,6 +3017,7 @@ class Sweeper:
                     if len(current_rows) != 1 or normalized(current_rows[0]["name"]) != name:
                         return "unreadable"
                     row = current_rows[0]
+                self.mark_verified_army_progress(name)
                 ok, secs, cost = self.r.order(im)
                 if not ok or secs is None or cost is None or cost <= 0:
                     if not ok and any("outside" in word.lower() for word, _, _ in self.r.read(im, 470, 500, 1438, 805)):

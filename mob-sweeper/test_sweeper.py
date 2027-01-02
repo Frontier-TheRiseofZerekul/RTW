@@ -1093,6 +1093,20 @@ class SweepTests(unittest.TestCase):
         self.bot.leave_army_search.assert_called_once_with("armies")
         self.assertIsNone(self.journal().get("pending"))
 
+    def test_distinct_verified_armies_extend_the_scan_and_repeats_cannot_reset_its_budget(self):
+        with self.bot.watch_screen("army selection", 18):
+            self.now += 16
+            self.bot.mark_verified_army_progress("isildur")
+            self.now += 4
+            self.bot.check_dwell()
+            self.bot.mark_verified_army_progress("balin")
+            self.now += 5
+            self.bot.check_dwell()
+            self.bot.mark_verified_army_progress("balin")
+            self.now += 1
+            with self.assertRaises(s.ScreenStalled):
+                self.bot.check_dwell()
+
     def test_disabled_difficulty_filter_accepts_only_an_otherwise_exact_safe_quote(self):
         safety = {"difficulty_filter_enabled": False, "max_defender_power": 60_000,
                   "min_power_percent_of_defender": 105}
