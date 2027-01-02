@@ -1386,6 +1386,16 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.set_search_level(frame, 50))
         self.assertEqual(self.device.taps, [s.PLUS, s.PLUS])
 
+    def test_visible_search_slider_ceiling_avoids_pressing_plus_above_game_maximum(self):
+        self.device.frame = (45, FIXTURE_HOME, None, None)
+        self.reader.panel = lambda frame: frame
+        self.reader.search_slider_at_ceiling = Mock(return_value=True)
+        frame = self.bot.shot()
+        self.bot.wait_for = Mock(side_effect=AssertionError("verified ceiling already satisfies search"))
+        self.assertEqual(self.bot.set_search_level(frame, 50), 45)
+        self.assertEqual(self.bot.set_search_level(frame, 50), 45)
+        self.assertEqual(self.device.taps, [])
+
     def test_fast_search_screen_requires_both_exact_caption_and_scope(self):
         reader = object.__new__(s.Reader)
         reader.read_fixed_line = Mock(return_value=None)
@@ -4321,6 +4331,21 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_SEARCH_CEILING_FIXTURES"), "saved search slider frames were not supplied")
+    def test_saved_search_slider_separates_actual_ceiling_from_lower_level_and_unknown(self):
+        root = Path(os.environ["RTW_SEARCH_CEILING_FIXTURES"])
+        reader = s.Reader(2, shared_order_ocr=True)
+        for name in ("frame-15.jpg", "frame-16.jpg", "frame-17.jpg"):
+            with self.subTest(name=name):
+                frame = s.cv2.imread(str(root / "rta-rtw2-0434-observer" / name))
+                self.assertEqual(reader.panel(frame)[:2], (45, (566, 930)))
+                self.assertTrue(reader.search_slider_at_ceiling(frame))
+        lower = s.cv2.imread(str(root / "shire-limit-qualification-1-resume-2" / "outside-local-search.jpg"))
+        self.assertEqual(reader.panel(lower)[0], 40)
+        self.assertFalse(reader.search_slider_at_ceiling(lower))
+        unknown = s.cv2.imread(str(root / "shire-qualification-7-60e9cdd" / "startup-opening-search.jpg"))
+        self.assertFalse(reader.search_slider_at_ceiling(unknown))
+
     @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
     def test_native_atlas_reads_owned_map_search_army_city_and_draft_variants(self):
         root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])

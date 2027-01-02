@@ -399,6 +399,20 @@ class Reader:
         return lv, start, i, n
 
     @staticmethod
+    def search_slider_at_ceiling(im):
+        """Read the gold slider thumb at the right stop without pressing Plus."""
+        h, w = im.shape[:2]
+        control = im[round(fy(405) * h):round(fy(464) * h), round(fx(358) * w):round(fx(580) * w)]
+        if not control.size:
+            return False
+        sample = cv2.resize(control, (222, 59), interpolation=cv2.INTER_LINEAR)
+        mask = cv2.inRange(cv2.cvtColor(sample, cv2.COLOR_BGR2HSV), (13, 85, 235), (37, 255, 255))
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(mask)
+        thumbs = [(x, y) for (_, _, width, height, size), (x, y) in zip(boxes[1:], centers[1:])
+                  if 11 <= width <= 26 and 27 <= height <= 51 and 240 <= size <= 820]
+        return len(thumbs) == 1 and 208 <= thumbs[0][0] <= 218 and 22 <= thumbs[0][1] <= 37
+
+    @staticmethod
     def search_focus_ready(im):
         """Recognize the centered gold search marker before opening the world-map tile."""
         h, w = im.shape[:2]
@@ -2716,6 +2730,9 @@ class Sweeper:
         if requested is None:
             self.swipe(SL_LEFT, SL_RIGHT)
         elif level is not None and level < requested:
+            ceiling = getattr(self.r, "search_slider_at_ceiling", None)
+            if origin is not None and ceiling is not None and self.is_current_frame(im) and ceiling(im):
+                return level
             # The client remembers the last level. Restore it only if necessary.
             self.tap(PLUS)
             adjusted = self.wait_for(lambda frame: self.is_search_screen(frame)
