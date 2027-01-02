@@ -314,7 +314,7 @@ class MaintenanceReplay(unittest.TestCase):
             (250, 48) if label == "^Apothecary$" else initial_find(
                 "draft" if frame == "draft tail" else frame, label, box))
         self.reader.read.side_effect = rows
-        self.bot.swipe.side_effect = lambda *args: self.scene("draft tail")
+        self.bot.swipe.side_effect = lambda *args, **kwargs: self.scene("draft tail")
         observed = self.driver.observe("heal", None)
         self.assertEqual(observed["selection"], {"guard of the tower": 1, "herald": 16, "dunedain": 4})
         self.bot.tap.assert_called_once_with((820, 740))
@@ -336,7 +336,7 @@ class MaintenanceReplay(unittest.TestCase):
             "earlier": earlier + [(text, x, y + 75) for text, x, y in guard + shared + end],
         }[frame]
         screens = iter(("bottom", "bounce", "bottom", "earlier"))
-        self.bot.swipe.side_effect = lambda *_: self.scene(next(screens))
+        self.bot.swipe.side_effect = lambda *_, **kwargs: self.scene(next(screens))
         result = self.driver.scan_treatment("middle", draft=True,
                                              complete=lambda rows: sum(total for _, total in rows.values()) == 119)
         self.assertIsNotNone(result)
@@ -350,7 +350,7 @@ class MaintenanceReplay(unittest.TestCase):
         first = HEAL_DRAFT + [("Treat wounded soldiers 9/9", 975, 473), ("Knight", 648, 518)]
         renamed = [(text.replace("Knight", "Knlght"), x, y - 20) for text, x, y in first]
         self.reader.read.side_effect = lambda frame, *box: first if frame == "draft" else renamed
-        self.bot.swipe.side_effect = lambda *_: self.scene("renamed")
+        self.bot.swipe.side_effect = lambda *_, **kwargs: self.scene("renamed")
         result = self.driver.scan_treatment("draft", draft=True,
                                              complete=lambda rows: sum(total for _, total in rows.values()) == 39)
         self.assertIsNone(result)
@@ -377,7 +377,7 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.find_text.side_effect = None
         self.reader.find_text.return_value = (250, 48)
         self.bot.tap.side_effect = None
-        self.bot.swipe.side_effect = lambda *_: self.scene("second page")
+        self.bot.swipe.side_effect = lambda *_, **kwargs: self.scene("second page")
 
         observed = self.driver.observe("heal", None)
 
@@ -391,6 +391,18 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.apothecary_capacity.return_value = {"used": 2.24, "capacity": 200}
         self.scene("first page")
         self.assertNotIn("selection", self.driver.observe("heal", None))
+
+    def test_heal_checks_the_current_occupancy_after_select_all(self):
+        self.simulate_heal("receipt")
+        self.reader.apothecary_capacity.side_effect = lambda frame: {
+            "used": 0.21 if frame == "idle" else 0.22, "capacity": 200,
+        }
+
+        observed = self.driver.observe("heal", None)
+
+        self.assertEqual(observed["reason"], "Apothecary occupancy changed or became unreadable while checking the roster")
+        self.assertIsNone(self.driver.prepared)
+        self.bot.tap.assert_called_once_with((820, 740))
 
     def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
         self.simulate_heal("receipt", occupancy=0)
@@ -925,7 +937,7 @@ class CapturedScreens(unittest.TestCase):
                 idle, draft, scrolled = images
                 bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100, plan=plan)
                 bot.tap.side_effect = lambda *args: setattr(bot, "last_im", draft)
-                bot.swipe.side_effect = lambda *args: setattr(bot, "last_im", scrolled)
+                bot.swipe.side_effect = lambda *args, verified_frame: setattr(bot, "last_im", scrolled)
                 bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
                 driver = GameMaintenance(bot, pt, (0, 0))
 
@@ -1033,7 +1045,7 @@ class CapturedScreens(unittest.TestCase):
                 bot = Mock(r=self.reader, last_im=idle, frame_current=True, last_frame_at=100,
                            plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
                 bot.tap.side_effect = lambda *args: setattr(bot, "last_im", draft)
-                bot.swipe.side_effect = lambda *args: setattr(bot, "last_im", scrolled)
+                bot.swipe.side_effect = lambda *args, verified_frame: setattr(bot, "last_im", scrolled)
                 bot.wait_for.side_effect = lambda check, limit: bot.last_im if check(bot.last_im) else None
                 driver = GameMaintenance(bot, pt, (0, 0))
                 recognize, fixed_line = self.reader.read, self.reader.read_fixed_line
@@ -1078,6 +1090,50 @@ class CapturedScreens(unittest.TestCase):
                 self.assertEqual(driver.prepared[1]["units"], 214)
                 self.assertIs(driver.prepared[3], scrolled)
                 bot.swipe.assert_called_once()
+
+    def test_real_0237_roster_reads_faded_page_and_reports_exact_gauge_gap(self):
+        evidence = os.getenv("RTW_HEAL_REPLAY_ROOT")
+        if not evidence:
+            self.skipTest("saved integrated treatment frames were not supplied")
+        folder = Path(evidence) / "shire-recover-b292311" / "heal-roster-0237"
+        if not (folder / "trace-frame-12.jpg").is_file():
+            self.skipTest("checksummed scroll frames were not supplied")
+        frames = [cv2.imread(str(folder / f"trace-frame-{i:02d}.jpg")) for i in range(9, 13)]
+        self.assertTrue(all(frame is not None for frame in frames))
+        all_rows, bottom, bottom_repeat, faded = frames
+        bot = Mock(r=self.reader, last_im=all_rows, frame_current=True, last_frame_at=100,
+                   plan={"apothecary": {"enabled": True, "threshold_percent": 0}})
+        # The recorded visit ended after its first reverse scroll. Repeat the
+        # last captured page to exercise the no-progress stop without inventing rows.
+        after_swipe = iter((bottom, bottom_repeat, faded, faded.copy()))
+        moves = []
+        def swipe(start, end, duration, *, verified_frame):
+            self.assertIs(verified_frame, bot.last_im)
+            moves.append((start[1], end[1]))
+            bot.last_im = next(after_swipe)
+        bot.swipe.side_effect = swipe
+        bot.wait_for.side_effect = lambda condition, limit: bot.last_im if condition(bot.last_im) else None
+        bot.now.return_value = 100
+        driver = GameMaintenance(bot, pt, (0, 0))
+
+        result = driver.observe("heal", None)
+
+        self.assertEqual(result["reason"], "wounded roster uses 3.02 of the 3.03 displayed command points")
+        self.assertIsNone(driver.prepared)
+        self.assertEqual(moves, [(.64, .36), (.64, .36), (.36, .64), (.36, .64)])
+        bot.tap.assert_called_once()
+        self.assertFalse(bot.tap.call_args.kwargs.get("mutation"))
+        pages = [event.kwargs for event in bot.annotate_decision_frame.call_args_list
+                 if event.args[1] == "treatment_scroll"]
+        self.assertEqual({name: total for name, ((_, total), _) in pages[0]["visible_rows"].items()},
+                         {"guard of the tower": 9, "guardian": 177, "herald": 67, "dunedain": 31, "knight": 9})
+        self.assertFalse(pages[3]["toward_bottom"])
+        self.assertEqual({name: total for name, ((_, total), _) in pages[3]["visible_rows"].items()},
+                         {"guard of the tower": 9, "guardian": 177, "herald": 67})
+        faded_ocr = next(event.kwargs for event in bot.annotate_decision_frame.call_args_list
+                         if event.args[0] is faded and event.args[1] == "treatment_rows_primary_draft")
+        self.assertTrue(any("31/31" in token for token, _, _ in faded_ocr["tokens"]))
+        self.assertTrue(faded_ocr["resolved_names"])
 
     def test_real_active_receipt_binds_exact_names_counts_and_timer(self):
         frame = self.frame("qualification_final_heal_receipt")

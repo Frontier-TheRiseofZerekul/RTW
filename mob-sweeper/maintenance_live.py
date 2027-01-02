@@ -9,8 +9,8 @@ from control import InputNotInvoked
 from maintenance import apothecary_due, eligible_treatment
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
-    conscript_queue_troop, gold_slider_thumb, reserve_near, training_progress, training_quote, treatment_row_geometry,
-    treatment_command_units, troop_label,
+    conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
+    treatment_command_units, treatment_row_geometry, troop_label,
 )
 from policy import normalized, troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
@@ -356,6 +356,7 @@ class GameMaintenance:
             return self.observation(job=self.busy_job(APOTHECARY, active["remaining_seconds"]))
         settings = self.bot.plan["apothecary"]
         capacity = self.reader.apothecary_capacity(frame)
+        occupancy_frame = frame
         if ((capacity and capacity["used"] == 0) or ("Select all" not in footer["buttons"]
                 and self.text(frame, "No wounded soldiers in need of treatment", (700, 381, 1315, 474)))):
             return self.defer("no wounded troops displayed", 180)
@@ -367,7 +368,10 @@ class GameMaintenance:
         restricted = bool(settings.get("include") or settings.get("exclude"))
         displayed_weight = Decimal(str(capacity["used"])) * COMMAND_UNITS_PER_POINT
 
+        observed_weight = None
+
         def complete(rows):
+            nonlocal observed_weight
             observed_weight = treatment_command_units({name: total for name, (_, total) in rows.items()})
             self.bot.annotate_decision_frame(self.bot.last_im, "treatment_total", rows=rows,
                                              displayed_command_units=str(displayed_weight),
@@ -402,6 +406,10 @@ class GameMaintenance:
         result = self.scan_treatment(
             frame, draft=True, complete=complete, desired=desired if restricted else None)
         if result is None:
+            if observed_weight is not None and observed_weight != displayed_weight:
+                observed_points = Decimal(observed_weight) / COMMAND_UNITS_PER_POINT
+                return self.defer(
+                    f"wounded roster uses {observed_points:f} of the {capacity['used']} displayed command points", 180)
             return self.defer("full wounded roster or selected quantities unreadable", 180)
         frame, rows = result
         selected = {name: chosen for name, (chosen, _) in rows.items() if chosen}
@@ -416,6 +424,8 @@ class GameMaintenance:
             return self.defer("exact treatment price, duration or Treat button unreadable")
         if not restricted and draft != start_draft:
             return self.defer("Select all quote changed while checking the roster")
+        if frame is not occupancy_frame and self.reader.apothecary_capacity(frame) != capacity:
+            return self.defer("Apothecary occupancy changed or became unreadable while checking the roster")
         units = sum(selected.values())
         spend = {"grain": price[0]}
         proof = {"selection": selected, "units": units, "spend": spend,
@@ -457,7 +467,8 @@ class GameMaintenance:
             tokens = self.reader.read(image, 520, 90, 1380, 597)
             rows = treatment_row_geometry(tokens, draft=draft, clipped_bottom=True, resolve_name=resolve_name)
             self.bot.annotate_decision_frame(frame, f"treatment_rows_{scale}_{'draft' if draft else 'active'}",
-                                             rows=rows, tokens=[(text, float(x), float(y)) for text, x, y in tokens],
+                                             rows=rows, tokens=[(text, float(x), float(y)) for text, x, y in tokens
+                                                                 if 570 <= x <= 765 or 850 <= x <= 1140],
                                              resolved_names=resolved_names)
             return rows
 
@@ -501,11 +512,14 @@ class GameMaintenance:
 
     def scan_treatment(self, frame, *, draft, complete, desired=None):
         seen = {}
-        visited_pages = set()
+        visited_pages = []
         toward_bottom = True
-        for page in range(6):
+        max_pages = 8
+        for page in range(max_pages):
             geometry = self.treatment_geometry(frame, draft=draft)
             if not geometry:
+                self.bot.annotate_decision_frame(frame, "treatment_scroll", page=page, toward_bottom=toward_bottom,
+                                                 previous_rows=seen, visible_rows=None, aligned=False)
                 return None
             if desired is not None:
                 rows = {name: counts for name, (counts, _) in geometry.items()}
@@ -524,22 +538,21 @@ class GameMaintenance:
             roster = {name: counts for name, (counts, _) in seen.items()}
             if complete(roster):
                 return frame, roster
-            if page == 5 or not self.title(frame, "Apothecary"):
+            if page + 1 == max_pages or not self.title(frame, "Apothecary"):
                 return None
-            signature = tuple(sorted(geometry))
-            if signature in visited_pages:
+            if any(same_treatment_page(previous, geometry) for previous in visited_pages):
                 if not toward_bottom:
                     return None
-                # The client can start partway down the list or bounce at the
-                # bottom. Inspect the earlier rows once before declaring a gap.
+                # The same named rows can move enough to expose a clipped row.
+                # Turn only after a verified empty move or positional cycle.
                 toward_bottom = False
                 visited_pages.clear()
-            visited_pages.add(signature)
+            visited_pages.append(geometry)
             start, end = (.64, .36) if toward_bottom else (.36, .64)
-            self.bot.swipe((.54, start), (.54, end), 350)
+            self.bot.swipe((.54, start), (.54, end), 350, verified_frame=frame)
             changed = self.bot.wait_for(
-                lambda im: (observed := self.read_treatment_rows(im, draft=draft))
-                and tuple(sorted(observed)) != signature, limit=2.5)
+                lambda im: (observed := self.treatment_geometry(im, draft=draft))
+                and not same_treatment_page(geometry, observed), limit=2.5)
             frame = changed if changed is not None else self.frame()
         return None
 

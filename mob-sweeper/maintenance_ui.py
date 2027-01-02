@@ -84,7 +84,9 @@ def treatment_row_geometry(tokens, *, draft, clipped_bottom=False, resolve_name=
         label, label_y = candidates[0] if candidates else (None, y + (45 if draft else 15))
         if resolve_name is not None and label not in load_test5_catalog():
             label = resolve_name(label_y) if label_y <= 587 else None
-        if label is None and clipped_bottom and y >= 565:
+        # The last draft row can have a readable count while its name is
+        # faded into the footer. Leave it for an overlapping page.
+        if label is None and clipped_bottom and (y >= 565 or (draft and y + 45 >= 580)):
             continue
         if label is None or label in paired or not 0 <= chosen <= total:
             return None
@@ -103,6 +105,13 @@ def treatment_row_geometry(tokens, *, draft, clipped_bottom=False, resolve_name=
 def treatment_rows(tokens, *, draft, clipped_bottom=False):
     positions = treatment_row_geometry(tokens, draft=draft, clipped_bottom=clipped_bottom)
     return {name: counts for name, (counts, _) in positions.items()} if positions else None
+
+
+def same_treatment_page(first, second):
+    return first.keys() == second.keys() and all(
+        counts == second[name][0] and abs(y - second[name][1]) <= 8
+        for name, (counts, y) in first.items()
+    )
 
 
 def align_treatment_page(known, visible):

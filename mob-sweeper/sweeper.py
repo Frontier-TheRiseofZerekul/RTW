@@ -1725,7 +1725,8 @@ class Sweeper:
         else:
             self.observe_event("maintenance_observation", reason=reason)
             if self.maintenance.pending or any(detail in reason for detail in (
-                    "unreadable", "could not be verified", "unavailable", "outside plan limits", "differs", "quote changed")):
+                    "unreadable", "could not be verified", "unavailable", "outside plan limits", "differs", "quote changed",
+                    "wounded roster uses")):
                 slot = f"{kind}-refused" if kind in ("heal", "training") else "maintenance-refused"
                 self.retain_decision_evidence(slot, reason, kind=kind, subject=subject,
                                               pending=self.maintenance.pending)
