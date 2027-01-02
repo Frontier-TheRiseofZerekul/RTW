@@ -1,14 +1,19 @@
 """Local black-and-gold settings window. The runner itself remains headless."""
 import json
 from copy import deepcopy
+from decimal import Decimal
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
+from time import time
+from weakref import WeakSet
 
 from control import DEFAULT_CONFIG, read_object
 from launcher_fields import PAGES, SECTION_NAMES, TOOLTIPS
 from launcher_model import LauncherProcess, Settings
-from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized
+from launcher_troops_model import troop_evidence, troop_preview
+from policy import OUTCOMES, VERIFIED_DIFFICULTIES, normalized, troop_key
+from troop_ratios import ratio_shares
 
 
 INK = "#141311"
@@ -21,6 +26,10 @@ TEXT = "#f5eee1"
 DIM = "#c7bba9"
 RED = "#ffaaa1"
 GREEN = "#b5d5a4"
+RATIO_LABELS = {"headcount": "Troop headcount", "command": "Command capacity"}
+RATIO_FIELDS = {"troop_ratios", "troop_ratio_override"}
+TROOP_TABLES = {"troop_amounts", *RATIO_FIELDS}
+MAPPED_TABLES = {"counts", "records", *TROOP_TABLES}
 
 
 def theme(root):
@@ -109,9 +118,10 @@ class Tooltip:
 
 
 class Table(ttk.Frame):
-    def __init__(self, parent, kind, spec, choices, change):
+    def __init__(self, parent, kind, spec, choices, change, troop_context=None):
         super().__init__(parent)
         self.kind, self.spec, self.choices, self.change = kind, spec, choices, change
+        self.troop_context = troop_context
         self.tree = ttk.Treeview(self, show="tree", height=3, selectmode="browse")
         self.tree.grid(row=0, column=0, columnspan=4, sticky="ew")
         scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
@@ -123,23 +133,72 @@ class Table(ttk.Frame):
             (0, "Add", lambda: self.edit(False)), (1, "Edit", lambda: self.edit(True)),
             (2, "Remove", self.remove), (3, "Move up", self.up),
         ):
+            if col == 3 and kind in TROOP_TABLES:
+                continue
             ttk.Button(self, text=label, command=command).grid(row=1, column=col, padx=(0, 4), pady=(5, 0), sticky="ew")
         self.entries = []
+        self.invalid_mapping = None
+        if kind in TROOP_TABLES:
+            self.tree.configure(show="tree headings", columns=("amount", "cost", "stock", "reserve", "available"))
+            self.tree.heading("#0", text="Troop type")
+            self.tree.column("#0", width=155, minwidth=100)
+            for key, label in (("amount", "Share" if kind in RATIO_FIELDS else "Target"),
+                               ("cost", "Cost / unit"), ("stock", "Stock"), ("reserve", "Keep"),
+                               ("available", "Above keep")):
+                self.tree.heading(key, text=label)
+                self.tree.column(key, width=78, minwidth=55, stretch=False, anchor="e")
+            self.details = ttk.Label(self, style="Hint.TLabel", wraplength=560, justify="left")
+            self.details.grid(row=2, column=0, columnspan=5, sticky="w", pady=(5, 0))
+        if kind == "troop_ratio_override":
+            self.skip_ratios = tk.BooleanVar(self)
+            self.skip_toggle = ttk.Checkbutton(self, text="Disable the plan's percentage mix for this commander",
+                                               variable=self.skip_ratios, command=self.changed)
+            self.skip_toggle.grid(row=3, column=0, columnspan=5, sticky="w")
 
     def set(self, value):
-        if self.kind in ("records", "counts"):
-            self.entries = list((value or {}).items())
+        self.invalid_mapping = value if self.kind in TROOP_TABLES and value is not None and not isinstance(value, dict) else None
+        if self.kind == "troop_ratio_override":
+            self.skip_ratios.set(value == {})
+        if self.kind in MAPPED_TABLES:
+            self.entries = list((value or {}).items()) if self.invalid_mapping is None else []
         else:
             self.entries = list(value or [])
         self.display()
 
     def get(self):
-        return dict(self.entries) if self.kind in ("records", "counts") else self.entries[:]
+        if self.invalid_mapping is not None:
+            return self.invalid_mapping
+        if self.kind == "troop_ratio_override" and not self.entries and not self.skip_ratios.get():
+            return None
+        return dict(self.entries) if self.kind in MAPPED_TABLES else self.entries[:]
+
+    def changed(self):
+        self.invalid_mapping = None
+        self.change()
+        if self.kind in TROOP_TABLES:
+            self.master.preview_key = None
+            self.master.refresh_troops()
+
+    def show_troop_data(self, evidence, reserves, message):
+        def display_amount(value):
+            return "Unknown" if value is None else f"{value:,}"
+
+        for index, (name, value) in enumerate(self.entries):
+            key = troop_key(name)
+            cost = evidence.costs.get(key, (None, None))[1]
+            stock = evidence.stock.get(key, (None, None))[1]
+            reserve = reserves.get(key, 0)
+            available = None if stock is None else max(0, stock - reserve)
+            entered = f"{value:g}%" if self.kind in RATIO_FIELDS and type(value) in (int, float) else str(value)
+            self.tree.item(str(index), values=(entered, *(display_amount(v) for v in (cost, stock, reserve, available))))
+        self.details.configure(text=message)
 
     def display(self, selection=None):
         self.tree.delete(*self.tree.get_children())
         for index, row in enumerate(self.entries):
-            if self.kind == "counts":
+            if self.kind in TROOP_TABLES:
+                label = row[0]
+            elif self.kind == "counts":
                 label = f"{row[0]}   {row[1]:,}"
             elif self.kind == "records":
                 label = row[0]
@@ -157,6 +216,8 @@ class Table(ttk.Frame):
         if selection is not None:
             self.tree.selection_set(str(selection))
         self.tree.configure(height=min(6, max(2, len(self.entries))))
+        if self.kind == "troop_ratio_override":
+            self.skip_toggle.state(["disabled"] if self.entries else ["!disabled"])
 
     def selected(self):
         selection = self.tree.selection()
@@ -167,21 +228,33 @@ class Table(ttk.Frame):
         if pos is not None:
             del self.entries[pos]
             self.display(min(pos, len(self.entries)-1) if self.entries else None)
-            self.change()
+            self.changed()
 
     def up(self):
         pos = self.selected()
         if pos is not None and pos > 0:
             self.entries[pos-1], self.entries[pos] = self.entries[pos], self.entries[pos-1]
             self.display(pos-1)
-            self.change()
+            self.changed()
 
     def edit(self, existing):
         index = self.selected() if existing else None
         if existing and index is None:
             return
         old = self.entries[index] if existing else None
-        if self.kind == "counts":
+        if self.kind in TROOP_TABLES:
+            is_ratio = self.kind in RATIO_FIELDS
+            fields = {"name": ("Observed troop type", "verified_troop"),
+                      "count": ("Percentage (%)" if is_ratio else "Exact target count",
+                                "percent" if is_ratio else "int")}
+            values = dict(zip(("name", "count"), old or ()))
+            names = self.master.troop_names()
+            if old and old[0] not in names:
+                names.append(old[0])
+            if not names:
+                self.details.configure(text="No troop types are available. Read the open Outfit screen or load a verified roster.")
+                return
+        elif self.kind == "counts":
             fields, values = {"name": ("Name", "text"), "count": ("Amount", "int")}, dict(zip(("name", "count"), old or ()))
         elif self.kind == "records":
             fields = {"name": ("Commander", "commander"), **self.spec}
@@ -197,23 +270,32 @@ class Table(ttk.Frame):
             name = values.pop("name", None) if self.kind != "rows" else values.get("commander")
             if not name:
                 raise ValueError("Enter a name.")
-            if self.kind == "counts" and "count" not in values:
+            if self.kind in {"counts", *TROOP_TABLES} and "count" not in values:
                 raise ValueError("Enter an amount.")
-            value = (name, values["count"]) if self.kind == "counts" else (
+            if self.kind in TROOP_TABLES:
+                if name not in names:
+                    raise ValueError("Select an observed troop type.")
+                if self.kind == "troop_amounts" and not 0 <= values["count"] <= 1_000_000_000:
+                    raise ValueError("Enter a target count from 0 to 1,000,000,000.")
+            value = (name, values["count"]) if self.kind in {"counts", *TROOP_TABLES} else (
                 (name, values) if self.kind == "records" else values if self.kind == "rows" else name)
             others = [entry for pos, entry in enumerate(self.entries) if pos != index]
             for entry in others:
-                key = entry[0] if self.kind in ("counts", "records") else entry.get("commander") if self.kind == "rows" else entry
-                if name.casefold() == key.casefold():
+                key = entry[0] if self.kind in MAPPED_TABLES else entry.get("commander") if self.kind == "rows" else entry
+                if (troop_key(name) == troop_key(key) if self.kind in TROOP_TABLES else name.casefold() == key.casefold()):
                     raise ValueError("That entry is already in the list.")
             if index is None:
                 self.entries.append(value)
             else:
                 self.entries[index] = value
+            if self.kind == "troop_ratio_override":
+                self.skip_ratios.set(False)
             self.display(index if index is not None else len(self.entries)-1)
-            self.change()
+            self.changed()
 
-        Dialog(self, "Edit entry" if existing else "Add entry", fields, values, self.choices, accept)
+        choices = (lambda kind: names if kind == "verified_troop" else self.choices(kind)) if self.kind in TROOP_TABLES else self.choices
+        Dialog(self, "Edit entry" if existing else "Add entry", fields, values, choices, accept,
+               troop_context=self.troop_context if self.kind == "records" else None)
 
 
 class DifficultyOverride(ttk.Frame):
@@ -253,16 +335,29 @@ class DifficultyOverride(ttk.Frame):
 
 
 class Form(ttk.Frame):
-    def __init__(self, parent, fields, choices, change=lambda: None):
+    def __init__(self, parent, fields, choices, change=lambda: None, troop_context=None):
         super().__init__(parent)
-        self.fields = fields
+        self.fields, self.troop_context = fields, troop_context
         self.controls = {}
+        self.original = {}
+        self.preview_key = None
+        self.loading = False
+        self.override = "name" in fields
+        self.troop_select = None
         self.columnconfigure(1, weight=1)
-        for row, (key, item) in enumerate(fields.items()):
+        has_troops = fields.get("manual", ("", ""))[1] == "troop_amounts"
+        if has_troops and not self.override:
+            self.troop_select = ttk.Combobox(self, state="readonly", postcommand=self.update_commander_choices)
+            ttk.Label(self, text="Preview for commander").grid(row=0, column=0, sticky="w", pady=4)
+            self.troop_select.grid(row=0, column=1, sticky="ew", pady=4)
+            self.troop_select.bind("<<ComboboxSelected>>", lambda _: self.refresh_troops())
+        for row, (key, item) in enumerate(fields.items(), 1):
             label, kind, *spec = item
             choices_for_value = spec[0] if kind == "choice" else None
-            if kind in ("commander", "troop"):
+            if kind in ("commander", "troop", "verified_troop"):
                 choices_for_value = choices(kind)
+            elif kind == "ratio_basis":
+                choices_for_value = list(RATIO_LABELS.values())
             elif kind == "known_difficulty":
                 choices_for_value = [difficulty.capitalize() for difficulty in sorted(VERIFIED_DIFFICULTIES)]
             elif kind == "outcome":
@@ -270,8 +365,8 @@ class Form(ttk.Frame):
             if kind == "difficulty_override":
                 widget = DifficultyOverride(self, change)
                 variable = None
-            elif kind in ("counts", "records", "rows", "names", "commanders", "troops", "difficulty", "outcomes"):
-                widget = Table(self, kind, spec[0] if spec else None, choices, change)
+            elif kind in {*MAPPED_TABLES, "rows", "names", "commanders", "troops", "difficulty", "outcomes"}:
+                widget = Table(self, kind, spec[0] if spec else None, choices, change, troop_context)
                 variable = None
             elif kind == "bool":
                 variable = tk.BooleanVar(self)
@@ -279,7 +374,7 @@ class Form(ttk.Frame):
             else:
                 variable = tk.StringVar(self)
                 if choices_for_value is not None:
-                    state = "readonly" if kind in ("choice", "known_difficulty", "outcome") else "normal"
+                    state = "readonly" if kind in ("choice", "known_difficulty", "outcome", "verified_troop", "ratio_basis") else "normal"
                     widget = ttk.Combobox(self, values=["", *choices_for_value], textvariable=variable, state=state)
                 elif kind == "int":
                     widget = ttk.Spinbox(self, textvariable=variable, from_=0, to=1_000_000_000, width=12)
@@ -293,10 +388,59 @@ class Form(ttk.Frame):
             if kind == "file":
                 ttk.Button(self, text="Browse", command=lambda v=variable: self.browse(v)).grid(row=row, column=2, padx=5)
             if variable is not None:
-                variable.trace_add("write", lambda *_: change())
+                variable.trace_add("write", lambda *_: self.field_changed(change))
             if key in TOOLTIPS:
                 Tooltip(widget, TOOLTIPS[key])
             self.controls[key] = kind, variable, widget
+        if has_troops and troop_context is not None:
+            troop_context.troop_forms.add(self)
+
+    def field_changed(self, change):
+        change()
+        if not self.loading and self.troop_context is not None and "manual" in self.controls and "ratios" in self.controls:
+            self.refresh_troops()
+
+    def update_commander_choices(self):
+        self.troop_select.configure(values=("", *self.troop_context.choices("commander")))
+
+    def troop_commander(self):
+        return self.controls["name"][1].get() if self.override else self.troop_select.get()
+
+    def troop_names(self):
+        return self.troop_context.roster_for(self.troop_commander()).troop_names()
+
+    def refresh_troops(self):
+        if self.troop_context is None:
+            return
+        commander = self.troop_commander()
+        evidence = self.troop_context.roster_for(commander)
+        quantities = self.controls["manual"][2]
+        ratios = self.controls["ratios"][2]
+        try:
+            draft = self.get()
+            preview_key = self.troop_context.troop_preview_key(commander, evidence, draft, self.override)
+            if preview_key == self.preview_key:
+                return
+            reserves, summary = troop_preview(*preview_key)
+        except (ValueError, TypeError) as error:
+            reserves, summary = {}, str(error)
+        else:
+            self.preview_key = preview_key
+        values = ratios.get() or {}
+        selected_basis = self.controls["ratio_basis"][1].get()
+        inherited = self.troop_context.forms["Troops", "troops"].controls["ratio_basis"][1].get() if self.override else ""
+        basis = selected_basis or inherited or RATIO_LABELS["headcount"]
+        ratio_status = f"{basis}. Percentages must total 100%. Clear exact counts and turn off auto fill to use the mix."
+        if values:
+            total = None
+            try:
+                total = sum(Decimal(str(value)) for value in values.values())
+                ratio_shares(values)
+                ratio_status = f"{basis} · {total.normalize():f}% of 100% assigned."
+            except (ArithmeticError, ValueError, AttributeError) as error:
+                ratio_status = f"{total.normalize():f}% assigned. {error}" if total is not None else str(error)
+        quantities.show_troop_data(evidence, reserves, f"{evidence.source}\n{summary}")
+        ratios.show_troop_data(evidence, reserves, ratio_status + (f"\n{summary}" if values else ""))
 
     @staticmethod
     def browse(variable):
@@ -305,6 +449,8 @@ class Form(ttk.Frame):
             variable.set(path)
 
     def set(self, values):
+        self.preview_key = None
+        self.loading = True
         self.original = values
         for key, (kind, variable, widget) in self.controls.items():
             value = values.get(key)
@@ -312,31 +458,44 @@ class Form(ttk.Frame):
                 widget.set(value)
             elif kind == "bool":
                 variable.set(bool(value))
+            elif kind == "ratio_basis":
+                variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
             else:
                 variable.set("" if value is None else value)
+        self.loading = False
 
     def get(self):
         values = {key: value for key, value in self.original.items() if key not in self.fields}
         for key, (kind, variable, widget) in self.controls.items():
             value = widget.get() if variable is None else variable.get()
-            if kind == "difficulty_override":
+            if kind in {"difficulty_override", "troop_ratio_override"}:
                 if value is not None:
                     values[key] = value
                 continue
             if (value == "" or (value is False and key not in self.original and key != "search_from_stationed_armies")
                     or (not value and variable is None and key not in self.original)):
                 continue
-            if kind in ("int", "float"):
+            if kind == "ratio_basis":
+                value = next((basis for basis, label in RATIO_LABELS.items() if label == value), value)
+            if kind in ("int", "float", "percent"):
                 try:
-                    value = int(value) if kind == "int" else float(value)
-                except ValueError:
+                    if kind == "percent":
+                        percent = Decimal(value)
+                        if not percent.is_finite() or not 0 < percent <= 100 or percent * 100 % 1:
+                            raise ValueError
+                        value = float(percent)
+                    else:
+                        value = int(value) if kind == "int" else float(value)
+                except (ArithmeticError, ValueError):
+                    if kind == "percent":
+                        raise ValueError("Enter a percentage above 0 and at most 100, with up to two decimal places.") from None
                     raise ValueError(f"{self.fields[key][0]} requires {'a whole number' if kind == 'int' else 'a number'}.") from None
             values[key] = value
         return values
 
 
 class Dialog:
-    def __init__(self, parent, title, fields, values, choices, accept):
+    def __init__(self, parent, title, fields, values, choices, accept, troop_context=None):
         self.window = tk.Toplevel(parent)
         self.window.title(title)
         self.window.configure(background=SURFACE)
@@ -346,9 +505,11 @@ class Dialog:
         self.window.grab_set()
         panel = Scrollable(self.window)
         panel.pack(fill="both", expand=True)
-        form = Form(panel.content, fields, choices)
+        form = Form(panel.content, fields, choices, troop_context=troop_context)
         form.grid(sticky="ew")
         form.set(values)
+        if troop_context is not None and form in troop_context.troop_forms:
+            form.refresh_troops()
         bar = ttk.Frame(self.window, padding=12)
         bar.pack(fill="x")
         self.message = ttk.Label(bar, foreground=RED, wraplength=390)
@@ -395,6 +556,9 @@ class Launcher:
         self.pages, self.forms = {}, {}
         self.loading = self.advanced_dirty = self.form_dirty = False
         self.last_report = None
+        self.outfit_observations = {}
+        self.troop_forms = WeakSet()
+        self.inspect_started = None
         self.launching_mode = None
         self.last_exit_shown = None
 
@@ -446,11 +610,13 @@ class Launcher:
                 group = ttk.LabelFrame(scroll.content, text=title, padding=11)
                 group.grid(row=index, column=0, sticky="ew", pady=(0, 11))
                 group.columnconfigure(0, weight=1)
-                form = Form(group, fields, self.choices, self.form_changed)
+                form = Form(group, fields, self.choices, self.form_changed,
+                            troop_context=self if path == "troops" else None)
                 form.grid(sticky="ew")
                 self.forms[page_name, path] = form
             if page_name in ("Troops", "Apothecary", "Barracks"):
-                ttk.Button(scroll.content, text="Read open panel", command=lambda: self.start("--inspect-maintenance")).grid(
+                label = "Read open Outfit screen" if page_name == "Troops" else "Read open panel"
+                ttk.Button(scroll.content, text=label, command=lambda: self.start("--inspect-maintenance")).grid(
                     row=len(sections) + 1, column=0, sticky="w", pady=5)
 
         report = ttk.Frame(self.tabs, padding=12)
@@ -505,6 +671,8 @@ class Launcher:
         if kind == "commander":
             names.update(report.get("sweeping", {}).keys())
             names.update(report.get("armies_last_scan", {}).keys())
+            names.update(report.get("troop_roster", {}).keys())
+            names.update(view["commander"] for view in self.outfit_observations.values())
             names.update(self.settings.plan.get("selection", {}).get("include", []))
             names.update(row.get("commander", "") for row in self.settings.plan.get("sweep", []) if isinstance(row, dict))
         else:
@@ -513,6 +681,29 @@ class Launcher:
             if isinstance(troops, dict):
                 names.update(troops.get("include", []))
         return sorted(name for name in names if isinstance(name, str) and name)
+
+    def roster_for(self, commander):
+        return troop_evidence(self.last_report or {}, self.outfit_observations.get(normalized(commander)),
+                              commander, time())
+
+    def troop_preview_key(self, commander, evidence, draft, override):
+        shared = self.forms["Troops", "troops"].get()
+        refill = self.forms["Troops", "refill"].get()
+        session = self.forms["Commanders", ""].get().get("session_id")
+        report = self.last_report or {}
+        ledger = {"session_id": report.get("session_id"),
+                  "maintenance": {"refilled_troops": report.get("maintenance", {}).get("refilled_troops")}}
+        return ledger, evidence, commander, shared, refill, session, draft if override else None
+
+    def remember_outfit(self, output):
+        try:
+            view = json.loads(output)
+        except ValueError:
+            return
+        if (isinstance(view, dict) and view.get("panel") in {"outfit_reserves", "troop_roster"}
+                and isinstance(view.get("commander"), str) and view["commander"].strip()
+                and self.inspect_started is not None):
+            self.outfit_observations[normalized(view["commander"])] = {**view, "observed_at": self.inspect_started}
 
     def notice(self, message, failure=False):
         self.message.configure(text=message or " ", foreground=RED if failure else DIM)
@@ -563,6 +754,9 @@ class Launcher:
             text = raw.decode("utf-8-sig", errors="replace") if raw is not None else json.dumps(valid, indent=2)
             self.fill(editor, text)
         self.loading = self.advanced_dirty = self.form_dirty = False
+        for form in self.troop_forms:
+            if form.winfo_exists():
+                form.refresh_troops()
         self.pause_button.configure(text="Resume" if self.settings.plan.get("paused") else "Pause")
         self.notice(" | ".join(self.settings.errors), bool(self.settings.errors))
         if self.settings.errors:
@@ -606,6 +800,8 @@ class Launcher:
             self.notice("Resume the paused plan before starting.", True)
             return
         try:
+            if mode == "--inspect-maintenance":
+                self.inspect_started = time()
             self.runner.start(mode)
         except (ValueError, OSError) as error:
             self.notice(str(error), True)
@@ -689,13 +885,19 @@ class Launcher:
                         stream.seek(max(0, self.runner.log_path.stat().st_size - 8000))
                         output = stream.read().decode("utf-8", errors="replace").strip()
                 self.fill(self.report_text, output, readonly=True)
-                self.tabs.select(len(self.tabs.tabs()) - 2)
+                if ended == 0 and self.launching_mode == "--inspect-maintenance":
+                    self.remember_outfit(output)
+                if self.tabs.tab(self.tabs.select(), "text") != "Troops" or self.launching_mode != "--inspect-maintenance":
+                    self.tabs.select(len(self.tabs.tabs()) - 2)
             message = "Runner stopped" if ended == 130 else f"Runner exited with code {ended}" if ended else "Run finished"
             self.notice(message, ended not in (0, 130))
         state = report.get("state") if self.runner.running else None
         self.state.configure(text=("Dry run" if self.runner.running and self.launching_mode == "--dry-run" else
                                    state or ("Paused" if self.settings.plan.get("paused") else
                                              "Background runner" if self.runner.running else "Idle")))
+        for form in self.troop_forms:
+            if form.winfo_exists():
+                form.refresh_troops()
         self.root.after(750, self.refresh)
 
 

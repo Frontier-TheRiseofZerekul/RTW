@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from control import read_object
 from launcher_model import LauncherProcess, Settings
@@ -89,6 +90,80 @@ class WidgetTests(unittest.TestCase):
         self.path.joinpath("config.json").write_text('{"search_from_stationed_armies": false}', encoding="utf-8")
         self.gui = Launcher(root, self.path)
         root.update_idletasks()
+
+    def observed_troops(self):
+        observation = {
+            "commander": "Balin", "observed_at": time.time(), "capacity": 500,
+            "army": {"Dwarven Footmen": 100, "Guardian": 50}, "stock": {"Dwarven Footmen": 500, "Guardian": 300},
+            "command_cost": {"Dwarven Footmen": 1, "Guardian": 2},
+            "eligible": ["Dwarven Footmen", "Guardian"], "complete_roster": True,
+        }
+        self.gui.last_report = {"troop_roster": {"Balin": observation}}
+        form = self.gui.forms["Troops", "troops"]
+        form.troop_select.set("Balin")
+        form.refresh_troops()
+        return form, observation
+
+    def test_exact_troop_picker_only_offers_observed_types_and_projects_weighted_command(self):
+        form, observation = self.observed_troops()
+        manual = form.controls["manual"][2]
+        self.assertEqual(form.troop_names(), ["Dwarven Footmen", "Guardian"])
+        with patch("launcher.Dialog") as dialog:
+            manual.edit(False)
+        fields, choices, accept = (dialog.call_args.args[pos] for pos in (2, 4, 5))
+        self.assertEqual(fields["name"][1], "verified_troop")
+        self.assertEqual(choices("verified_troop"), ["Dwarven Footmen", "Guardian"])
+        with self.assertRaisesRegex(ValueError, "observed troop"):
+            accept({"name": "Unseen troop", "count": 80})
+        accept({"name": "Guardian", "count": 80})
+        self.assertEqual(manual.tree.item("0", "values")[:3], ("80", "2", "300"))
+        self.assertIn("260 used · 240 remaining", manual.details.cget("text"))
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        self.assertEqual(read_object(self.path / "plan.json", {})["troops"]["manual"], {"Guardian": 80})
+        observation["observed_at"] -= 60
+        form.refresh_troops()
+        self.assertIn("Stale observation", manual.details.cget("text"))
+        self.assertNotIn("260 used", manual.details.cget("text"))
+
+    def test_percentage_mix_validates_the_total_and_roundtrips_inherited_and_disabled_overrides(self):
+        form, _ = self.observed_troops()
+        ratios = form.controls["ratios"][2]
+        ratios.set({"Guardian": 32.5, "Dwarven Footmen": 67})
+        form.refresh_troops()
+        self.assertIn("99.5% assigned", ratios.details.cget("text"))
+        path = self.path / "plan.json"
+        saved = path.read_bytes()
+        self.assertFalse(self.gui.save())
+        self.assertEqual(path.read_bytes(), saved)
+
+        ratios.set({"Guardian": 32.5, "Dwarven Footmen": 67.5})
+        form.controls["ratio_basis"][1].set("Command capacity")
+        overrides = form.controls["commanders"][2]
+        overrides.set({"Balin": {"ratios": {}}, "Dáin": {"ratios": {"Guardian": 100}}, "Isildur": {}})
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        troops = read_object(path, {})["troops"]
+        self.assertEqual(troops["ratios"], {"Guardian": 32.5, "Dwarven Footmen": 67.5})
+        self.assertEqual(troops["ratio_basis"], "command")
+        self.assertEqual(troops["commanders"], {"Balin": {"ratios": {}}, "Dáin": {"ratios": {"Guardian": 100}}, "Isildur": {}})
+        self.assertFalse(self.gui.runner.running)
+
+    def test_partial_outfit_observation_displays_stock_without_claiming_command_cost(self):
+        self.gui.inspect_started = time.time()
+        self.gui.remember_outfit(
+            '{"panel":"outfit_reserves","commander":"Balin","command":{"used":300,"capacity":500},'
+            '"visible_reserves":{"Guardian":100,"Dwarven Footmen":null},"complete_roster":false}'
+        )
+        form = self.gui.forms["Troops", "troops"]
+        form.troop_select.set("Balin")
+        manual = form.controls["manual"][2]
+        manual.set({"Guardian": 80})
+        form.refresh_troops()
+        self.assertEqual(manual.tree.item("0", "values")[:3], ("80", "Unknown", "100"))
+        self.assertIn("300 used · 200 remaining · capacity 500", manual.details.cget("text"))
+        self.assertIn("visible stock only", manual.details.cget("text"))
+        form.troop_select.set("Dáin")
+        form.refresh_troops()
+        self.assertIn("capacity unknown", manual.details.cget("text"))
 
     def test_widgets_show_hybrid_roster_and_save_changes_through_same_validator(self):
         before = self.path.joinpath("plan.json").read_bytes()

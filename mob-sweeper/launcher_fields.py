@@ -17,8 +17,10 @@ NAMED_RULE = {
 TROOP_FIELDS = {
     "include": ("Required troops", "troops"),
     "exclude": ("Excluded troops", "troops"),
-    "manual": ("Manual unit counts", "counts"),
+    "manual": ("Exact target counts", "troop_amounts"),
     "auto_fill": ("Automatically fill available capacity", "bool"),
+    "ratios": ("Percentage mix", "troop_ratios"),
+    "ratio_basis": ("Percentage basis", "ratio_basis"),
     "reserves": ("Reserve floors by troop type", "counts"),
     "global_reserve": ("Total reserve floor", "int"),
 }
@@ -75,7 +77,9 @@ PAGES = {
     "Troops": {
         "troops": {
             **TROOP_FIELDS,
-            "commanders": ("Commander troop overrides", "records", TROOP_FIELDS),
+            "commanders": ("Commander troop overrides", "records", {
+                **TROOP_FIELDS, "ratios": ("Percentage mix", "troop_ratio_override"),
+            }),
         },
         "refill": {
             "enabled": ("Request automatic refill", "bool"),
@@ -161,6 +165,7 @@ TOOLTIPS = {
     "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
+    "ratio_basis": "Headcount uses actual troop numbers. Command capacity weights each troop by its command cost.",
     "ocr_width": "Downscale the image for text recognition; Android input coordinates keep their original scale.",
     "ocr_threads": "Four threads by default. Choose up to 16 or enter 0 for automatic thread selection.",
     "shared_order_ocr": "Read the sweep preview with fewer OCR passes. Turn off to compare with separate reads.",
