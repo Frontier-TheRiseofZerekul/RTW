@@ -207,11 +207,18 @@ class Table(ttk.Frame):
             elif self.kind == "rows":
                 label = row.get("commander", "Unnamed entry")
                 if "allowed_difficulties" in self.spec:
-                    low, high = row.get("min_level", 1), row.get("max_level", 99)
-                    levels = str(low) if low == high else f"{low}–{high}"
+                    low, high = row.get("min_level"), row.get("max_level")
+                    if low is None and high is None:
+                        levels = "Inherit levels"
+                    elif low == high:
+                        levels = f"Level {low}"
+                    else:
+                        levels = f"Levels {low or 'default'}–{high or 'default'}"
                     allowed = row.get("allowed_difficulties")
-                    difficulty = "Inherit difficulty" if allowed is None else ", ".join(allowed) or "Block all"
-                    label = f"{label}  ·  Level {levels}  ·  {difficulty}"
+                    difficulty = row.get("difficulty_mode")
+                    if difficulty is None:
+                        difficulty = "Inherit difficulty" if allowed is None else ", ".join(allowed) or "Block all"
+                    label = f"{label}  ·  {levels}  ·  {difficulty}"
             else:
                 label = row
             self.tree.insert("", "end", iid=str(index), text=label)

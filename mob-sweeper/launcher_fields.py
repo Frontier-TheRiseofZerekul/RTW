@@ -1,4 +1,9 @@
 """The form layout for the local sweeper launcher. Validation stays in control.py."""
+from policy import DIFFICULTY_MODES, LEGACY_DIFFICULTY_MODE
+
+
+COMBAT_MODE_CHOICES = (*DIFFICULTY_MODES, LEGACY_DIFFICULTY_MODE)
+
 RULE = {
     "min_level": ("Minimum mob level", "int"),
     "max_level": ("Maximum mob level", "int"),
@@ -10,9 +15,10 @@ RULE = {
 NAMED_RULE = {
     "commander": ("Commander", "commander"),
     **RULE,
-    "min_level": ("Minimum target level (blank uses 1)", "int"),
-    "max_level": ("Maximum target level (blank uses 99)", "int"),
-    "allowed_difficulties": ("Encounter difficulty", "difficulty_override"),
+    "min_level": ("Minimum target level (blank inherits)", "int"),
+    "max_level": ("Maximum target level (blank inherits)", "int"),
+    "difficulty_mode": ("Combat policy (blank inherits)", "choice", COMBAT_MODE_CHOICES),
+    "allowed_difficulties": ("Legacy allowed labels", "difficulty_override"),
 }
 TROOP_FIELDS = {
     "include": ("Required troops", "troops"),
@@ -53,8 +59,11 @@ PAGES = {
     },
     "Risk & rewards": {
         "safety": {
-            "difficulty_filter_enabled": ("Apply difficulty and defender-power limits", "bool"),
-            "allowed_difficulties": ("Allowed difficulty labels", "difficulty"),
+            "difficulty_mode": ("Combat policy", "choice", COMBAT_MODE_CHOICES),
+            "min_mob_level": ("Default minimum mob level", "int"),
+            "max_mob_level": ("Default maximum mob level", "int"),
+            "difficulty_filter_enabled": ("Apply legacy limits when no policy is selected", "bool"),
+            "allowed_difficulties": ("Legacy allowed difficulty labels", "difficulty"),
             "min_verified_battles": ("Minimum comparable battles", "int"),
             "min_supported_win_percent": ("Minimum supported win rate (%)", "int"),
             "max_losses_per_battle": ("Maximum troops lost per battle", "int"),
@@ -165,9 +174,10 @@ TOOLTIPS = {
     "max_concurrent": "Default allows one march. Enter a positive whole number or choose Unlimited to use eligible game slots. Every march still requires verification.",
     "max_stamina": "Unlimited by default. Each commander still needs enough current stamina for the displayed order.",
     "max_runtime_minutes": "Unlimited runs until you pause or stop it. Enter minutes for a timed session.",
+    "difficulty_mode": "Use a native label threshold or Unrestricted. Both use your mob levels and current troops without a power comparison.",
     "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
     "difficulty_filter_enabled": "On by default. Turning it off overrides the difficulty label, defender-power ceiling, and army-to-defender power ratio.",
-    "allowed_difficulties": "Only Evenly matched has been qualified. With the filter enabled, unreadable labels block dispatch.",
+    "allowed_difficulties": "This list applies to the legacy policy. An unreadable label blocks an order when its policy requires a label.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
     "global_reserve": "Total units to leave outside the army, in addition to respecting each type's floor.",
     "ratio_basis": "Headcount uses actual troop numbers. Command capacity weights each troop by its command cost.",

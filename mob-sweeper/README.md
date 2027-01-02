@@ -108,23 +108,21 @@ In this example, two slots belong to named commanders and up to three eligible c
     "max_losses_per_battle": 80,
     "max_session_losses": 280
   },
-  "caps": {"max_stamina": 100, "max_runtime_minutes": 120, "stop_on_outcomes": ["defeat"]}
+  "caps": {"max_stamina": null, "max_runtime_minutes": null}
 }
 ```
 
 In **Commanders → Per-commander sweep rules**, edit a named commander to set target levels and encounter difficulty. In JSON put the settings in that commander's `sweep` entry.
 
 ```json
-{"commander": "Isildur", "min_level": 40, "max_level": 40, "min_troops": 6000, "allowed_difficulties": ["Evenly matched"]}
+{"commander": "Isildur", "min_level": 40, "max_level": 40, "min_troops": 6000, "difficulty_mode": "Evenly matched or easier"}
 ```
 
-The named-rule defaults are levels 1 through 99. Set both bounds to the same number to accept that exact level. Native Search can return targets at or below its setting. The runner checks each actual target and current troop count against the selected commander's rule. **Rules for automatically filled slots** sets the level range for automatic fill.
+Set the global range with `safety.min_mob_level` and `safety.max_mob_level`. A commander inherits either bound left blank. Set both to the same number for an exact level. Native Search can return targets at or below its setting. RTA verifies the actual target level against the selected commander's range before sending.
 
-Leave **Inherit plan default** enabled, or omit the commander's `allowed_difficulties`, to use `safety.allowed_difficulties`. An explicit empty list blocks dispatch for that commander. **Evenly matched** is the only verified label. An unknown or conflicting label blocks dispatch. Exclusions, risk caps, and optional `min_stamina`, `min_power`, `max_march_minutes` and `avoid` fields still apply. The optional win threshold uses comparable verified battles.
+**Combat policy** can use a native difficulty threshold or **Unrestricted**. A blank commander policy inherits `safety.difficulty_mode`. The supported threshold labels are **Evenly matched**, **Overwhelming**, and **Terrifying** in increasing order. A threshold requires readable evidence of an applicable label. Unrestricted permits an unknown or disputed difficulty. These modes skip the legacy defender-power ceiling and army-to-defender ratio. RTA still checks commander identity, troops, stamina, travel time, the exact target, and any separately configured loss and resource limits. Existing plans can keep their legacy label and power settings.
 
-The difficulty filter defaults to on. Turn off **Apply difficulty and defender-power limits** or set `safety.difficulty_filter_enabled` to `false` to override the difficulty label, `max_defender_power`, and `min_power_percent_of_defender`. The runner still verifies the selected commander, target, troop count, stamina, defender power, travel and session limits. The dispatch record shows whether the filter was enabled and keeps unreadable or disputed difficulty labels unknown.
-
-Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An unresolved dispatch may already have spent its reserved stamina. Session caps still account for it. After a cap or configured outcome blocks new orders, the runner still tries to match the reports for independently verified marches. Check the report before changing the plan.
+Session duration and stamina have no limit by default. Use **Unlimited**, omit the fields, or set them to `null`. Each commander still needs enough current stamina for the selected order. Reusing a `session_id` carries confirmed receipts and reserved stamina across restarts. An optional numeric session limit accounts for unresolved orders too. An order that is still fighting keeps its target reserved until a fresh observation confirms the return or the order is otherwise reconciled.
 
 Optional `scoring` ranks classes of targets using verified reward amounts, observed time and stamina, and any configured resource and loss weights. A high weight on Mathom coins, gems, or commander XP prioritizes that resource when there is sufficient evidence. Missing amounts and costs make a sample ineligible when its field is required. A new account may have no eligible history for automatic or scored selection. A manual roster under conservative difficulty and stamina settings can build that history. Live samples verified Commander EXP, Fellowship EXP, gems, stone, and grain. Ring EXP, Mathom coins, and other reward fields remain unknown when there is no verified amount.
 

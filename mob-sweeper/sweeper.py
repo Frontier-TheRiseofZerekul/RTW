@@ -32,7 +32,8 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow
-from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands, comparable_reports, difficulty_filter_enabled, encounter_allowed, exclusions, historical_gate,
+from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
+                    comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals,
                     roster_status, selection_lists, target_score, troop_key)
@@ -494,7 +495,8 @@ class Reader:
             if x < 330 and len(re.findall(r"[^\W\d_]", name)) >= 3 and "ettlement" not in t and "army" not in t:
                 if re.fullmatch(r"[IlⅠⅡⅢⅣⅤV1|]+", name):
                     continue                 # unit tier badge, not a commander
-                row = {"name": name, "y": y, "level": int(lead.group(1)) if lead else None, "stamina": None, "power": None}
+                row = {"name": self.commander_label(name), "y": y, "level": int(lead.group(1)) if lead else None,
+                       "stamina": None, "power": None}
                 for u, ux, uy in txt:
                     dy, v = uy - y, self.num(u)
                     if v is None:
@@ -2695,7 +2697,7 @@ class Sweeper:
         if self.visible_march_at_target(frame):
             return INCOMING_MARCH
         engaged = [march for march in self.journal["marches"]
-                   if march.get("engaged_until", 0) > self.now()]
+                   if march.get("binding") == self.binding and march.get("engaged_until", 0) > self.now()]
         names_at_focus = getattr(self.r, "tracked_names_at_search_focus", None)
         if engaged and names_at_focus:
             visible = names_at_focus(frame)
@@ -2768,13 +2770,13 @@ class Sweeper:
                 self.search_targets.move_to_end(observed)
                 if len(self.search_targets) > 128:
                     self.search_targets.popitem(last=False)
-                if (scope, coordinates) in seen_coordinates:
+                blocked = self.search_target_blocked(coordinates)
+                if (scope, coordinates) in seen_coordinates and not blocked:
                     return "native search repeated a target before the result list was exhausted"
                 seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
-                if (fresh and candidate[0] is not None and self.low <= candidate[0] <= level
-                        and not self.search_target_blocked(coordinates)):
+                if (fresh and not blocked and candidate[0] is not None and self.low <= candidate[0] <= level):
                     self.anchor = anchor
                     yield candidate
             if self.scheduled_work_due():
@@ -2953,9 +2955,10 @@ class Sweeper:
         selection = self.plan.get("selection", {})
         includes, excludes = selection_lists(self.plan)
         raw = {normalized(rule["commander"]): rule for rule in self.plan.get("sweep", [])}
-        rules = [{**RULE, **raw.get(name, {"commander": name})} for name in sorted(includes - excludes)]
+        levels = global_mob_levels(self.plan)
+        rules = [{**RULE, **levels, **raw.get(name, {"commander": name})} for name in sorted(includes - excludes)]
         if selection.get("auto_fill", selection.get("mode") == "auto"):
-            rules.append({**RULE, **selection.get("auto", {})})
+            rules.append({**RULE, **selection.get("auto", {}), **levels})
         return rules
 
     def session(self):
@@ -3029,11 +3032,11 @@ class Sweeper:
         if reason:
             return reason, None
         safety = self.plan.get("safety", {})
-        enforce_difficulty = difficulty_filter_enabled(self.plan)
+        enforce_power_limits = encounter_mode(self.plan, row["name"]) == LEGACY_DIFFICULTY_MODE
         if not encounter_allowed(self.plan, row["name"], difficulty):
             return "encounter difficulty unreadable or disallowed", None
         power_ratio = safety.get("min_power_percent_of_defender")
-        if enforce_difficulty and power_ratio is not None and (type(defender_power) is not int or defender_power <= 0
+        if enforce_power_limits and power_ratio is not None and (type(defender_power) is not int or defender_power <= 0
                                         or type(row["power"]) is not int
                                         or 100 * row["power"] < power_ratio * defender_power):
             return "current army power below the configured defender ratio", None
@@ -3046,7 +3049,7 @@ class Sweeper:
         history = [battle for battle in self.journal["receipts"] if battle["binding"] == self.binding]
         comparable = comparable_reports(history, row, mob, defender_power)
         reason = historical_gate(safety, comparable, mob, defender_power, remaining,
-                                 enforce_power_limit=enforce_difficulty)
+                                 enforce_power_limit=enforce_power_limits)
         scoring = self.plan.get("scoring")
         if reason or not scoring:
             return reason, None
@@ -3124,7 +3127,7 @@ class Sweeper:
             elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
                 why = "mob type"
         if not why and ("min_troops" in rule or old is not None or self.plan.get("refill", {}).get("enabled")
-                        or not difficulty_filter_enabled(self.plan)):
+                        or encounter_mode(self.plan, row["name"]) != LEGACY_DIFFICULTY_MODE):
             if row.get("troop_count") is None:
                 why = "current troop count unreadable"
             elif row["troop_count"] < rule.get("min_troops", 1):
@@ -3162,8 +3165,10 @@ class Sweeper:
         if im is None:
             self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
             return "unreadable"
-        defense_limit = (self.plan.get("safety", {}).get("max_defender_power")
-                         if difficulty_filter_enabled(self.plan) else None)
+        legacy_for_all = (encounter_mode(self.plan) == LEGACY_DIFFICULTY_MODE
+                          and all(encounter_mode(self.plan, rule["commander"]) == LEGACY_DIFFICULTY_MODE
+                                  for rule in self.plan.get("sweep", ())))
+        defense_limit = self.plan.get("safety", {}).get("max_defender_power") if legacy_for_all else None
         if (defense_limit is not None and self.is_current_frame(im)
                 and self.r.sweep_target(im) == (mob[0], list(mob[1]))):
             defense = self.r.target_power(im)
@@ -3455,7 +3460,7 @@ class Sweeper:
         fast_location = getattr(self.r, "fast_sweep_location", None)
         read_locations = getattr(self.r, "sweep_locations", None)
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
-        require_difficulty = difficulty_filter_enabled(self.plan)
+        require_difficulty = encounter_mode(self.plan, commander) != "Unrestricted"
 
         fields = {}
 
@@ -3627,7 +3632,8 @@ class Sweeper:
         read_difficulty = getattr(self.r, "difficulty_evidence", None)
         difficulty, conflict = read_difficulty(im) if read_difficulty else (self.r.encounter_difficulty(im), False)
         banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
-        require_difficulty = difficulty_filter_enabled(self.plan)
+        mode = encounter_mode(self.plan, commander)
+        require_difficulty = mode != "Unrestricted"
         banner_disputed = conflict or (banner is not None and banner != difficulty)
         if banner_disputed and require_difficulty:
             self.log("Dispatch skipped: the two difficulty readers disagree")
@@ -3690,6 +3696,7 @@ class Sweeper:
                   "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
                   "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
+                  "difficulty_mode": mode,
                   "difficulty_filter_enabled": require_difficulty,
                   "difficulty_status": "disputed" if banner_disputed else "unreadable" if difficulty is None else "read",
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
@@ -4464,7 +4471,7 @@ class Sweeper:
         """Keep observing returns whose report window overlapped an already-started visit."""
         now = self.now()
         for order in self.journal["marches"]:
-            eta, key = order.get("eta_at"), order.get("attempted_at")
+            eta, key = self.sweep_completion_eta(order), order.get("attempted_at")
             if (order.get("binding") == self.binding and order.get("home") is not None and key is not None
                     and order.get("report_checked_at") is None and eta is not None
                     and started_at <= eta + REPORT_RETURN_WINDOW
@@ -4476,7 +4483,7 @@ class Sweeper:
         now = self.now()
         return min((eta + REPORT_RETURN_WINDOW for order in self.journal["marches"]
                     if order.get("binding") == self.binding and order.get("report_checked_at") is None
-                    and order.get("home") is not None and (eta := order.get("eta_at")) is not None
+                    and order.get("home") is not None and (eta := self.sweep_completion_eta(order)) is not None
                     and -REPORT_RETURN_WINDOW < eta - now <= budget + 2), default=None)
 
     def report_due_at(self, order):
@@ -5025,11 +5032,15 @@ class Sweeper:
 
     def hold(self, mob):
         self.mark_idle(False)
-        if self.to_map() is None:
+        frame = self.to_map()
+        if frame is None:
+            return
+        marches = self.journal["marches"]
+        if self.check_observed_reports(marches, quick=self.concurrency() != 1, focus_due=True):
+            self.report("battle verified; refreshing army availability")
             return
         if self.idle_maintenance():
             return
-        marches = self.journal["marches"]
         now = self.now()
         next_report = min((self.report_due_at(march) for march in marches), default=now + 10)
         seconds = max(0, min(10, next_report - now))

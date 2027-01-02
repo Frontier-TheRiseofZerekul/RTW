@@ -57,11 +57,8 @@
     "minute_weight": 5
   },
   "caps": {
-    "max_stamina": 100,
-    "max_runtime_minutes": 120,
-    "stop_on_outcomes": [
-      "defeat"
-    ]
+    "max_stamina": null,
+    "max_runtime_minutes": null
   },
   "refill": {
     "enabled": false,

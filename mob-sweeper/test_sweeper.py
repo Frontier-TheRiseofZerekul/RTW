@@ -1481,7 +1481,7 @@ class SweepTests(unittest.TestCase):
         self.bot.report = Mock()
         self.assertEqual(self.bot.run_local("Wrong name", FIXTURE_HOME), 1)
         self.bot.open_local_search.assert_not_called()
-        self.bot.go_anchor.assert_called_once_with("home", owner="Wrong name", expected_home=FIXTURE_HOME)
+        self.bot.go_anchor.assert_called_once_with("home", owner="Wrong name", expected_home=FIXTURE_HOME, frame="map")
 
     def test_automatic_roster_uses_current_exact_troops_and_defender_power_without_old_battles(self):
         plan = {"session_id": "full-roster", "selection": {"mode": "auto", "max_total_commanders": None,
@@ -2301,6 +2301,47 @@ class SweepTests(unittest.TestCase):
         self.bot.search_once = advance
         self.assertEqual(list(self.bot.search_candidates("home", (40, origin, 1, 4), set())), [MOB])
         self.assertEqual(self.device.taps, [s.MOB, s.MOB])
+
+    def test_repeated_draw_target_advances_to_a_distinct_candidate_without_focusing_the_army(self):
+        origin, busy = FIXTURE_HOME, [121, 340]
+        order = {"commander": "Balin", "coordinates": busy, "binding": self.bot.binding,
+                 "attempted_at": TIME - 90, "eta_at": TIME - 30, "engaged_until": TIME + 270,
+                 "report_checked_at": None}
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.reader.tracked_names_at_search_focus = lambda frame: {"balin"} if frame[2] < 3 else set()
+        self.reader.card = lambda frame: MOB
+        self.bot.journal["marches"] = [order]
+        self.device.frame = first = (40, origin, 1, 3)
+        self.bot.shot()
+
+        def advance(scope):
+            self.device.frame = scope
+            self.bot.shot()
+            return scope
+
+        self.bot.restore_search_index = Mock(side_effect=advance)
+        self.assertEqual(list(self.bot.search_candidates("home", first, set())), [MOB])
+        self.assertEqual([call.args[0][2] for call in self.bot.restore_search_index.call_args_list], [2, 3])
+        self.assertEqual(self.device.taps, [s.MOB])
+        self.assertEqual(self.bot.report_due_at(order), TIME + 268)
+
+    @unittest.skipUnless(os.getenv("RTW_ENGAGEMENT_REPLAY_DIR"), "saved engagement frames were not supplied")
+    def test_saved_army_rows_preserve_king_identity_and_distinguish_fighting_from_returning(self):
+        root = Path(os.environ["RTW_ENGAGEMENT_REPLAY_DIR"])
+        reader = s.Reader(2, shared_order_ocr=True)
+        for number in (13, 14, 18, 22):
+            with self.subTest(frame=number):
+                frame = s.cv2.imread(str(root / f"army-frame-{number}.jpg"))
+                rows = {s.plain(row["name"]): row for row in reader.armies(frame)}
+                if number in (13, 14):
+                    king = rows["aragorn ii, king of men"]
+                    self.assertEqual((king["power"], king["stamina"]), (52950, 150))
+                else:
+                    timers = {name: reader.army_fight_seconds(frame, rows[name])
+                              for name in ("gandalf the white", "balin", "dain ironfoot")}
+                    expected = (70, 233) if number == 18 else (65, 228)
+                    self.assertEqual(tuple(timers.values()), (*expected, None))
 
     def test_watchdog_never_repeats_a_timed_out_input(self):
         with self.assertRaises(s.ScreenStalled), self.bot.watch_screen("army selection", 8):
@@ -4591,7 +4632,8 @@ class OcrTests(unittest.TestCase):
                 narrow[:] = [*timer, *conflicting]
                 reader.faded_order_banner.reset_mock()
                 self.assertIsNone(reader.encounter_difficulty(image))
-                self.assertIsNone(reader.order_banner(image))
+                self.assertEqual(reader.order_banner(image),
+                                 "overwhelming" if conflicting == [("Overwhelming", 931, 529)] else None)
                 reader.faded_order_banner.assert_not_called()
         shared[:] = timer
         narrow[:] = timer

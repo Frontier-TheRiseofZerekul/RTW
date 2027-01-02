@@ -7,7 +7,10 @@ from control import fields, integer, text
 
 REWARDS = ("wood", "stone", "ore", "grain", "gold", "commander_xp", "fellowship_xp", "ring_xp", "gems", "mathom_coins")
 OUTCOMES = ("victory", "defeat", "draw")
-VERIFIED_DIFFICULTIES = {"evenly matched"}
+DIFFICULTY_ORDER = ("evenly matched", "overwhelming", "terrifying")
+VERIFIED_DIFFICULTIES = frozenset(DIFFICULTY_ORDER)
+DIFFICULTY_MODES = {"Unrestricted": None, **{f"{label.capitalize()} or easier": label for label in DIFFICULTY_ORDER}}
+LEGACY_DIFFICULTY_MODE = "Existing label and power limits"
 OBSERVATION_VERSION = 2
 SCORE_REWARDS = ("mathom_coins", "gems", "commander_xp", "wood", "stone", "ore", "grain", "gold")
 
@@ -48,12 +51,33 @@ def difficulty_filter_enabled(plan):
     return plan.get("safety", {}).get("difficulty_filter_enabled", True)
 
 
+def encounter_mode(plan, commander=None):
+    safety = plan.get("safety", {})
+    default = safety.get("difficulty_mode", LEGACY_DIFFICULTY_MODE if difficulty_filter_enabled(plan) else "Unrestricted")
+    if commander is None:
+        return default
+    name = normalized(commander)
+    rule = next((row for row in plan.get("sweep", []) if normalized(row["commander"]) == name), {})
+    return rule.get("difficulty_mode", default)
+
+
+def global_mob_levels(plan):
+    auto = plan.get("selection", {}).get("auto", {})
+    safety = plan.get("safety", {})
+    return {row_key: safety[setting] if setting in safety else auto.get(row_key, default)
+            for row_key, setting, default in (("min_level", "min_mob_level", 1),
+                                             ("max_level", "max_mob_level", 99))}
+
+
 def encounter_allowed(plan, commander, difficulty):
-    if not difficulty_filter_enabled(plan):
+    mode = encounter_mode(plan, commander)
+    if mode == "Unrestricted":
         return True
     if difficulty not in VERIFIED_DIFFICULTIES:
         return False
-    default = plan.get("safety", {}).get("allowed_difficulties", VERIFIED_DIFFICULTIES)
+    if mode in DIFFICULTY_MODES:
+        return DIFFICULTY_ORDER.index(difficulty) <= DIFFICULTY_ORDER.index(DIFFICULTY_MODES[mode])
+    default = plan.get("safety", {}).get("allowed_difficulties", ("evenly matched",))
     name = normalized(commander)
     rule = next((row for row in reversed(plan.get("sweep", [])) if normalized(row["commander"]) == name), {})
     return difficulty in {normalized(label) for label in rule.get("allowed_difficulties", default)}
@@ -71,6 +95,9 @@ def check_policy(plan, check_sweep_rule):
     if "session_id" in plan:
         text(plan["session_id"], "session_id")
     selection = plan.get("selection", {})
+    safety = plan.get("safety", {})
+    if not isinstance(safety, dict):
+        raise ValueError("safety must be an object")
     fields(selection, {"mode", "include", "exclude", "auto_fill", "auto", "max_concurrent", "max_total_commanders"}, "selection")
     mode = selection.get("mode", "specified")
     if mode not in ("specified", "auto"):
@@ -100,12 +127,10 @@ def check_policy(plan, check_sweep_rule):
         fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "min_troops", "max_march_minutes", "avoid"}, "selection.auto")
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
-        safety = plan.get("safety", {})
         current_army = {"max_defender_power", "min_power_percent_of_defender", "allowed_difficulties"}
-        if not difficulty_filter_enabled(plan):
+        if encounter_mode(plan) != LEGACY_DIFFICULTY_MODE:
             current_army.clear()
-        if (not isinstance(safety, dict)
-                or not (required <= safety.keys() or (current_army <= safety.keys() and "min_troops" in auto))):
+        if not (required <= safety.keys() or (current_army <= safety.keys() and "min_troops" in auto)):
             raise ValueError("auto_fill requires exact historical risk limits or current troop, difficulty and power limits")
     elif "auto" in selection:
         raise ValueError("selection.auto requires auto_fill")
@@ -115,9 +140,11 @@ def check_policy(plan, check_sweep_rule):
     sweep = plan.get("sweep", [])
     names = [normalized(row["commander"]) for row in sweep]
     for row, name in zip(sweep, names):
+        if "difficulty_mode" in row and row["difficulty_mode"] not in (*DIFFICULTY_MODES, LEGACY_DIFFICULTY_MODE):
+            raise ValueError(f"Invalid difficulty mode for {row['commander']}")
+        if names.count(name) > 1:
+            raise ValueError(f"Ambiguous difficulty override or roster entry for {row['commander']}")
         if "allowed_difficulties" in row:
-            if names.count(name) > 1:
-                raise ValueError(f"Ambiguous difficulty override for {row['commander']}")
             validate_difficulties(row["allowed_difficulties"], "sweep.allowed_difficulties")
 
     caps = plan.get("caps", {})
@@ -131,11 +158,22 @@ def check_policy(plan, check_sweep_rule):
     if not isinstance(stop_on_outcomes, list) or any(outcome not in OUTCOMES for outcome in stop_on_outcomes):
         raise ValueError("stop_on_outcomes must list victory, defeat, or draw")
 
-    safety = plan.get("safety", {})
     fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
                     "max_session_losses", "max_defender_power", "min_power_percent_of_defender",
-                    "allowed_difficulties", "difficulty_filter_enabled"}, "safety")
+                    "allowed_difficulties", "difficulty_filter_enabled", "difficulty_mode",
+                    "min_mob_level", "max_mob_level"}, "safety")
     enabled(difficulty_filter_enabled(plan), "difficulty_filter_enabled")
+    if "difficulty_mode" in safety and safety["difficulty_mode"] not in (*DIFFICULTY_MODES, LEGACY_DIFFICULTY_MODE):
+        raise ValueError("Invalid global difficulty mode")
+    for key in ("min_mob_level", "max_mob_level"):
+        if key in safety:
+            integer(safety[key], 1, 99, key)
+    levels = global_mob_levels(plan)
+    if levels["min_level"] > levels["max_level"]:
+        raise ValueError("Global minimum mob level exceeds the maximum")
+    for row in sweep:
+        if row.get("min_level", levels["min_level"]) > row.get("max_level", levels["max_level"]):
+            raise ValueError(f"Invalid mob level range for {row['commander']}")
     for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
                          ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000),
                          ("max_defender_power", 1_000_000_000)):
@@ -143,8 +181,8 @@ def check_policy(plan, check_sweep_rule):
             integer(safety[key], 1 if key == "min_verified_battles" else 0, maximum, key)
     if "min_power_percent_of_defender" in safety:
         integer(safety["min_power_percent_of_defender"], 100, 1_000, "min_power_percent_of_defender")
-    if (safety and difficulty_filter_enabled(plan)) or "allowed_difficulties" in safety:
-        allowed = safety.get("allowed_difficulties")
+    if "allowed_difficulties" in safety:
+        allowed = safety["allowed_difficulties"]
         if not isinstance(allowed, list) or not allowed:
             raise ValueError("safety requires allowed_difficulties")
         validate_difficulties(allowed, "safety.allowed_difficulties")

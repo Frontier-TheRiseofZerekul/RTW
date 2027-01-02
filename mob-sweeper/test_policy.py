@@ -4,7 +4,8 @@ import unittest
 from control import validate_plan
 from maintenance import (allocate_troops, apothecary_due, choose_healing, choose_training, due_training_slot,
                          reconcile_training, troop_override, troop_policy)
-from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, encounter_allowed, historical_gate, metrics,
+from policy import (OBSERVATION_VERSION, available_commands, comparable_reports, encounter_allowed, global_mob_levels,
+                    historical_gate, metrics,
                     occupied, outbound_marches, record_metrics, reward_rates, reward_totals, roster_status,
                     supported_win_floor, target_score)
 
@@ -92,6 +93,30 @@ class CommanderPolicyTests(unittest.TestCase):
                            "sweep": [{"commander": "Balín", "allowed_difficulties": []}, {"commander": "Balin"}]})
         with self.assertRaises(ValueError):
             validate_plan({"safety": {"allowed_difficulties": []}})
+
+    def test_native_difficulty_threshold_and_commander_override(self):
+        plan = validate_plan({
+            "safety": {"difficulty_mode": "Overwhelming or easier"},
+            "sweep": [{"commander": "Balin", "difficulty_mode": "Unrestricted"},
+                      {"commander": "Isildur", "difficulty_mode": "Evenly matched or easier"},
+                      {"commander": "Dain", "difficulty_mode": "Terrifying or easier"}],
+        })
+        labels = ("evenly matched", "overwhelming", "terrifying", None)
+        for name, expected in {"Gandalf": (True, True, False, False), "Balin": (True,) * 4,
+                               "Isildur": (True, False, False, False),
+                               "Dain": (True, True, True, False)}.items():
+            with self.subTest(commander=name):
+                self.assertEqual(tuple(encounter_allowed(plan, name, label) for label in labels), expected)
+        self.assertFalse(encounter_allowed(validate_plan({}), "Dain", "terrifying"))
+        with self.assertRaisesRegex(ValueError, "Invalid difficulty mode"):
+            validate_plan({"sweep": [{"commander": "Dain", "difficulty_mode": "Unverified label"}]})
+
+    def test_native_level_range_can_be_used_independently_and_inherited_by_either_bound(self):
+        settings = {"min_mob_level": 40, "max_mob_level": 45}
+        plan = validate_plan({"safety": settings, "sweep": [{"commander": "Dain", "min_level": 45}]})
+        self.assertEqual(global_mob_levels(plan), {"min_level": 40, "max_level": 45})
+        with self.assertRaisesRegex(ValueError, "Invalid mob level range"):
+            validate_plan({"safety": settings, "sweep": [{"commander": "Dain", "max_level": 39}]})
 
     def test_ambiguous_march_does_not_release_capacity(self):
         active = [{**BATTLE, "coordinates": [5, 6]}]
