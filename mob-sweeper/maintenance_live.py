@@ -614,7 +614,9 @@ class GameMaintenance:
         return observed
 
     def owned_recall_receipt(self, intent):
-        if self.recall_intent != intent or intent.get("payment") is not None:
+        # The journal can add a receipt backoff while the original offer remains open.
+        action = {key: value for key, value in intent.items() if key not in ("receipt_misses", "receipt_retry_at")}
+        if self.recall_intent != action or intent.get("payment") is not None:
             return None
 
         accepted = None

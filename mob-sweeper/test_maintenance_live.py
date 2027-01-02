@@ -266,6 +266,12 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.tap.assert_not_called()
 
     def test_owned_recall_records_the_intent_before_one_use_and_reconciles_the_timer(self):
+        self.exercise_owned_recall(miss_first_receipt=False)
+
+    def test_owned_recall_reconciles_after_a_durable_receipt_retry_without_repeating_use(self):
+        self.exercise_owned_recall(miss_first_receipt=True)
+
+    def exercise_owned_recall(self, *, miss_first_receipt):
         self.plan["selection"] = {"include": ["Balin"]}
         self.plan["recall_speedups"] = {"enabled": True, "instant": True, "gems_enabled": True}
         self.scene("focused return")
@@ -287,7 +293,7 @@ class MaintenanceReplay(unittest.TestCase):
                 intent = read_object(self.path, {})["pending"]
                 self.assertEqual((intent["commander"], intent["origin"], intent["owned_before"]), ("Balin", route["origin"], 9))
                 self.assertEqual((point, verified_frame), ((8, 6), "item offer"))
-                self.scene("after use")
+                self.scene("receipt not yet readable" if miss_first_receipt else "after use")
             else:
                 self.assertEqual((point, verified_frame), ((9, 7), "focused return"))
                 self.scene("item offer")
@@ -295,6 +301,15 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.tap.side_effect = tap
         result = self.flow.step("recall_speedup", self.plan, "rev", self.driver, lambda: None,
                                 subject="balin", roster=roster)
+        if miss_first_receipt:
+            self.assertEqual(result, "pending maintenance has no exact receipt")
+            self.assertEqual(self.flow.pending["receipt_misses"], 1)
+            self.clock = self.flow.pending["receipt_retry_at"]
+            self.scene("after use")
+            reopened = self.journal()
+            self.assertIsNone(self.driver.owned_recall_receipt({**reopened.pending, "origin": [563, 942]}))
+            result = reopened.reconcile(self.driver)
+            self.flow = reopened
         self.assertEqual(result, "maintenance verified")
         self.assertEqual(self.flow.totals("fixture")["recall_speedups"], 1)
         self.assertEqual(self.flow.totals("fixture")["recall_gems"], 0)
