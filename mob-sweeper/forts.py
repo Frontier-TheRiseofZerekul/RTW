@@ -1,6 +1,7 @@
 """Choose and reconcile commander transfers using verified native fort observations."""
 
 from dataclasses import dataclass
+from math import isfinite
 import re
 from uuid import uuid4
 
@@ -252,6 +253,37 @@ class FortTransferJournal:
     def holds(self, commander):
         return any(normalized(row["commander"]) == normalized(commander) for row in self.active())
 
+    @staticmethod
+    def verified_station(row):
+        receipt = row.get("stationed_receipt")
+        if row["state"] != "stationed" or not isinstance(receipt, dict):
+            return False
+        seen, attempted = receipt.get("observed_at"), row["attempted_at"]
+        destination = row["destination"]
+        remaining = receipt.get("remaining_seconds")
+        return (receipt.get("evidence") == "native stationed fort roster"
+                and (remaining is None or type(remaining) is int and remaining == 0)
+                and type(seen) in (float, int) and isfinite(seen)
+                and type(attempted) in (float, int) and attempted <= seen
+                and isinstance(destination, list) and len(destination) == 2
+                and all(type(axis) is int for axis in destination))
+
+    def stations(self):
+        """Return only current positive garrison proof. A newer uncertain Move supersedes it."""
+        latest = {}
+        for row in self.orders():
+            if row["state"] != "not_invoked":
+                latest[normalized(row["commander"])] = row
+        return {name: row for name, row in latest.items() if self.verified_station(row)}
+
+    def station(self, commander, *, order_id=None):
+        name = normalized(commander)
+        if order_id is None:
+            return self.stations().get(name)
+        matches = [row for row in self.orders() if row["id"] == order_id
+                   and normalized(row["commander"]) == name and self.verified_station(row)]
+        return matches[0] if len(matches) == 1 else None
+
     def reserved_stamina(self, session_id):
         return sum(row["stamina_cost"] for row in self.orders()
                    if row["session_id"] == session_id and row["state"] != "not_invoked")
@@ -264,7 +296,9 @@ class FortTransferJournal:
         self._save([row | updates[row["id"]] if row["id"] in updates else row for row in self._orders])
 
     def begin(self, transfer, fort, quote, session_id, now, *, frame_id=None):
+        station = self.station(transfer.commander)
         if (transfer.binding != self.binding or fort.binding != self.binding or fort.revision != transfer.revision
+                or (station is not None and transfer.destination == tuple(station["destination"]))
                 or not fort.observed_at <= now or fort.base != transfer.destination
                 or fort.access not in ("owned", "authorized") or transfer.origin == transfer.destination
                 or type(fort.available_slots) is not int

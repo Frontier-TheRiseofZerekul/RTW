@@ -647,6 +647,126 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_fort_transfer_receipts(self.bot.last_im)
         driver.observations.assert_called_once()
 
+    def station_for_sweep(self, commander="Isildur", base=(501, 1013), *, origin=FIXTURE_HOME, arrival=True):
+        from forts import Fort, FortMoveQuote, Transfer, TransferObservation
+
+        journal = self.bot.fort_transfers
+        binding, revision = tuple(self.bot.binding), self.bot.revision
+        fort = Fort(base, "owned", 2, self.now, revision, binding)
+        transfer = Transfer(commander, origin, base, revision, binding)
+        attempt = journal.begin(transfer, fort, FortMoveQuote(s.FORT_MOVE_CONFIRM, 90, 20, 150),
+                                self.bot.plan.get("session_id"), self.now)
+        if arrival:
+            self.now += 1
+            self.assertTrue(journal.observe(TransferObservation(
+                commander, origin, base, "traveling", 89, self.now, binding,
+                "native commander transfer route"), self.now, 2, frame_id=1))
+            self.now += 89
+            self.assertTrue(journal.observe(TransferObservation(
+                commander, origin, base, "stationed", None, self.now, binding,
+                "native stationed fort roster"), self.now, 2, frame_id=2))
+        return attempt
+
+    def setup_fort_sweep(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "fort", "local_search_radius": 40,
+                                   "forts": {"enabled": True}})
+        self.bot.reload()
+        self.bot.local_home, self.bot.local_owner = FIXTURE_HOME, "Owner"
+
+    def test_local_restart_uses_fresh_stationed_search_and_sends_from_that_base(self):
+        self.setup_fort_sweep()
+        station_id = self.station_for_sweep()
+        self.bot = self.make_bot()
+        fort = (501, 1013)
+        panel = (45, fort, 2, 4)
+        self.device.frame = panel
+        self.reader.screen = lambda frame, **kwargs: "search" if frame == panel else frame
+        self.reader.panel = lambda frame: panel if frame == panel else (None,) * 4
+        self.bot.go_anchor = Mock(return_value=False)
+        self.bot.run_continuous = Mock(return_value=0)
+
+        self.assertEqual(self.bot.run_local("Owner", FIXTURE_HOME), 0)
+        self.bot.go_anchor.assert_not_called()
+        self.assertEqual(self.bot.probe("current", 45), (45, 4))
+        self.assertEqual(self.bot.search_result, panel)
+        self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME)
+        self.assertFalse(self.bot.local_scope_allows((502, 1013)))
+        self.device.frame = "armies"
+        self.now += 1
+        self.assertEqual(self.commit(), "pending")
+        order = self.journal()["pending"]
+        self.assertEqual((order["home"], order["fort_station_id"], order["settlement"]),
+                         (list(fort), station_id, list(FIXTURE_HOME)))
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_fort_sweep_restarts_and_recalls_on_its_exact_reverse_route(self):
+        self.setup_fort_sweep()
+        station_id = self.station_for_sweep()
+        fort = (501, 1013)
+        self.now += 4
+        order = {"commander": "Isildur", "attempted_at": self.now - 2, "home": list(fort),
+                 "settlement": list(FIXTURE_HOME), "fort_station_id": station_id,
+                 "coordinates": [506, 1014], "binding": self.bot.binding, "session_id": "fort",
+                 "eta_at": self.now + 60, "march_seconds": 60}
+        self.bot.save_journal(None, [], marches=[order])
+        self.bot = self.make_bot()
+        self.bot.run_continuous = Mock(return_value=0)
+        self.bot.go_anchor = Mock(return_value=False)
+        self.assertEqual(self.bot.run_local("Owner", FIXTURE_HOME), 0)
+        self.bot.go_anchor.assert_not_called()
+        self.assertEqual(self.bot.current_return_routes(), {})
+        finished = {**order, "eta_at": self.now, "report_checked_at": self.now}
+        self.bot.save_journal(None, [finished], marches=[])
+        self.assertEqual(self.bot.current_return_routes(), {
+            "isildur": {"origin": [506, 1014], "destination": list(fort)}})
+        self.assertFalse(self.bot.sweep_order_matches_base({**finished, "fort_station_id": "other"}, FIXTURE_HOME))
+        self.assertFalse(self.bot.sweep_order_matches_base({**finished, "home": [1, 2]}, FIXTURE_HOME))
+        self.assertFalse(self.bot.sweep_order_matches_base({**finished, "commander": "Balin"}, FIXTURE_HOME))
+
+    def test_stationed_and_unknown_armies_are_kept_out_of_settlement_sweep_and_refill(self):
+        self.setup_fort_sweep()
+        work = self.bot.plan | {"sweep": [*PLAN["sweep"], {**PLAN["sweep"][0], "commander": "Balin"}]}
+        s.write_json("plan.json", work)
+        self.bot.reload()
+        fort = (501, 1013)
+        self.station_for_sweep()
+        self.device.frame = "map"
+        self.reader.march_rail = Mock(return_value=())
+        self.bot.shot()
+        self.assertEqual(self.bot.ready_fort_sweep_bases(), [fort])
+        self.assertNotIn("isildur", self.bot.maintenance_roster()["named"])
+        self.assertEqual(self.bot.check_sweep_row(ROW, MOB)[1], "commander is stationed at another base")
+        self.assertEqual(self.bot.check_sweep_row({**ROW, "name": "Balin"}, MOB)[1], "")
+        self.station_for_sweep(base=(502, 1014), origin=fort, arrival=False)
+        self.bot.fort_transfers.expire(self.now + 1000)
+        self.assertEqual(self.bot.ready_fort_sweep_bases(), [])
+        self.assertIsNone(self.bot.requalifiable_order("Isildur"))
+        self.assertEqual(self.bot.check_sweep_row(ROW, MOB)[1], "commander fort transfer unresolved")
+        self.assertEqual(self.bot.check_sweep_row({**ROW, "name": "Balin"}, MOB)[1], "")
+        self.assertEqual(self.device.taps, [])
+
+    def test_draw_holds_only_the_stationed_army_and_its_target(self):
+        self.setup_fort_sweep()
+        station = self.station_for_sweep()
+        fort = (501, 1013)
+        target = (506, 1014)
+        self.now += 50
+        order = {"commander": "Isildur", "attempted_at": self.now - 30,
+                 "home": list(fort), "fort_station_id": station, "settlement": list(FIXTURE_HOME),
+                 "coordinates": list(target), "binding": self.bot.binding, "session_id": "fort",
+                 "eta_at": self.now, "march_seconds": 30, "shortcut_portrait": [50] * 75}
+        self.bot.save_journal(None, [], marches=[order])
+        self.device.frame = "map"
+        self.bot.shot()
+        self.reader.march_rail_matches = Mock(return_value={order["attempted_at"]: (527, 90)})
+        self.reader.march_rail_activity = Mock(return_value=((527, 90, "draw"),))
+        self.bot.observe_march_rail_due()
+        self.assertEqual(self.journal()["marches"][0]["engaged_until"], self.now + 90)
+        self.assertEqual(self.bot.ready_fort_sweep_bases(), [])
+        self.assertEqual(self.bot.current_return_routes(), {})
+        self.assertTrue(s.occupied(self.journal()["marches"], coordinates=target))
+        self.assertEqual(self.device.taps, [])
+
     def test_final_fort_move_refuses_stale_or_wrong_identity_and_keeps_ambiguous_submission_local(self):
         from dataclasses import replace
         from forts import Fort, FortMoveOrigin, FortMoveQuote

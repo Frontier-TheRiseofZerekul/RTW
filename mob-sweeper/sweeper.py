@@ -2447,6 +2447,8 @@ class Sweeper:
         self.recall_offer_checks = set()
         self.fort_catalog = None
         self.fort_map_base = None
+        self.sweep_fort_base = None
+        self.fort_search_retry = {}
         try:
             self.prior_fort_report = read_object(P("report.json"), {})
         except (OSError, ValueError):
@@ -2978,6 +2980,8 @@ class Sweeper:
                           "transfer_reason": (None if self.fort_transfer_driver else
                                               "native named origin and post-Move route/arrival reader unavailable"),
                           "active_transfers": self.fort_transfers.active(),
+                          "stationed": self.fort_transfers.stations(),
+                          "sweep_base": self.sweep_fort_base,
                           "recent_transfers": self.fort_transfers.orders()[-20:],
                           "reserved_stamina": self.fort_transfers.reserved_stamina(session_id)},
                 "requested_concurrency": requested_concurrency,
@@ -3572,6 +3576,9 @@ class Sweeper:
         def in_scope(point):
             return point is not None and (point[0] - home[0]) ** 2 + (point[1] - home[1]) ** 2 <= radius ** 2
 
+        if not in_scope(origin) and self.accept_fort_sweep_panel(frame):
+            self.home_coordinates = home
+            return panel
         if reanchor and actual_level is not None and origin is not None and not in_scope(origin):
             self.log(f"Native Mobs search is at {origin}; returning to the configured settlement at {home}")
             with self.watch_screen("reanchor out-of-scope local search", 16, independent=True):
@@ -3708,7 +3715,8 @@ class Sweeper:
                         return None
                     surface = self.last_im
                     self.fort_map_base = None
-                lv = self.open_search(top, frame=surface)
+                lv = (self.open_search(top, frame=surface, expected_origin=self.sweep_fort_base)
+                      if self.sweep_fort_base is not None else self.open_search(top, frame=surface))
         elif a == "home":
             lv = self.open_home_search(top)
         else:
@@ -3720,6 +3728,9 @@ class Sweeper:
                                         else "search upper bound could not be set within the plan")
             return None
         _, origin, _, _ = self.r.panel(self.last_im)
+        if self.sweep_fort_base is not None and origin != self.sweep_fort_base:
+            self.search_probe_reason = f"native search did not confirm the stationed fort at {self.sweep_fort_base}"
+            return None
         if self.local_home is not None and origin is not None and not self.local_scope_allows(origin):
             self.log(f"Search origin {origin} is outside the local radius; returning to verified home {self.local_home}")
             frame = self.leave_known_screen(self.last_im)
@@ -3776,7 +3787,8 @@ class Sweeper:
         """Try a distinct nearby Mobs origin after a verified query yields no usable candidates."""
         now = self.now()
         frame = self.last_im
-        if self.local_home is None or now < self.next_local_empty_recovery or not self.is_current_frame(frame):
+        if (self.local_home is None or self.sweep_fort_base is not None
+                or now < self.next_local_empty_recovery or not self.is_current_frame(frame)):
             return None
         if exhausted_origin is not None and self.search_scene(frame) == "map":
             if self.open_search(upper, frame=frame) is None:
@@ -3849,7 +3861,87 @@ class Sweeper:
         self.log(f"Empty-search recovery: trying nearby verified origin {nearby}")
         return self.probe("current", upper)
 
+    def set_sweep_fort_base(self, base):
+        if self.sweep_fort_base != base:
+            self.sweep_fort_base = base
+            self.anchor, self.top_seen, self.workflow_search_result = None, 0, None
+
+    def ready_fort_sweep_bases(self):
+        settings = self.plan.get("forts", {})
+        if self.local_home is None or not settings.get("enabled"):
+            return []
+        reserved = self.commander_reservations()
+        excluded = set(configured_coordinates(settings.get("excluded", []), "forts.excluded"))
+        preferred = configured_coordinates(settings.get("preferred", []), "forts.preferred")
+        bases = {tuple(order["destination"]) for name, order in self.fort_transfers.stations().items()
+                 if not roster_status(self.plan, reserved, name)
+                 and not occupied(self.journal["marches"], commander=name)
+                 and tuple(order["destination"]) not in excluded
+                 and self.monotonic() >= self.fort_search_retry.get(tuple(order["destination"]), 0)}
+        return [base for base in preferred if base in bases] + sorted(bases - set(preferred))
+
+    def accept_fort_sweep_panel(self, frame, *, bases=None):
+        """Bind a fresh native cursor to an eligible durable garrison."""
+        if (not self.is_current_frame(frame) or not self.has_fresh_frame()
+                or self.search_scene(frame) != "search" or self.r.army_order_footer_visible(frame)):
+            return False
+        level, origin, _, _ = self.r.panel(frame)
+        if level is None or origin not in (self.ready_fort_sweep_bases() if bases is None else bases):
+            return False
+        self.set_sweep_fort_base(origin)
+        return True
+
+    def open_stationed_fort_search(self, base, upper, frame):
+        """Use the existing owned-land navigation once to reach a known garrison."""
+        page = frame
+        if not self.r.land_overview_title(page):
+            surface = self.to_map()
+            if not self.is_current_frame(surface) or not self.r.world_map_menu_visible(surface):
+                return False
+            entry = self.r.land_overview_entry(surface)
+            if entry is None:
+                return False
+            self.tap(entry, verified_frame=surface)
+            page = self.wait_for(self.r.land_overview_title, limit=4)
+        if not self.is_current_frame(page):
+            return False
+        surface = self.focus_owned_fort(page, base)
+        if not self.is_current_frame(surface) or self.open_search(upper, frame=surface, expected_origin=base) is None:
+            return False
+        return self.accept_fort_sweep_panel(self.last_im, bases=(base,))
+
+    def choose_sweep_base(self, upper):
+        bases = self.ready_fort_sweep_bases()
+        if bases:
+            frame = self.last_im if self.has_fresh_frame() else self.shot()
+            if self.accept_fort_sweep_panel(frame, bases=bases):
+                return
+            base = bases[0]
+            try:
+                with self.watch_screen("resume stationed fort search", 18):
+                    if self.open_stationed_fort_search(base, upper, frame):
+                        return
+            except ScreenStalled as error:
+                self.log(str(error))
+            self.fort_search_retry[base] = self.monotonic() + SEARCH_RETRY_SECONDS
+            self.log(f"Fort {base}: exact native search could not be opened; trying other bases")
+        self.set_sweep_fort_base(None)
+
+    def sweep_order_matches_base(self, order, settlement):
+        if order["binding"] != self.binding:
+            return False
+        station_id = order.get("fort_station_id")
+        if station_id is None:
+            return order.get("home") == list(settlement)
+        if order.get("settlement") != list(settlement):
+            return False
+        station = self.fort_transfers.station(order["commander"], order_id=station_id)
+        return bool(station and order.get("home") == station["destination"]
+                    and station["stationed_receipt"]["observed_at"] <= order["attempted_at"])
+
     def local_scope_allows(self, origin):
+        if self.sweep_fort_base is not None:
+            return origin == self.sweep_fort_base
         if origin is None:
             return False
         if self.local_home is None:
@@ -4149,7 +4241,8 @@ class Sweeper:
         examined_scopes = set()
         tried_lower_scope = False
         compare_limit = max(1, int(self.cfg["spots_to_compare"]))
-        spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
+        spots = (["current"] if self.sweep_fort_base is not None else
+                 [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry])
         spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
         queue = [(anchor, top) for anchor in spots]
@@ -4458,6 +4551,17 @@ class Sweeper:
         c["waiting_for"] = why
         return rule, why
 
+    def check_sweep_row(self, row, mob):
+        """Offer each army only targets from its own verified search base."""
+        name = row["name"]
+        station = self.fort_transfers.station(name)
+        base = tuple(station["destination"]) if station else None
+        if self.fort_transfers.holds(name):
+            return None, "commander fort transfer unresolved"
+        if base != self.sweep_fort_base:
+            return None, "commander is stationed at another base" if station else "commander is not stationed at this fort"
+        return self.check_row(row, mob)
+
     def try_send(self, mob):
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
@@ -4522,6 +4626,8 @@ class Sweeper:
                 break
             seen_pages.add(signature)
             def recent_travel(row):
+                if self.sweep_fort_base is not None:
+                    return float("inf")
                 seconds, seen = self.travel_observations.get((normalized(row["name"]), x, y), (float("inf"), 0))
                 return seconds if self.now() - seen < 300 else float("inf")
 
@@ -4534,7 +4640,7 @@ class Sweeper:
                             if normalized(visible_row["name"]) == name), None)
                 if row is None:
                     continue
-                rule, why = self.check_row(row, mob)
+                rule, why = self.check_sweep_row(row, mob)
                 if (why == "current troop count unreadable"
                         and row["y"] + TROOP_COUNT_MAX_OFFSET > ARMY_READER_BOTTOM):
                     clipped_counts.add(name)
@@ -4582,7 +4688,8 @@ class Sweeper:
                     self.cmd[rule["commander"]]["waiting_for"] = "march exceeds configured travel time"
                     self.log(f"Sweep skipped for {rule['commander']}: displayed travel {secs}s exceeds {travel_limit}s")
                 else:
-                    self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
+                    if self.sweep_fort_base is None:
+                        self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
                     power = self.r.target_power(im)
                     if defense_limit is not None and type(power) is int and power > defense_limit:
                         self.log(f"Sweep skipped at {mob[1]}: defender power {power:,} exceeds {defense_limit:,}")
@@ -4960,7 +5067,7 @@ class Sweeper:
             self.log("Dispatch skipped: highlighted commander could not be matched")
             return "error"
         row = selected[0]
-        rule, reason = self.check_row(row, mob)
+        rule, reason = self.check_sweep_row(row, mob)
         if rule is not None and not reason and self.refill_due_before_sweep(commander):
             return self.qualify_refill(commander) or "skip"
         ok, seconds, cost = self.r.order(im)
@@ -5032,13 +5139,15 @@ class Sweeper:
         self.badge_before_send = None
         pre_march_portraits = self.march_rail_before_send
         self.march_rail_before_send = None
+        station = self.fort_transfers.station(commander)
+        return_base = tuple(station["destination"]) if station else self.home_coordinates
         intent = {"binding": self.binding, "plan_revision": self.revision, "plan_id": self.plan.get("plan_id"),
                   "commander": row["name"], "coordinates": list(coordinates), "level": level,
                   "mob": name, "stamina": row["stamina"], "cost": cost, "power": row["power"],
                   "march_seconds": seconds, "attempted_at": self.now(), "session_id": session_id,
                   "commander_level": row.get("level"), "troop_count": row.get("troop_count"),
                   "defender_power": defender_power,
-                  "home": list(self.home_coordinates) if self.home_coordinates is not None else None,
+                  "home": list(return_base) if return_base is not None else None,
                   "report_badge_before": badge[0] if badge and self.now() - badge[1] <= 30 else None,
                   "pre_march_portraits": pre_march_portraits,
                   "observation_version": OBSERVATION_VERSION, "difficulty": difficulty,
@@ -5047,6 +5156,8 @@ class Sweeper:
                   "difficulty_status": "disputed" if banner_disputed else "unreadable" if difficulty is None else "read",
                   "requires_exact_losses": "max_session_losses" in self.plan.get("safety", {}),
                   "loss_reservation": self.plan.get("safety", {}).get("max_losses_per_battle", 0)}
+        if station:
+            intent.update(fort_station_id=station["id"], settlement=list(self.local_home))
         self.save_journal(intent, self.journal["receipts"], sessions, marches=remaining_marches)
         try:
             self.input(self.d.tap, *SEND, ready=ready, mutation=True, verified_frame=im, dispatch_order=intent)
@@ -5074,7 +5185,8 @@ class Sweeper:
         """Give a changed army its native refill check without delaying other ready armies."""
         session = self.plan.get("session_id")
         key = normalized(commander)
-        if (self.once or not session or not native_refill_enabled(self.plan, commander)
+        if (self.once or not session or self.fort_transfers.station(commander)
+                or not native_refill_enabled(self.plan, commander)
                 or "refill" not in self.maintenance_kinds()[0]
                 or self.maintenance.unresolved_for("refill", key)):
             return False
@@ -5087,7 +5199,7 @@ class Sweeper:
         session_id = self.plan.get("session_id")
         if (self.once or not session_id or not self.maintenance_driver or "refill" not in self.maintenance_driver.kinds
                 or roster_status(self.plan, self.commander_reservations(), commander)
-                or self.refill_has_active_march(commander)):
+                or self.fort_transfers.station(commander) or self.refill_has_active_march(commander)):
             return "skip"
         key = normalized(commander)
         entry = self.maintenance.next_check(session_id, self.revision, "refill", key)
@@ -5527,8 +5639,9 @@ class Sweeper:
             verified.update(normalized(row["commander"]) for row in self.journal["marches"]
                             if row.get("session_id") == session_id and not row.get("dispatch_unverified")
                             and self.requalifiable_order(row["commander"]) is row)
-        available = {name for name in included | verified if not roster_status(self.plan, reserved, name)
-                     and not self.refill_has_active_march(name)}
+        stationed = self.fort_transfers.stations()
+        available = {name for name in included | verified if name not in stationed
+                     and not roster_status(self.plan, reserved, name) and not self.refill_has_active_march(name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
     def observe_unqualified_recall_offer(self):
@@ -5587,9 +5700,10 @@ class Sweeper:
                     or roster_status(self.plan, reserved, name)):
                 continue
             returned = order.get("reported_at", order.get("report_checked_at"))
-            travel, home = order.get("march_seconds"), order.get("home")
+            travel = order.get("march_seconds")
             if (type(returned) not in (int, float) or type(travel) is not int
-                    or self.home_coordinates is None or home != list(self.home_coordinates)
+                    or self.home_coordinates is None or not self.sweep_order_matches_base(order, self.home_coordinates)
+                    or self.fort_transfers.holds(name)
                     or not 0 <= now - returned < travel):
                 continue
             returns[name] = order
@@ -6895,7 +7009,10 @@ class Sweeper:
                 self.nap_until_work(15)
             return
 
-        if self.monotonic() < self.empty_search_due_at and not self.wake_for_native_search():
+        if self.local_home is not None:
+            self.choose_sweep_base(max(rule["max_level"] for rule in rules))
+        if (self.sweep_fort_base is None and self.monotonic() < self.empty_search_due_at
+                and not self.wake_for_native_search()):
             if self.observe_forts_when_idle() or self.idle_maintenance():
                 return
             if self.state != EMPTY_SEARCH_STATUS:
@@ -6903,7 +7020,7 @@ class Sweeper:
             self.wait_after_search(max(0, self.empty_search_due_at - self.monotonic()))
             return
 
-        if (not self.once and self.fort_catalog and self.workflow_search_result is None
+        if (not self.once and self.sweep_fort_base is None and self.fort_catalog and self.workflow_search_result is None
                 and self.observe_forts_when_idle(continue_only=True)):
             return
 
@@ -7005,7 +7122,7 @@ class Sweeper:
             status = "search results exhausted without an eligible sweep"
         elif self.search_observed_empty:
             status = EMPTY_SEARCH_STATUS
-            if not self.once and not self.search_remaining:
+            if not self.once and not self.search_remaining and self.sweep_fort_base is None:
                 self.empty_search_due_at = self.monotonic() + SEARCH_RETRY_SECONDS
         else:
             status = "no eligible search verified for this plan"
@@ -7015,6 +7132,9 @@ class Sweeper:
         self.report(status, sweep_block=status)
         if self.once:
             self.finished_once, self.exit_code = True, 1
+        elif self.sweep_fort_base is not None:
+            self.fort_search_retry[self.sweep_fort_base] = self.monotonic() + SEARCH_RETRY_SECONDS
+            self.set_sweep_fort_base(None)
         else:
             local_targets_depleted = (not self.search_remaining and not self.search_issue and not orders_unverified
                                       and (self.search_observed_empty or self.search_observed_results))
@@ -7682,7 +7802,7 @@ class Sweeper:
         if orders:
             session_id = self.plan.get("session_id")
             pending = self.journal["pending"]
-            if (any(order["binding"] != self.binding or order.get("home") != list(home) for order in orders)
+            if (any(not self.sweep_order_matches_base(order, home) for order in orders)
                     or (pending and pending.get("session_id") != session_id)):
                 self.report("existing sweeps belong to a different settlement or have an unresolved dispatch")
                 return 1
