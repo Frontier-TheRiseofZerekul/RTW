@@ -5683,6 +5683,21 @@ class OcrTests(unittest.TestCase):
         tokens.pop(0)
         self.assertIsNone(reader.conscript_status(None))
 
+    def test_conscript_idle_prompt_uses_an_exact_line_and_falls_back_on_partial_text(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.read = Mock(return_value=[("Queue", 99, 642), ("Idle", 174, 691), ("Idle", 393, 691),
+                                         ("Idle", 174, 748), ("Idle", 393, 748)])
+        reader.read_fixed_line = Mock(return_value="Drag any unit to conscript it")
+        reader.find_text = Mock(return_value=None)
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+
+        self.assertTrue(reader.conscript_status(frame)["empty_draft"])
+        reader.find_text.assert_not_called()
+
+        reader.read_fixed_line.return_value = "Drag any unit to conscript"
+        self.assertIsNone(reader.conscript_status(frame)["empty_draft"])
+        reader.find_text.assert_called_once()
+
     def test_conscript_draft_needs_matching_quantity_and_timer_above_a_slider(self):
         reader = s.Reader.__new__(s.Reader)
         queue = [("Queue", 99, 642), ("+50", 139, 679), ("00:00:40", 173, 700),

@@ -1106,8 +1106,13 @@ class Reader:
             if progress_label == 1 and len(times) == 1 and "Idle" not in row and not any(
                     re.fullmatch(r"\+[0-9,]+", label) for label in row):
                 running[position] = {"remaining_seconds": times[0]}
-        empty = self.find_text(im, r"^Drag any unit to conscript it$", (515, 678, 940, 754))
-        draft = self.conscript_draft(im, tokens, positions, slider_anchor) if empty is None else None
+        prompt = "Drag any unit to conscript it"
+        idle_grid = all(label == "idle" for label in idle.values())
+        empty = (idle_grid and isinstance(im, np.ndarray)
+                 and self.read_fixed_line(im, (522, 701, 887, 741), minimum_score=.94) == prompt)
+        if not empty:
+            empty = self.find_text(im, f"^{prompt}$", (515, 678, 940, 754)) is not None
+        draft = None if empty else self.conscript_draft(im, tokens, positions, slider_anchor)
         return {"panel": "conscript", "visible_slots": idle, "running_slots": running,
                 "empty_draft": True if empty else None, "draft": draft}
 
