@@ -416,23 +416,6 @@ class Reader:
                 return x, y
         return None
 
-    def outfit(self, im):
-        """Outfit screen: (slots, command used, command limit). A slot is (row, count, most allowed)."""
-        txt, slots, used, cap = self.read(im, 340, 60, 1300, 360), [], None, None
-        for t, x, y in txt:
-            m = re.search(r"([\d,\.]+)\s*/\s*([\d,\.]+)", t)
-            if not m:
-                continue
-            a, b = self.num(m.group(1)), self.num(m.group(2))
-            while a and b and a > b and a >= 10:  # the unit icon can be read as a leading digit
-                a = int(str(a)[1:])
-            if x > 1000:
-                used, cap = a, b
-            else:
-                row = min(range(3), key=lambda r: abs(y - (114, 214, 315)[r]))
-                slots.append((row, a, b))
-        return sorted(slots), used, cap
-
     def reserves(self, im):
         """Units along the bottom of the Outfit screen: {name: number in reserve}."""
         txt, out = self.read(im, 90, 735, 1290, 800), {}
@@ -1355,8 +1338,7 @@ class Reader:
 
 # ---------------------------------------------------------------- bot
 FRAME = (1280, 720)              # coordinate frame for commands.json
-SLOTS = [(158, 372, 545), (258, 515, 688), (358, 765, 937)]    # outfit sliders: y, left end, right end
-OUTFIT, CONFIRM, CARD_CLOSE = pt(1351, 728), pt(1348, 720), pt(1368, 128)
+OUTFIT = pt(1351, 728)
 ARMY_LIST_TOP, ARMY_LIST_BOTTOM = 107, 815
 
 
@@ -1460,6 +1442,7 @@ class Sweeper:
             if receipt["binding"] == self.binding and receipt["reported_at"] + 1800 > clock():
                 self.used[tuple(receipt["coordinates"])] = receipt["reported_at"] + 1800
         self.cmd, self.sent, self.log_lines = {}, [], []
+        self.outfit_notice_revision = None
         self.idle_since, self.idle_total, self.started = None, 0.0, clock()
         self.stuck, self.state = 0, "starting"
         self.anchor, self.top_seen, self.last_im = None, 0, None
@@ -2690,6 +2673,9 @@ class Sweeper:
         status = roster_status(self.plan, self.commander_reservations(), row["name"])
         if status:
             return None, status
+        if not self.once and any(normalized(job["commander"]) == normalized(row["name"])
+                                 for job in self.plan.get("outfit", ())):
+            return None, "legacy outfit requires verified exact refill"
         pending = self.maintenance.pending
         if (pending and pending["kind"] in ("refill", "recall_speedup")
                 and plain(pending["commander"]) == plain(row["name"])):
@@ -3639,68 +3625,10 @@ class Sweeper:
         self.save_state()
         self.log(f"Found {len(armies)} armies and {len(reserves)} kinds of reserve troops")
 
-    def outfit(self, job):
-        """Set the unit counts of one army as the plan says. Confirms only if every count is right."""
-        want, who = {plain(k): int(v) for k, v in job["units"].items()}, job["commander"]
-        if not self.open_army_screen():
-            return "could not open the army screen"
-        row = next((r for r in self.each_army() if plain(r["name"]) == plain(who)), None)
-        if row is None or not self.tap_army_row(self.last_im, who):
-            return "not in the city"
-        self.wait(2)
-        self.tap(OUTFIT, 4)
-        im = self.shot()
-        slots, _, cap = self.r.outfit(im)
-        head = " ".join(t for t, _, _ in self.r.read(im, 1000, 35, 1300, 75))
-        if plain(who) not in plain(head):
-            return "the wrong army opened; nothing changed"
-        units = {}
-        for i, count, most in slots:             # tapping a count opens a card with the unit's name
-            self.tap(pt((453, 595, 846)[i], (114, 214, 315)[i]), 2)
-            title = self.r.read(self.shot(), 850, 190, 1290, 242)
-            self.tap(CARD_CLOSE, 2)
-            name = " ".join(t for t, _, _ in title)
-            units[plain(re.sub(r"^[IlVⅠ-Ⅴ1|]+\s+", "", name))] = (i, count, most)
-        missing = [k for k in want if k not in units]
-        if missing:
-            return f"not in this army yet, so nothing changed: {', '.join(missing)}. It has {', '.join(units)}"
-        for k in sorted(want, key=lambda k: want[k] - units[k][1]):      # reductions first, to free command
-            i, _, most = units[k]
-            y, a, b = SLOTS[i]
-            for _ in range(5):
-                now = {s[0]: s[1] for s in self.r.outfit(self.shot())[0]}.get(i)
-                if now is None or abs(now - want[k]) <= self.near(want[k]):
-                    break
-                pos = lambda n: pt(a + (b - a) * min(1, n / most), y)
-                self.swipe(pos(now), pos(want[k]), 900)
-                self.wait(1)
-        got, used, cap = self.r.outfit(self.shot())
-        got = {s[0]: s[1] for s in got}
-        final = {k: got.get(units[k][0]) for k in want}
-        if any(v is None or abs(v - want[k]) > self.near(want[k]) for k, v in final.items()):
-            self.to_map()
-            return f"could not reach those counts, so nothing was saved. Got {final}, command {used}/{cap}"
-        self.tap(CONFIRM, 4)
-        self.to_map()
-        return f"done: {final}, command {used}/{cap}"
-
-    @staticmethod
-    def near(n):
-        return max(50, n * 0.03)
-
     def do_outfits(self):
-        pid = str(self.plan.get("plan_id"))
-        done = self.st["outfit"].setdefault(pid, {})
-        for job in self.plan.get("outfit", []):
-            if job["commander"] in done or normalized(job["commander"]) in exclusions(self.plan):
-                continue
-            self.report(f"outfitting {job['commander']}")
-            done[job["commander"]] = res = self.outfit(job)
-            self.log(f"Outfit {job['commander']}: {res}")
-            self.save_state()
-            if self.stop_now():
-                return
-        self.st["outfit"] = {k: v for k, v in list(self.st["outfit"].items())[-5:]}
+        if self.plan.get("outfit") and self.outfit_notice_revision != self.revision:
+            self.log("Legacy outfit jobs were retained but require a verified exact refill adapter")
+            self.outfit_notice_revision = self.revision
 
     # -- main loop
     def maintenance_roster(self):
@@ -3763,7 +3691,7 @@ class Sweeper:
         pending, dispatch = self.maintenance.pending, self.journal["pending"]
         driver = self.maintenance_driver
         adapters = driver.kinds if driver else set()
-        supported = {"sweep", "outfit"} | adapters
+        supported = {"sweep"} | adapters
         configured = {kind: kind in requested for kind in KINDS}
         rules = self.rules()
         selection = self.plan.get("selection", {})
@@ -3780,6 +3708,8 @@ class Sweeper:
             run_block = "Runner stopped or stopping"
         elif mode == "casualty recovery":
             run_block = "Run is limited to casualty recovery"
+        elif mode == "refill survey":
+            run_block = "Run is limited to observing the selected Outfit"
 
         block = run_block
         if not block and dispatch:
@@ -3814,6 +3744,14 @@ class Sweeper:
                 state, reason = "Blocked", "Effective plan is unreadable or invalid"
             elif not enabled:
                 state, reason = "Disabled", "No matching action in the effective plan"
+            elif kind == "outfit":
+                excluded = exclusions(self.plan)
+                subject_status = {job["commander"]: ("Excluded by the effective plan"
+                                  if normalized(job["commander"]) in excluded else "Exact quantity retained in the plan")
+                                  for job in outfit}
+                queued = any(normalized(job["commander"]) not in excluded for job in outfit)
+                state, reason = (("Unavailable", "Legacy outfit writes require verified exact refill") if queued
+                                 else ("No queued job", "Every outfit commander is excluded"))
             elif not available:
                 state = "Unavailable"
                 reason = ("No live maintenance adapter loaded for this run" if driver is None
@@ -3828,18 +3766,6 @@ class Sweeper:
                 state, reason, subject_status = self.maintenance_action_status(kind, schedule, now, pending)
             elif composition_block:
                 state, reason = "Blocked", "The configured troop composition requires verified automatic refill"
-            elif kind == "outfit":
-                done = self.st["outfit"].get(str(self.plan.get("plan_id")), {})
-                excluded = exclusions(self.plan)
-                for job in outfit:
-                    name = job["commander"]
-                    subject_status[name] = ("Excluded by the effective plan" if normalized(name) in excluded
-                                            else f"Last result: {done[name]}" if name in done
-                                            else "Waiting for an exact in-town army check")
-                queued = any(job["commander"] not in done and normalized(job["commander"]) not in excluded
-                             for job in outfit)
-                state, reason = (("Awaiting observation", "A configured outfit job is queued") if queued
-                                 else ("No queued job", "Each outfit job is excluded or already recorded"))
             elif not rules:
                 state, reason = "Blocked", "No sweep commander remains after the plan exclusions"
             elif self.once and requested:
@@ -5014,7 +4940,8 @@ def main(argv=None):
             bot.run_id = os.environ.get("RTA_RUN_ID") or uuid4().hex
             bot.plan, bot.revision = plan, plan_revision(plan)
             bot.run_context = {"checkout": source.get("checkout"), "python": source.get("python"),
-                               "mode": maintenance_once or ("casualty recovery" if recovery_targets else
+                               "mode": maintenance_once or ("refill survey" if args.survey_refill else
+                                                            "casualty recovery" if recovery_targets else
                                                             "one sweep" if args.once else "continuous"),
                                "plan_file": os.path.realpath(args.plan_file or P("plan.json")),
                                "config_file": os.path.realpath(P("config.json")),

@@ -39,9 +39,11 @@ The top of the window shows Mathom coins, gems, and verified sweeps. **Add**, **
 
 **Read open panel** works in the Troops, Apothecary, and Barracks tabs. Open Outfit, Apothecary, Barracks, or Conscript in Android first. The Outfit reader shows the commander, command capacity, and exact counts it can read from visible reserve cards. It marks the list partial. The maintenance readers show occupancy, exact visible draft costs and countdowns, and the separate Conscript queue positions when their labels are readable. In **Activity**, **Read open battle** reads the open summary or its **Total → Overview** casualty chart. With an EXP tooltip open, it checks the labelled gain against the corresponding tile. The inspections use the saved connection settings and leave unsaved edits intact.
 
-The Troops, Apothecary, and Barracks tabs save the same settings used by the headless runner. The experimental Apothecary and Barracks inputs require the explicit continuous-mode flag described below. Refill and return speedups still need their own live adapters. Legacy explicit outfit jobs remain separately available.
+The Troops, Apothecary, and Barracks tabs save the same settings used by the headless runner. The experimental Apothecary and Barracks inputs require the explicit continuous-mode flag described below. Automatic refill, Gold Levy and return speedups still need qualified live write adapters. Legacy outfit jobs retain their requested quantities in the plan. Continuous mode holds those commanders until exact outfit verification is supported.
 
 **Action status** in Activity and `--status` uses the runner's effective plan. It shows each configured action, the availability of its live adapter, and the reason it is blocked or waiting. An inspection due still requires a current game observation and policy check. Earlier receipts and scheduled retries appear separately.
+
+For an observed Outfit survey, `--survey-refill COMMANDER` requires the observer, a separate plan that allows the named commander, and `--maintenance-home OWNER X Y`. It uses the regular runner lock, opens the named Outfit view, and shows the visible reserve cards and command gauge. The troop draft and Confirm control are left untouched throughout the survey.
 
 ## Headless commands
 

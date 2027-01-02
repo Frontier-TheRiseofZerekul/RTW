@@ -2180,6 +2180,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.session()["refill_reservations"], ["isildur"])
         self.assertIsNone(self.journal()["pending"])
 
+    def test_legacy_outfit_keeps_exact_quantity_without_opening_or_saving_a_draft(self):
+        order = {"commander": "Isildur", "units": {"Guardians": 100}}
+        s.write_json("plan.json", {**PLAN, "outfit": [order]})
+        self.bot.reload()
+        self.bot.open_army_screen = Mock(side_effect=AssertionError("legacy Outfit must not be opened"))
+        self.bot.do_outfits()
+        self.bot.do_outfits()
+        _, reason = self.bot.check_row(ROW, MOB)
+        self.assertEqual(reason, "legacy outfit requires verified exact refill")
+        self.assertEqual(s.load_plan()["outfit"], [order])
+        action = self.bot.action_status(set(), {}, self.now, False)["outfit"]
+        self.assertEqual(action["state"], "Unavailable")
+        self.assertFalse(action["supported"])
+        self.assertEqual(self.device.taps, [])
+
     def test_recall_scheduler_uses_latest_bound_return_and_never_the_in_town_roster(self):
         plan = {"session_id": "returning",
                 "selection": {"mode": "auto", "exclude": ["Balin"], "max_total_commanders": None,
