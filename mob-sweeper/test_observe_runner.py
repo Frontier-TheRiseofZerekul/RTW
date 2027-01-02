@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from observe_runner import EligibleIdle, InputTraceReview, LineTail, TraceReview, traced_frame
+from observe_runner import EligibleIdle, InputTraceReview, LineTail, TraceReview, atomic_json, monitor, traced_frame
 from observer_feed import ObserverFeed
 
 
@@ -80,6 +81,43 @@ class ObservationTests(unittest.TestCase):
             self.assertTrue(readiness["verified"])
             (path / capture["image"]).write_bytes(b"file replaced after publication")
             self.assertIsNone(traced_frame(path, scene))
+
+    def test_state_changing_input_ends_readiness_until_fresh_proof(self):
+        elapsed = EligibleIdle()
+        elapsed.observation({"kind": "readiness", "time": 10, "verified": True, "eligible_count": 1, "valid_until": 12})
+        elapsed.observation({"kind": "input", "time": 10.4, "mutation": True})
+        self.assertEqual(elapsed.snapshot(20), {"seconds": 0.4, "eligible_now": False,
+                                                "continuous_without_progress_seconds": None})
+
+    def test_monitor_joins_latest_input_with_both_frames_and_publishes_idle_expiry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feed = ObserverFeed(root / ".tmp" / "observer-feed")
+            output = root / "watcher"
+            output.mkdir()
+            old_input = {"at": 98, "input_id": "old:1", "frame": 1, "action": "tap", "result": "sent"}
+            (root / ".tmp" / "live-inputs.jsonl").write_text(json.dumps(old_input) + "\n", encoding="utf-8")
+            feed.capture(17, np.zeros((180, 320, 3), dtype=np.uint8), at=100, scene="map")
+            feed.event("input", at=101, input_id="new:1", operation="tap", frame=17)
+            feed.capture(18, np.full((180, 320, 3), 128, dtype=np.uint8), at=101.2,
+                         scene="search", after_input="new:1")
+            feed.event("readiness", at=101.25, verified=True, eligible_count=1, valid_until=102.5)
+            self.assertTrue(feed.close())
+            with patch("observe_runner.time.monotonic", side_effect=[10, 10, 10.1, 12]), \
+                 patch("observe_runner.time.time", side_effect=[101.5, 103]), \
+                 patch("observe_runner.time.sleep"), patch("observe_runner.atomic_json", wraps=atomic_json) as publish:
+                monitor(root, output, duration=1, poll=0.1)
+            self.assertEqual(publish.call_count, 2)
+            first = publish.call_args_list[0].args[1]
+            current = json.loads((output / "current.json").read_text(encoding="utf-8"))
+            self.assertTrue(first["performance"]["verified_eligible_idle"]["eligible_now"])
+            self.assertEqual(current["last_input"]["input_id"], "new:1")
+            self.assertEqual(current["input_capture"]["scene"], "map")
+            self.assertEqual(current["first_capture_after_input"]["scene"], "search")
+            self.assertTrue(current["input_capture"]["thumbnail"]["sha256"])
+            self.assertTrue(current["first_capture_after_input"]["thumbnail"]["sha256"])
+            self.assertEqual(current["performance"]["verified_eligible_idle"],
+                             {"seconds": 1.25, "eligible_now": False, "continuous_without_progress_seconds": None})
 
     def test_tail_waits_for_complete_line_and_resets_on_rotation(self):
         with tempfile.TemporaryDirectory() as directory:

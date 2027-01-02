@@ -197,6 +197,11 @@ class EligibleIdle:
                 self.progress_ids.append(identity)
                 if self.start is not None:
                     self.idle_since = at
+        elif kind == "input" and event.get("mutation") is True:
+            # A state-changing input makes the previous readiness proof stale.
+            self.advance(at)
+            self.last_at = at
+            self.start = self.idle_since = None
 
     def advance(self, at):
         if self.start is not None:
@@ -359,6 +364,7 @@ def monitor(root, output, duration, poll):
     findings, activity = deque(maxlen=30), deque(maxlen=80)
     scanner, direct_scanner = TraceReview(), InputTraceReview()
     eligible_idle = EligibleIdle()
+    idle_snapshot = None
     detailed_timing = {}
     capture_index = OrderedDict()
     deadline = time.monotonic() + duration
@@ -380,6 +386,7 @@ def monitor(root, output, duration, poll):
                           "ocr_calls": timing.get("ocr_calls")}
                 stage_times = {key: timing.get(key) for key in ("capture_transport", "capture_decode",
                                                                "screen_observation", "decision_ready_to_input",
+                                                               "screen_observation_timeout", "screen_phases",
                                                                "inter_input", "ocr_seconds")}
                 print("STATUS", json.dumps(report), flush=True)
                 changed = True
@@ -458,8 +465,12 @@ def monitor(root, output, duration, poll):
                 print("FINDING", json.dumps(issue), flush=True)
             changed = True
 
-        if changed:
-            last_input = direct_scanner.last or scanner.last_action
+        next_idle_snapshot = eligible_idle.snapshot(time.time())
+        if changed or next_idle_snapshot != idle_snapshot:
+            idle_snapshot = next_idle_snapshot
+            last_input = direct_scanner.last
+            if scanner.last_action and (not last_input or scanner.last_action["time"] > last_input["at"]):
+                last_input = scanner.last_action
             frame_id = last_input.get("frame_id", last_input.get("frame")) if last_input else None
             input_at = last_input.get("at", last_input.get("time")) if last_input else None
             input_id = last_input.get("input_id") if last_input else None
@@ -480,7 +491,7 @@ def monitor(root, output, duration, poll):
                                                                    "traced_inter_input": summarize_times(direct_scanner.input_gaps),
                                                                    "traced_dispatch_ms": {action: summarize_times(times)
                                                                                           for action, times in direct_scanner.dispatch.items()},
-                                                                   "verified_eligible_idle": eligible_idle.snapshot(time.time()),
+                                                                   "verified_eligible_idle": idle_snapshot,
                                                                    "traced_stages": {stage: summarize_times(times)
                                                                                      for stage, times in detailed_timing.items()}},
                                                    "last_input": last_input, "input_capture": before_input,
