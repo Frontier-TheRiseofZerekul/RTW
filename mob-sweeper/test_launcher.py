@@ -225,6 +225,49 @@ class WidgetTests(unittest.TestCase):
         self.assertFalse(self.gui.runner.running)
         self.assertFalse((self.path / ".tmp").exists())
 
+    def test_commander_limits_show_default_number_or_unlimited_and_persist_through_both_views(self):
+        controls = self.gui.forms["Commanders", "selection"].controls
+        total, concurrent = (controls[key][1] for key in ("max_total_commanders", "max_concurrent"))
+        self.assertEqual((total.get(), concurrent.get()), ("5", "2"))
+        self.assertIn("Unlimited", controls["max_total_commanders"][2].cget("values"))
+        path = self.path / "plan.json"
+        before = path.read_bytes()
+        total.set("0")
+        self.assertFalse(self.gui.save())
+        self.assertIn("positive whole number", self.gui.message.cget("text"))
+        self.assertEqual(path.read_bytes(), before)
+
+        total.set("Unlimited")
+        concurrent.set("Unlimited")
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        saved = read_object(path, {})
+        self.assertIsNone(saved["selection"]["max_total_commanders"])
+        self.assertIsNone(saved["selection"]["max_concurrent"])
+        self.assertEqual((total.get(), concurrent.get()), ("Unlimited", "Unlimited"))
+
+        self.gui.tabs.select(len(self.gui.tabs.tabs()) - 1)
+        self.gui.fill(self.gui.plan_editor,
+                      '{"session_id":"commander-limits-qa","selection":{"max_total_commanders":125,"max_concurrent":120}}')
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        self.assertEqual((total.get(), concurrent.get()), ("125", "120"))
+        self.gui.tabs.select(self.gui.pages["Commanders"])
+        total.set("Unlimited")
+        concurrent.set("Default")
+        self.assertTrue(self.gui.save(), self.gui.message.cget("text"))
+        selection = read_object(path, {})["selection"]
+        self.assertNotIn("max_concurrent", selection)
+        self.assertIsNone(selection["max_total_commanders"])
+        self.assertEqual(concurrent.get(), "Default")
+
+    def test_activity_labels_unlimited_concurrency_and_shows_actual_active_count(self):
+        self.path.joinpath("report.json").write_text(
+            '{"state":"waiting","confirmed_concurrency":6,"requested_concurrency":null}', encoding="utf-8")
+        self.gui.refresh()
+        activity = self.gui.report_text.get("1.0", "end-1c")
+        self.assertIn("Active marches 6", activity)
+        self.assertIn("Requested limit Unlimited", activity)
+        self.assertFalse(self.gui.runner.running)
+
     def test_json_tab_and_form_share_validation(self):
         self.gui.tabs.select(len(self.gui.tabs.tabs()) - 1)
         self.gui.fill(self.gui.plan_editor, '{"selection":{"include":["Balin"],"exclude":["Balin"]}}')

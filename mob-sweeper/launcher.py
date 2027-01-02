@@ -27,6 +27,8 @@ DIM = "#c7bba9"
 RED = "#ffaaa1"
 GREEN = "#b5d5a4"
 RATIO_LABELS = {"headcount": "Troop headcount", "command": "Command capacity"}
+LIMIT_DEFAULT = "Default"
+LIMIT_UNLIMITED = "Unlimited"
 RATIO_FIELDS = {"troop_ratios", "troop_ratio_override"}
 TROOP_TABLES = {"troop_amounts", *RATIO_FIELDS}
 MAPPED_TABLES = {"counts", "records", *TROOP_TABLES}
@@ -373,7 +375,10 @@ class Form(ttk.Frame):
                 widget = ttk.Checkbutton(self, text=label, variable=variable)
             else:
                 variable = tk.StringVar(self)
-                if choices_for_value is not None:
+                if kind == "commander_limit":
+                    widget = ttk.Combobox(self, values=(LIMIT_DEFAULT, LIMIT_UNLIMITED),
+                                          textvariable=variable, state="normal")
+                elif choices_for_value is not None:
                     state = "readonly" if kind in ("choice", "known_difficulty", "outcome", "verified_troop", "ratio_basis") else "normal"
                     widget = ttk.Combobox(self, values=["", *choices_for_value], textvariable=variable, state=state)
                 elif kind == "int":
@@ -460,6 +465,8 @@ class Form(ttk.Frame):
                 variable.set(bool(value))
             elif kind == "ratio_basis":
                 variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
+            elif kind == "commander_limit" and value is None:
+                variable.set(LIMIT_UNLIMITED if key in values else LIMIT_DEFAULT)
             else:
                 variable.set("" if value is None else value)
         self.loading = False
@@ -477,6 +484,20 @@ class Form(ttk.Frame):
                 continue
             if kind == "ratio_basis":
                 value = next((basis for basis, label in RATIO_LABELS.items() if label == value), value)
+            if kind == "commander_limit":
+                value = value.strip()
+                if not value or value.casefold() == LIMIT_DEFAULT.casefold():
+                    continue
+                if value.casefold() == LIMIT_UNLIMITED.casefold():
+                    values[key] = None
+                    continue
+                label = self.fields[key][0]
+                try:
+                    value = int(value)
+                except ValueError:
+                    raise ValueError(f"{label} requires a positive whole number, Default, or Unlimited.") from None
+                if value < 1:
+                    raise ValueError(f"{label} requires a positive whole number, Default, or Unlimited.")
             if kind in ("int", "float", "percent"):
                 try:
                     if kind == "percent":
@@ -860,6 +881,10 @@ class Launcher:
                 self.gems.configure(text=self.premium_label(earnings.get("gems")))
                 self.completed.configure(text=report.get("verified_session", {}).get("completed", 0))
                 summary = [report.get("state", "No run recorded")]
+                if "requested_concurrency" in report and type(report.get("confirmed_concurrency")) is int:
+                    requested = report["requested_concurrency"]
+                    label = LIMIT_UNLIMITED if requested is None else str(requested)
+                    summary.append(f"Active marches {report['confirmed_concurrency']} · Requested limit {label}")
                 levy = report.get("maintenance", {}).get("levy", {})
                 if levy.get("status") and levy["status"] != "disabled":
                     if levy.get("claims") is None:

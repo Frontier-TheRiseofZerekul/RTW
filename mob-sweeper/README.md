@@ -68,9 +68,11 @@ RTA-headless.bat --inspect-battle
 | Choice | Configuration |
 | --- | --- |
 | Manual | Use `selection.include` with `auto_fill: false`, or list named `sweep` rules in a legacy plan |
-| Automatic | Set `include: []` and `auto_fill: true`. Set `session_id`, `max_total_commanders`, and safety evidence requirements |
+| Automatic | Set `include: []` and `auto_fill: true`. Set `session_id`, a number or `null` for `max_total_commanders`, and the safety evidence requirements |
 | Hybrid | Name required commanders in `include` and set `auto_fill: true`. Named commanders reserve slots even when unavailable |
 | Excluded | Use `exclude`. A name explicitly included and excluded makes the plan invalid |
+
+In **Commanders → Commander selection**, enter a positive whole number or choose **Unlimited** for **Total commanders per session** or **Simultaneous marches**. Unlimited saves as JSON `null` for `selection.max_total_commanders` or `selection.max_concurrent`. **Default** omits the field. An omitted `max_concurrent` keeps the one-march default. Automatic fill requires a session ID and an explicit total limit or Unlimited. RTA verifies eligibility for each dispatch and confirms its identity before sharing the session with another march.
 
 In this example, two slots belong to named commanders and up to three eligible commanders can fill the other slots. Accepted entry labels reflect the game language.
 

@@ -41,8 +41,8 @@ PAGES = {
             "include": ("Named commanders", "commanders"),
             "exclude": ("Excluded commanders", "commanders"),
             "auto_fill": ("Fill remaining slots automatically", "bool"),
-            "max_total_commanders": ("Total commander slots", "int"),
-            "max_concurrent": ("Requested simultaneous marches", "int"),
+            "max_total_commanders": ("Total commanders per session", "commander_limit"),
+            "max_concurrent": ("Simultaneous marches", "commander_limit"),
         },
         "selection.auto": RULE,
         " ": {"sweep": ("Per-commander sweep rules", "rows", NAMED_RULE)},
@@ -159,8 +159,8 @@ SECTION_NAMES = {
 }
 TOOLTIPS = {
     "session_id": "Keep the same ID to carry session limits across a restart.",
-    "max_total_commanders": "Named commanders reserve slots. Automatic choices use only the remaining slots.",
-    "max_concurrent": "A second slot opens only after the previous commander, destination and timer match a saved order.",
+    "max_total_commanders": "Automatic fill needs a session ID and either a positive whole number or Unlimited. A numeric limit reserves places for named commanders.",
+    "max_concurrent": "Default allows one march. Enter a positive whole number or choose Unlimited to use eligible game slots. Every march still requires verification.",
     "max_level": "Set minimum and maximum to the same level for exact targets. Native search starts at the maximum and can return lower levels.",
     "allowed_difficulties": "Only Evenly matched has been qualified. Unreadable labels block dispatch.",
     "min_supported_win_percent": "A lower confidence bound on verified past battles, not predicted odds.",
