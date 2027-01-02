@@ -523,6 +523,8 @@ class SweepTests(unittest.TestCase):
         self.bot.focus_owned_fort = Mock(side_effect=lambda page, coordinates: self.bot.shot())
         controls = {"occupied_slots": 2, "capacity": 2, "move": (.7, .57)}
         self.reader.owned_fort_controls = lambda frame, *identity, **binding: controls if frame == "owned forts" else None
+        self.reader.fort_move_destination = lambda frame, name, point: frame == "armies" and point == base
+        self.bot.observe_fort_move_commander = Mock()
         self.bot.retain_decision_evidence = Mock()
         self.bot.recover_native_map = Mock()
 
@@ -547,6 +549,29 @@ class SweepTests(unittest.TestCase):
                     self.bot.retain_decision_evidence.assert_called_once()
                     self.bot.recover_native_map.assert_called_once_with(response)
                     self.assertEqual(survey["move_observation"], "army chooser" if expected else "unclassified")
+
+    def test_fort_commander_preview_uses_the_best_eligible_visible_row_without_mutation(self):
+        survey = {"name": "Fort", "base": (319, 480), "eligible_targets": [MOB]}
+        rejected = {**ROW, "name": "Excluded", "stamina": 150, "power": 99999}
+        slower = {**ROW, "name": "Balin", "stamina": 140}
+        chosen = {**ROW, "stamina": 145}
+        self.bot.visible_army_rows = lambda frame: [rejected, slower, chosen]
+        self.bot.check_row = lambda row, target: ({}, "" if row is not rejected else "excluded")
+        self.bot.highlighted_army_rows = lambda frame: [chosen] if frame == "move selected" else []
+        self.reader.fort_move_destination = lambda frame, name, base: base == survey["base"] and frame == "move selected"
+
+        def tap(frame, commander):
+            self.assertEqual((frame, commander), ("move chooser", "Isildur"))
+            self.device.frame = "move selected"
+            return True
+
+        self.bot.tap_army_row = Mock(side_effect=tap)
+        self.device.frame = "move chooser"
+        self.bot.observe_fort_move_commander(self.bot.shot(), survey)
+        self.bot.tap_army_row.assert_called_once()
+        self.assertEqual((survey["move_commander"], survey["move_stamina"]), ("Isildur", 145))
+        self.assertEqual(self.device.taps, [])
+        self.assertIsNone(self.bot.journal["pending"])
 
     def test_owned_fort_card_accepts_native_slot_rows_when_the_card_is_taller(self):
         reader = s.Reader.__new__(s.Reader)
@@ -5776,6 +5801,24 @@ class OcrTests(unittest.TestCase):
         self.assertEqual((result["occupied_slots"], result["capacity"]), (0, 3))
         self.assertIsNone(reader.owned_fort_controls(frame, "HOPE LAND", "777slayer", (1033, 1182),
                                                     catalog_owner_verified=True))
+
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_actual_move_chooser_binds_its_native_fort_name_and_coordinates(self):
+        directory = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        folder = directory / "shire-overnight-013e732/fort-no-passing-0650"
+        reader = s.Reader(2)
+        with ZipFile(folder / "fort-move-preview.zip") as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            rows = {next(iter(entry["observations"])): entry for entry in manifest["frames"]}
+            frames = {entry["frame"]: s.recognition_frame(
+                s.cv2.imdecode(np.frombuffer(archive.read(entry["file"]), np.uint8), s.cv2.IMREAD_COLOR), 1920)
+                for entry in rows.values()}
+        chooser = frames[rows["fort_move_arrival"]["frame"]]
+        source = frames[rows["fort_focus"]["frame"]]
+        self.assertTrue(reader.fort_move_destination(chooser, "No passing", (1023, 1221)))
+        self.assertFalse(reader.fort_move_destination(chooser, "No passing", (1023, 1222)))
+        self.assertFalse(reader.fort_move_destination(chooser, "Another Fort", (1023, 1221)))
+        self.assertFalse(reader.fort_move_destination(source, "No passing", (1023, 1221)))
 
     @unittest.skipUnless(os.getenv("RTW_FORT_ROUTE_FIXTURES"), "retained native fort route is not supplied")
     def test_retained_owned_fort_route_confirms_ownership_and_native_search_origin(self):

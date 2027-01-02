@@ -477,6 +477,23 @@ class Reader:
         return {"occupied_slots": occupied_slots, "capacity": capacity,
                 "move": pt(*moves[0]) if len(moves) == 1 else None}
 
+    def fort_move_destination(self, im, name, base):
+        """Recognize the named destination on an exact native Move screen."""
+        if not self.army_screen(im):
+            return False
+        heading = [label.strip() for label, _, _ in self.read(im, 840, 1, 1080, 67)]
+        if heading != ["Move"]:
+            return False
+        marker = self.read(im, 770, 245, 1145, 394)
+        titles = [(x, y) for label, x, y in marker if label.strip() == name]
+        points = [(point, x, y) for label, x, y in marker
+                  if (point := self.land_overview_point(label)) is not None]
+        if len(titles) != 1 or len(points) != 1:
+            return False
+        title_x, title_y = titles[0]
+        point, point_x, point_y = points[0]
+        return point == base and abs(point_x - title_x) <= 55 and 12 <= point_y - title_y <= 52
+
     @staticmethod
     def centered_owned_tile(im):
         """Locate the native green tile outline after an owned-land list focus."""
@@ -5828,7 +5845,7 @@ class Sweeper:
                     self.observe_fort_transfer_preparation(survey)
                     state = survey["state"]
                     if state in {"native fort origin verified", "native fort search count verified",
-                                 "native army chooser observed after fort Move"}:
+                                 "native army chooser observed after fort Move", "native fort Move commander preview observed"}:
                         self.report(state)
                         return True
                     page = self.last_im
@@ -5971,7 +5988,8 @@ class Sweeper:
         if len(survey["eligible_targets"]) < minimum:
             return
         if self.survey_owned_fort_move(survey):
-            survey["state"] = "native army chooser observed after fort Move"
+            survey["state"] = ("native fort Move commander preview observed" if survey.get("move_commander")
+                               else "native army chooser observed after fort Move")
 
     def read_fort_targets(self, scope, minimum):
         """Use the same native cursor and exclusions as sweeping, without issuing an order."""
@@ -6017,19 +6035,53 @@ class Sweeper:
             self.annotate_decision_frame(frame, "fort_move_source", base=base, controls=controls, keep_for_phase=True)
             self.tap(controls["move"], verified_frame=frame)
             survey["move_observation"] = "unclassified"
-            preview = self.wait_for(self.is_army_screen, limit=4)
+            destination = (survey["name"], base)
+            preview = self.wait_for(lambda view: self.r.fort_move_destination(view, *destination), limit=4)
             observed = self.is_current_frame(preview)
             if observed:
                 self.mark_workflow_progress(("fort Move opened army chooser", base))
                 survey["move_observation"] = "army chooser"
+                if self.deferred_maintenance_at(4) is None and not self.scheduled_work_due():
+                    self.observe_fort_move_commander(preview, survey)
             current = self.last_im
             if self.is_current_frame(current):
                 self.annotate_decision_frame(current, "fort_move_arrival", base=base, scene=survey["move_observation"])
-                reason = ("native army chooser after verified fort Move" if observed else "post-Move screen unclassified")
+                reason = ({"commander preview": "selected commander for exact native fort Move",
+                           "army chooser": "native army chooser after verified fort Move"}
+                          .get(survey["move_observation"], "post-Move screen unclassified"))
                 self.retain_decision_evidence("fort-move-preview", reason, base=base)
         if self.is_current_frame(current):
             self.recover_native_map(current)
         return observed
+
+    def observe_fort_move_commander(self, frame, survey):
+        """Open one prepared commander preview without submitting its movement order."""
+        destination = (survey["name"], survey["base"])
+        if not self.is_current_frame(frame):
+            return
+        eligible = [row for row in self.visible_army_rows(frame)
+                    if any(self.check_row(row, target)[1] == "" for target in survey["eligible_targets"])]
+        if not eligible:
+            return
+        choice = max(eligible, key=lambda row: (row["stamina"], row["power"]))
+        commander = choice["name"]
+
+        def exact_selection(view):
+            selected = self.highlighted_army_rows(view)
+            return (len(selected) == 1 and selected[0]["name"] == commander
+                    and self.r.fort_move_destination(view, *destination))
+
+        self.annotate_decision_frame(frame, "fort_move_chooser", base=survey["base"],
+                                     eligible=eligible, commander=commander, keep_for_phase=True)
+        if not exact_selection(frame):
+            if not self.tap_army_row(frame, commander):
+                return
+            frame = self.wait_for(exact_selection, limit=4)
+        if self.is_current_frame(frame):
+            survey.update(move_observation="commander preview", move_commander=commander,
+                          move_stamina=choice["stamina"])
+            self.mark_workflow_progress(("fort Move selected commander", survey["base"], commander))
+            self.annotate_decision_frame(frame, "fort_move_commander", commander=commander, base=survey["base"])
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
