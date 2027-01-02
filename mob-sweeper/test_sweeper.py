@@ -174,7 +174,13 @@ class SweepTests(unittest.TestCase):
         plan = {**PLAN, "session_id": "quick", "selection": {"include": ["Isildur", "Balin"]}}
         s.write_json("plan.json", plan)
         self.bot.reload()
-        self.reader.battle_evidence = lambda frame: ({"grain": 200}, None)
+
+        def read_evidence(frame):
+            self.assertEqual(self.device.taps[-1], s.BACK)
+            self.assertEqual(frame, "reports")
+            return {"grain": 200}, None
+
+        self.reader.battle_evidence = read_evidence
         self.bot.read_battle_chart = lambda battle: self.fail("Quick receipt opened the chart")
         self.bot.wait_for_screen = lambda expected, limit=0: "map"
         self.assertEqual(self.commit(), "pending")
@@ -191,6 +197,7 @@ class SweepTests(unittest.TestCase):
         totals = self.bot.session()["totals"]
         self.assertEqual(totals["losses"], {"known_total": 6, "unreadable_receipts": 0, "verified_receipts": 1})
         self.assertEqual(totals["completed"], 1)
+        self.assertEqual(totals["rewards"]["grain"]["known_total"], 200)
 
     def test_report_row_wait_rejects_previous_detail_and_changed_outcome(self):
         previous = self.reader.battle_detail("reports")
@@ -282,6 +289,36 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(searches, [3, 1])
         self.assertEqual(self.device.taps, [s.MOB] * 3)
 
+    def test_reused_result_advances_without_reopening_a_reserved_destination(self):
+        occupied_scope = (40, (1059, 1217), 1, 2)
+        next_scope = (40, occupied_scope[1], 2, 2)
+        reserved = (110, 220)
+        self.bot.search_targets[occupied_scope] = (reserved, self.now)
+        self.bot.journal["pending"] = {"coordinates": list(reserved)}
+        self.assertTrue(self.bot.search_target_blocked(reserved))
+        self.bot.journal["marches"] = [{"commander": "Other", "coordinates": list(reserved), "eta_at": self.now + 60}]
+        self.bot.journal["pending"] = None
+        opened, advanced = [], []
+
+        def open_candidate(scope):
+            opened.append(scope)
+            return MOB
+
+        def advance(scope):
+            advanced.append(scope)
+            return scope
+
+        self.bot.open_search_candidate = open_candidate
+        self.bot.restore_search_index = advance
+        self.assertEqual(list(self.bot.search_candidates("current", occupied_scope, set())), [MOB])
+        self.assertEqual(advanced, [next_scope])
+        self.assertEqual(opened, [next_scope])
+        self.assertEqual(self.bot.reused_search_skips, 1)
+        self.bot.journal["marches"] = []
+        self.assertFalse(self.bot.search_target_blocked(reserved))
+        self.assertEqual(list(self.bot.search_candidates("current", occupied_scope, set())), [MOB])
+        self.assertEqual(opened[1], occupied_scope)
+
     def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
         scope = (40, (1059, 1217), 2, 4)
         other_scope = (40, (1059, 1217), 3, 4)
@@ -298,6 +335,47 @@ class SweepTests(unittest.TestCase):
         self.bot.wait_for = ready
         self.assertEqual(self.bot.open_search_candidate(scope), MOB)
         self.assertEqual(self.device.taps, [s.MOB])
+
+    def test_visible_route_skips_the_search_result_without_opening_its_card(self):
+        occupied = (40, (1059, 1217), 1, 2)
+        available = (40, occupied[1], 2, 2)
+        self.reader.panel = lambda frame: frame[0]
+        self.reader.search_focus_ready = lambda frame: True
+        self.reader.visible_route_at = lambda frame, point: frame[0] == occupied and point == s.MOB
+        self.bot.shot = lambda: (occupied, None)
+        actual_open_candidate = self.bot.open_search_candidate
+        self.bot.open_search_candidate = lambda result: (
+            actual_open_candidate(result) if result == occupied else MOB)
+        advances = []
+        self.bot.restore_search_index = lambda result: advances.append(result) or result
+
+        self.assertEqual(list(self.bot.search_candidates("current", occupied, set())), [MOB])
+        self.assertEqual(advances, [available])
+        self.assertEqual(self.device.taps, [])
+        self.assertEqual(self.bot.visible_march_skips, 1)
+
+    def test_route_requires_a_spaced_endpoint_rather_than_a_crossing_or_border(self):
+        origin = (640, 360)
+        point = (origin[0] / 1280, origin[1] / 720)
+
+        def scene(color, offsets, y=0):
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            for offset in offsets:
+                x = origin[0] + offset
+                row = origin[1] + y
+                arrow = np.array([[x - 5, row], [x + 5, row - 3], [x + 3, row], [x + 5, row + 3]])
+                s.cv2.fillPoly(frame, [arrow], color)
+            return frame
+
+        incoming = range(19, 120, 25)
+        for color in ((167, 225, 50), (45, 54, 232), (255, 160, 35), (185, 38, 228)):
+            with self.subTest(color=color):
+                self.assertTrue(s.Reader.visible_route_at(scene(color, incoming), point))
+                self.assertFalse(s.Reader.visible_route_at(scene(color, [*incoming, -18, -43, -68, -93]), point))
+                self.assertFalse(s.Reader.visible_route_at(scene(color, incoming, y=28), point))
+        border = scene((255, 160, 35), [])
+        s.cv2.line(border, (650, 360), (785, 360), (255, 160, 35), 4)
+        self.assertFalse(s.Reader.visible_route_at(border, point))
 
     def test_missing_card_refocuses_same_index_once_before_advancing(self):
         observed = (40, (1059, 1217), 1, 1)

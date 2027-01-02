@@ -74,6 +74,7 @@ PLUS = pt(595, 437)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
+INCOMING_MARCH = object()
 
 
 class Reader:
@@ -217,6 +218,52 @@ class Reader:
                    if 14 <= width <= 49 and 18 <= height <= 56 and 90 <= size <= 950
                    and 24 <= x <= 58 and 22 <= y <= 64]
         return len(markers) == 1
+
+    @staticmethod
+    def visible_route_at(im, point):
+        """Find a row of small, evenly spaced route glyphs ending at the map tile."""
+        h, w = im.shape[:2]
+        x, y = point
+        x0, x1 = round((x - 180 / 1280) * w), round((x + 180 / 1280) * w)
+        y0, y1 = round((y - 150 / 720) * h), round((y + 150 / 720) * h)
+        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+            return False
+        area = cv2.resize(im[y0:y1, x0:x1], (360, 300), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+        center = np.array([180, 150])
+        for low, high in ((0, 20), (17, 43), (39, 64), (53, 94), (87, 122), (115, 154), (145, 179)):
+            mask = cv2.inRange(hsv, (low, 67, 145), (high, 255, 255))
+            _, _, boxes, centers = cv2.connectedComponentsWithStats(mask)
+            glyphs = np.array([position - center for (_, _, width, height, size), position
+                               in zip(boxes[1:], centers[1:])
+                               if 4 <= width <= 22 and 2 <= height <= 14 and 11 <= size <= 115])
+            if len(glyphs) >= 4 and Reader.route_ends_at_tile(glyphs):
+                return True
+        return False
+
+    @staticmethod
+    def route_ends_at_tile(glyphs):
+        """Check spacing and the endpoint together, rejecting a line across the tile."""
+        radii = np.linalg.norm(glyphs, axis=1)
+        for first in glyphs[(radii >= 5) & (radii <= 54)]:
+            nearby = glyphs - first
+            gaps = np.linalg.norm(nearby, axis=1)
+            for offset in nearby[(gaps >= 13) & (gaps <= 38)]:
+                spacing = np.linalg.norm(offset)
+                direction = offset / spacing
+                perpendicular = np.array([-direction[1], direction[0]])
+                start = first @ direction
+                if start < 0 or abs(first @ perpendicular) > 11:
+                    continue
+                aligned = nearby[np.abs(nearby @ perpendicular) < 3.2] @ direction
+                continuing = np.sort(aligned[aligned < -start - 12])
+                if np.any((np.diff(continuing) >= spacing * .6) & (np.diff(continuing) <= spacing * 1.4)):
+                    continue
+                if not all(np.any(np.abs(aligned - step * spacing) <= max(4, step * 2))
+                           for step in (2, 3)):
+                    continue
+                return True
+        return False
 
     def card(self, im):
         """Mob card: (level, coordinates, name), or None if it is not a mob."""
@@ -846,7 +893,10 @@ class Sweeper:
         self.travel_observations = {}
         self.cache_key = None
         self.search_result = None
-        self.search_cursors = {}
+        self.search_targets = OrderedDict()
+        self.occupied_search_skips = 0
+        self.reused_search_skips = 0
+        self.visible_march_skips = 0
         self.map_pans = 0
         self.watch_phase = None
         self.last_watchdog = None
@@ -1034,6 +1084,9 @@ class Sweeper:
                 "armies_last_scan": self.st["armies"], "reserves_last_scan": self.st["reserves"],
                 "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
                 "timings": {"captures": self.capture_count, "manual_map_pans": self.map_pans,
+                            "occupied_search_skips": self.occupied_search_skips,
+                            "reused_search_skips": self.reused_search_skips,
+                            "visible_march_skips": self.visible_march_skips,
                             "quick_report_dwell": self.sample_summary(self.report_dwell_ms),
                             "army_order_dwell": self.sample_summary(self.army_dwell_ms),
                             "submitted_order_sample_count": len(self.order_captures),
@@ -1370,8 +1423,12 @@ class Sweeper:
 
         if marker_ready is not None:
             frame = self.last_im if self.frame_current else self.shot()
-            if not focused(frame) and self.wait_for(focused, limit=3) is None:
+            if not focused(frame):
+                frame = self.wait_for(focused, limit=3)
+            if frame is None:
                 return None
+            if self.visible_march_at_target(frame):
+                return INCOMING_MARCH
         self.tap(MOB)
         frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and card[0] == level,
                               limit=3)
@@ -1381,13 +1438,7 @@ class Sweeper:
         level, origin, start, budget = first
         if not start or not budget or start > budget:
             return
-        key = (anchor, level, origin)
-        cursor, prior_count, stamp = self.search_cursors.get(key, (start, budget, 0))
-        if prior_count != budget or self.now() - stamp > 120:
-            cursor = start
-        observed = first if cursor == start else self.restore_search_index((level, origin, cursor, budget))
-        if observed is None:
-            return
+        observed = first
         seen_results, seen_coordinates = set(), set()
         for _ in range(min(40, budget * 3)):
             level, origin, index, count = observed
@@ -1395,21 +1446,30 @@ class Sweeper:
             if not index or not count or observed in seen_results or self.scheduled_work_due():
                 return
             seen_results.add(observed)
-            with self.watch_screen("search result focus", 15):
-                candidate = self.open_search_candidate(observed)
-                if candidate is None and self.restore_search_index(observed) == observed:
+            candidate = None
+            previous = self.search_targets.get(observed)
+            if previous and self.now() - previous[1] <= 90 and self.search_target_blocked(previous[0]):
+                self.reused_search_skips += 1
+            else:
+                with self.watch_screen("search result focus", 15):
                     candidate = self.open_search_candidate(observed)
-            if candidate is not None:
+                    if candidate is None and self.restore_search_index(observed) == observed:
+                        candidate = self.open_search_candidate(observed)
+            if candidate is INCOMING_MARCH:
+                self.log(f"Search skipped result {index}/{count}: visible march route reaches its tile")
+            elif candidate is not None:
                 coordinates = candidate[1]
+                self.search_targets[observed] = (coordinates, self.now())
+                self.search_targets.move_to_end(observed)
+                if len(self.search_targets) > 128:
+                    self.search_targets.popitem(last=False)
                 if (scope, coordinates) in seen_coordinates:
                     return
                 seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
-                if (fresh and not occupied(self.journal["marches"], coordinates=coordinates)
-                        and self.now() > self.used.get(coordinates, 0)):
+                if fresh and not self.search_target_blocked(coordinates):
                     self.anchor = anchor
-                    self.search_cursors[(anchor, level, origin)] = (index % count + 1, count, self.now())
                     yield candidate
             if self.scheduled_work_due():
                 return
@@ -1431,6 +1491,21 @@ class Sweeper:
                     observed = self.r.panel(frame) if frame is not None else None
             if observed is None:
                 return
+
+    def search_target_blocked(self, coordinates):
+        pending = self.journal["pending"]
+        if (occupied(self.journal["marches"], coordinates=coordinates)
+                or pending and tuple(pending["coordinates"]) == coordinates):
+            self.occupied_search_skips += 1
+            return True
+        return self.now() <= self.used.get(coordinates, 0)
+
+    def visible_march_at_target(self, frame):
+        route_reader = getattr(self.r, "visible_route_at", None)
+        if route_reader is not None and route_reader(frame, MOB):
+            self.visible_march_skips += 1
+            return True
+        return False
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
@@ -1519,6 +1594,7 @@ class Sweeper:
         self.cache_key = key
         self.empty.clear()
         self.travel_observations.clear()
+        self.search_targets.clear()
         cache = read_object(P("search_cache.json"), {})
         if session_id and cache.get("key") == key:
             for anchor, level, seen in cache.get("empty", []):
@@ -1632,6 +1708,9 @@ class Sweeper:
         if actual_card != mob:
             self.log(f"Sweep skipped: verified mob card changed or became unreadable (expected {mob[0]} at {mob[1]})")
             return "unreadable"
+        if self.visible_march_at_target(frame):
+            self.log("Sweep skipped: a visible march route reaches the verified mob tile")
+            return "skip"
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
@@ -1643,7 +1722,7 @@ class Sweeper:
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         included, _ = selection_lists(self.plan)
         auto = self.plan.get("selection", {}).get("auto_fill", False)
-        checked = set()
+        checked = {normalized(march["commander"]) for march in self.journal["marches"]}
         x, y = mob[1]
         for page in range(5):
             rows = [r for r in self.r.armies(im) if r["y"] < 640]
@@ -1883,8 +1962,10 @@ class Sweeper:
             result = self.find_report(pending, quick=quick, review=review)
         if quick:
             frame = self.last_im
-            if frame is not None and self.r.screen(frame) == "reports":
+            needs_exit = self.frame_current and frame is not None and self.r.screen(frame) == "reports"
+            if needs_exit:
                 self.tap(BACK)
+            if needs_exit or result:
                 self.wait_for_screen("map", limit=4)
             self.report_dwell_ms.append((self.monotonic() - started) * 1000)
         return result
@@ -1926,6 +2007,9 @@ class Sweeper:
                     casualties = self.read_battle_chart(battle)
                     return self.add_casualties(pending, casualties)
             elif self.matches_report(pending, battle):
+                # The matched frame stays valid as evidence after leaving the report.
+                if quick:
+                    self.tap(BACK)
                 rewards, losses = self.r.battle_evidence(im)
                 casualties = self.read_battle_chart(battle) if losses is None and not quick else None
                 if casualties is not None:
