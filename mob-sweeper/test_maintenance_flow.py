@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from control import ControlChanged, ObserverUnavailable, atomic_json, read_object, validate_plan
-from maintenance import fort_reinforcement_plan
+from maintenance import formation_replacement_options, fort_reinforcement_plan
 from maintenance_flow import LEVY_QUEUE, MaintenanceFlow, confirmation, empty_totals, proposal
 
 
@@ -263,6 +263,22 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(proof["exceeds_estimated_gain"])
         self.assertEqual(proof["troop_count"], 6601)
 
+    def test_native_auto_uses_exact_positive_troops_when_the_command_gauge_displays_zero(self):
+        commander = "Fixture Commander"
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
+        before = {"native": True, "ready": True, "in_town": True, "commander": commander,
+                  "capacity": 72, "command_used": 0, "troop_count": 1, "native_control_verified": True}
+        self.assertIsNone(proposal("refill", plan, {**before, "troop_count": 0}, empty_totals()))
+        after = {**before, "command_used": 1, "troop_count": 100}
+        driver = FixtureDriver(self, "refill", before, None)
+        result = self.journal().step("refill", plan, "revision", driver, lambda: None, subject="fixture commander")
+        self.assertEqual(result, "pending maintenance has no exact receipt")
+        self.assertEqual(self.journal().pending["command_before"], 0)
+        driver.frame = after
+        self.assertEqual(self.journal().reconcile(driver), "maintenance verified")
+        self.assertEqual(self.journal().totals("test")["refill_units"], 99)
+        self.assertEqual(driver.inputs, ["refill"])
+
     def test_native_refill_uses_actual_gain_when_capacity_estimate_is_zero(self):
         commander = "Dáin Ironfoot"
         plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}})
@@ -389,6 +405,63 @@ class FlowTests(unittest.TestCase):
                     {"stock": {"Eagles": 2, "Dunedain": 22, "Guardians": 69}}):
             with self.subTest(bad=bad):
                 self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
+
+    def test_empty_outfit_uses_three_configured_types_with_partial_reserve_evidence(self):
+        commander = "Fixture Commander"
+        troops = {"include": ["Guardian", "Herald", "Dúnedain"], "exclude": ["Mûmakil"], "auto_fill": True,
+                  "manual": {"Guardian": 300}, "reserves": {"Guardian": 20, "Herald": 5, "Dunedain": 10}}
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]},
+                              "troops": {"commanders": {commander: troops}}})
+        stock = {"Guardians": 325, "Herald": 58, "Dúnedain": 140, "Mûmakil": 80}
+        choices = formation_replacement_options(troops, {}, stock, stock, 3)
+        self.assertEqual(choices, {"anchor": None, "retained": {}, "remove": {},
+                                   "available": {"guardian": 305, "herald": 53, "dunedain": 130}})
+        empty_slot = {"Knight": 0}
+        choices = formation_replacement_options(troops, empty_slot, stock, stock, 3)
+        self.assertEqual(choices["remove"], {"knight": 0})
+        declined = {**stock, "Guardians": 319}
+        with self.assertRaisesRegex(ValueError, "required stock"):
+            formation_replacement_options(troops, {}, declined, declined, 3)
+        selection = {"Guardian": 300, "Herald": 12, "Dúnedain": 35}
+        observed = {"ready": True, "native_outfit": True, "in_town": True, "commander": commander,
+                    "formation_complete": True, "complete_roster": False, "outfit_enabled": True,
+                    "capacity": 10, "formation_slots": 3, "army": empty_slot, "stock": stock, "eligible": list(stock),
+                    "selection": selection, "formation_draft": selection}
+        receipt = {"native_saved": True, "commander": commander, "in_town": True, "army": selection,
+                   "stock": {"Guardian": 25, "Herald": 46, "Dúnedain": 105}}
+        for bad in ({"formation_complete": False}, {"formation_draft": {"Guardian": 300, "Dúnedain": 35}},
+                    {"stock": {troop: count for troop, count in stock.items() if troop != "Herald"}}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(proposal("refill", plan, {**observed, **bad}, empty_totals()))
+        driver = FixtureDriver(self, "refill", observed, receipt)
+        result = self.journal().step("refill", plan, "revision", driver, lambda: None, subject="fixture commander")
+        self.assertEqual(result, "maintenance verified")
+        self.assertEqual(self.journal().data["receipts"][-1]["proof"]["stock"], {"guardian": 25, "herald": 46, "dunedain": 105})
+        self.assertEqual(self.journal().totals("test")["refill_units"], 347)
+        self.assertEqual(driver.inputs, ["refill"])
+
+    def test_outfit_falls_back_when_existing_reserve_is_protected(self):
+        commander = "Fixture Commander"
+        troops = {"auto_fill": True, "include": ["Herald", "Dúnedain"],
+                  "reserves": {"Knight": 50, "Guardian": 20}}
+        plan = validate_plan({"session_id": "test", "selection": {"include": [commander]}, "troops": troops})
+        original = {"Knight": 784, "Herald": 25, "Dúnedain": 50}
+        stock = {"Knight": 50, "Herald": 25, "Dúnedain": 0, "Guardian": 100}
+        choices = formation_replacement_options(troops, original, stock, stock, 3)
+        self.assertEqual(choices, {"anchor": None, "retained": {"herald": 25, "dunedain": 50},
+                                   "remove": {"knight": 784}, "available": {"herald": 25, "guardian": 80}})
+        observed = {"ready": True, "native_outfit": True, "in_town": True, "commander": commander,
+                    "formation_complete": True, "outfit_enabled": True, "capacity": 20, "formation_slots": 3,
+                    "army": original, "stock": stock, "eligible": list(stock),
+                    "selection": {"Guardian": 70}, "formation_draft": {"Guardian": 70, "Herald": 25, "Dúnedain": 50}}
+        quote = proposal("refill", plan, observed, empty_totals())
+        self.assertEqual(quote["stock_after"], {"guardian": 30, "knight": 834})
+        self.assertEqual(quote["army_after"], {"guardian": 70, "herald": 25, "dunedain": 50})
+        healthy = {**observed, "stock": {**stock, "Knight": 51}}
+        self.assertIsNone(proposal("refill", plan, healthy, empty_totals()))
+        exhausted = {"Knight": 50, "Herald": 0, "Dúnedain": 0, "Guardian": 20}
+        no_alternate = formation_replacement_options(troops, original, exhausted, exhausted, 3)
+        self.assertEqual(no_alternate["remove"], {})
 
     def test_fort_draft_preserves_stocked_slots_and_can_use_a_partial_native_fill(self):
         base = {"A": 10, "B": 20, "C": 30}

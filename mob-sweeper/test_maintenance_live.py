@@ -95,6 +95,30 @@ class RecallOfferCapture(unittest.TestCase):
         self.assertIsNotNone(item["point"])
 
 
+@unittest.skipUnless(os.getenv("RTW_EMPTY_OUTFIT_ARMY_CAPTURE"), "saved empty selected Army was not supplied")
+class EmptyOutfitArmyCapture(unittest.TestCase):
+    def test_empty_named_army_can_have_an_existing_zero_unit_slot(self):
+        image = cv2.imread(os.environ["RTW_EMPTY_OUTFIT_ARMY_CAPTURE"])
+        self.assertIsNotNone(image)
+        reader = Reader(inference_threads=2)
+        commander = "Aragorn II, King of Men"
+        expected = {"commander": commander, "capacity": 72, "command_used": 0, "troop_count": 0,
+                    "formations": 1, "in_town": True}
+        for width in (1920, 1280, 640):
+            with self.subTest(width=width):
+                frame = recognition_frame(image, width)
+                self.assertEqual(reader.army_refill_state(frame, commander), expected)
+                self.assertIsNone(reader.army_refill_state(frame, "Balin"))
+        plan = validate_plan({"session_id": "survey", "selection": {"include": [commander]}})
+        driver = GameMaintenance(Mock(r=reader, last_im=frame, frame_current=True, last_frame_at=100, plan=plan),
+                                 pt, pt(80, 55))
+        driver.select_refill_army = Mock(return_value=frame)
+        result = driver.observe_native_refill(commander)
+        self.assertEqual(result["reason"], "selected army has zero troops; exact Outfit needed")
+        self.assertIsNone(driver.prepared)
+        driver.bot.tap.assert_not_called()
+
+
 class MaintenanceReplay(unittest.TestCase):
     def test_merged_training_reserve_recovers_the_exact_label_location(self):
         tokens = [("Reserves3,300", 1069, 455), ("Reserves", 535, 392), ("6,919", 661, 391)]
@@ -485,11 +509,14 @@ class MaintenanceReplay(unittest.TestCase):
         self.reader.outfit_reserve_status.side_effect = lambda frame: expected if frame == "outfit" else None
         names = {"army": "Balin", "selected": "Isildur", "outfit": "Isildur"}
         self.reader.outfit_commander.side_effect = names.get
+        prior = {"commander": "Isildur", "troop_count": 0, "command_used": 0,
+                 "capacity": 73, "formations": 0, "in_town": True}
+        self.reader.army_refill_state.side_effect = lambda frame, _: prior if frame == "selected" else None
         self.reader.find_text.side_effect = lambda im, text, box: (1330, 780) if text == "^Outfit$" else (220, 55)
         self.bot.visible_army_rows.return_value = [{"name": "Isildur"}]
         self.bot.tap_army_row.side_effect = lambda *_: self.scene("selected") or True
         self.bot.tap.side_effect = lambda *_, **__: self.scene("outfit")
-        self.assertEqual(self.driver.inspect_outfit("Isildur"), expected)
+        self.assertEqual(self.driver.inspect_outfit("Isildur"), {**expected, "selected_army_before": prior})
         self.bot.tap_army_row.assert_called_once_with("army", "Isildur")
         self.bot.tap.assert_called_once_with((1330, 715), verified_frame="selected")
         self.bot.tap.reset_mock()
@@ -1487,6 +1514,23 @@ class CapturedScreens(unittest.TestCase):
         self.assertEqual(result["command_cost_hundredths"]["Eagles"], 20)
         self.assertEqual(result["command_cost_hundredths"]["Guardian"], 1)
         self.assertFalse(result["complete_roster"])
+
+    def test_real_outfit_proposes_only_visible_reserves_allowed_by_the_policy(self):
+        frame = self.frame("dain")
+        plan = validate_plan({"session_id": "survey", "troops": {"commanders": {"Dáin Ironfoot": {
+            "include": ["Dunedain", "Guardians", "Guard of the Tower"], "exclude": ["Eagles"],
+            "reserves": {"Guardian": 1000, "Herald": 2039}, "auto_fill": True}}}})
+        bot = Mock(r=self.reader, last_im=frame, frame_current=True, last_frame_at=100, plan=plan)
+        driver = GameMaintenance(bot, pt, pt(80, 55))
+        result = driver.survey_outfit("Dáin Ironfoot")
+        self.assertEqual(result["visible_reserve_candidates"],
+                         {"Guardian": 4482, "Guard of the Tower": 8704, "Dúnedain": 16024})
+        self.assertEqual(result["required_reserves_unobserved"], [])
+        self.assertEqual(result["positioned_labels"], ["Guardian"])
+        self.assertIsNone(result["draft_allocation"])
+        bot.tap.assert_not_called()
+        bot.retain_decision_evidence.assert_called_once_with(
+            "outfit-survey", "verified named Outfit reserve observation", current_only=True, commander="Dáin Ironfoot")
 
     def test_saved_native_refill_control_prompt_and_selected_counts(self):
         army, prompt, after = map(self.frame, ("army_panel", "refill_draft", "refill_after"))

@@ -7,8 +7,13 @@ import cv2
 import numpy as np
 
 from control import InputNotInvoked
-from maintenance import apothecary_due, eligible_treatment, recall_rules, training_units_remaining, treatment_grain_budget
-from maintenance_flow import LEVY_QUEUE, native_refill_enabled, native_refill_limits, proposal, return_job_identity
+from maintenance import (
+    apothecary_due, eligible_treatment, formation_reserve_choices, recall_rules, required_troop_types,
+    training_units_remaining, treatment_grain_budget,
+)
+from maintenance_flow import (
+    LEVY_QUEUE, formation_refill_policy, native_refill_enabled, native_refill_limits, proposal, return_job_identity,
+)
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_progress_rows, training_quote,
@@ -141,8 +146,13 @@ class GameMaintenance:
             if self.text(frame, "Outfit", (1300, 728, 1534, 840)):
                 return {"panel": "army_in_town", "commander": self.reader.outfit_commander(frame)}
             return None
+        prior = self.refill_state(frame, commander)
         opened = self.open_selected_outfit(frame, commander)
-        return opened[1] if opened is not None else None
+        if opened is None:
+            return None
+        if isinstance(prior, dict):
+            return {**opened[1], "selected_army_before": prior}
+        return opened[1]
 
     def open_selected_outfit(self, frame, commander):
         """Enter Outfit from a verified Army and return the frame with its matched stock."""
@@ -213,8 +223,8 @@ class GameMaintenance:
         if before["command_used"] == before["capacity"]:
             return self.observation(reason="army already at full command", retry_seconds=300,
                                     observed_at=self.bot.last_frame_at, native=True, **before)
-        if not before["command_used"] or not before["troop_count"]:
-            return self.observation(reason="army needs a verified formation before Auto refill", retry_seconds=120)
+        if not before["troop_count"]:
+            return self.observation(reason="selected army has zero troops; exact Outfit needed", retry_seconds=120)
         if (button := self.reader.army_refill_control(frame)) is None:
             return self.defer("named in-town army verified but Auto unavailable; needs exact Outfit")
         evidence = {}
@@ -275,10 +285,22 @@ class GameMaintenance:
         if result is None or result["panel"] != "outfit_reserves":
             return result
         frame = self.frame()
+        rules = formation_refill_policy(self.bot.plan, result["commander"])
+        visible = result["visible_reserves"]
+        exact = {label: count for label, count in visible.items() if type(count) is int}
+        choices = formation_reserve_choices(rules, exact, exact)
+        candidates = {label: choices[troop_key(label)] for label in visible if troop_key(label) in choices}
+        required = required_troop_types(rules)
+        observed = {troop_key(label) for label in exact}
         evidence = {**result, "observed_at": self.bot.last_frame_at, "draft_allocation": None,
-                    "outfit_field_text": self.reader.outfit_field_evidence(frame)}
+                    "outfit_field_text": self.reader.outfit_field_evidence(frame),
+                    "visible_reserve_candidates": candidates,
+                    "required_reserves_unobserved": sorted(required - observed)}
         if notice and normalized(notice["commander"]) == normalized(commander):
             evidence["army_refill_notice"] = {**notice, "observed_at": notice_at}
+        self.bot.annotate_decision_frame(frame, "outfit_reserve_survey", **evidence)
+        self.bot.retain_decision_evidence("outfit-survey", "verified named Outfit reserve observation",
+                                          current_only=True, commander=result["commander"])
         if stock_troop:
             if self.opened == "Outfit":
                 evidence["barracks_stock"] = self.inspect_refill_stock(stock_troop)

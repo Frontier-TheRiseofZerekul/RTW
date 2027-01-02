@@ -1454,9 +1454,15 @@ class Reader:
                 "troop_gained": {troop: count}, "visible_formation_counts": formations, "reserve_delta_verified": False}
 
     def army_command_gauge(self, im):
-        gauge = self.read(im, 1000, 120, 1150, 173)
-        return self.panel_capacity([(token.replace("|", "/") if re.fullmatch(r"\d+\|\d+", token) else token, x, y)
-                                    for token, x, y in gauge])
+        box = (1000, 120, 1150, 173)
+        tokens = self.read(im, *box)
+        gauge = self.panel_capacity([(token.replace("|", "/") if re.fullmatch(r"\d+\|\d+", token) else token, x, y)
+                                     for token, x, y in tokens])
+        if (gauge is None and isinstance(im, np.ndarray) and im.shape[1] > 1280
+                and len(tokens) == 1 and re.fullmatch(r"\d{2,}", tokens[0][0])):
+            # Recover a separator merged into the digits at the normal capture scale.
+            gauge = self.panel_capacity(self.read(recognition_frame(im, 1280), *box))
+        return gauge
 
     def army_auto_confirmation(self, im, *, controls=False):
         """Recognize the native fill prompt, which shows no exact named allocation."""
@@ -1505,8 +1511,9 @@ class Reader:
         command = self.army_command_gauge(im)
         if not command:
             return None
-        tokens = self.read(im, 600, 174, 1350, 435)
-        counts = self.army_formation_counts(im, tokens)
+        field = (600, 174, 1350, 435)
+        tokens = self.read(im, *field) if command["used"] else ()
+        counts = self.army_formation_counts(im, tokens, scoped=command["used"] == 0)
         if counts is not None:
             troop_count, formations = sum(counts), len(counts)
         else:
@@ -1514,14 +1521,15 @@ class Reader:
             if len(rows) != 1 or type(rows[0]["troop_count"]) is not int:
                 return None
             troop_count = rows[0]["troop_count"]
+            if not tokens:
+                tokens = self.read(im, *field)
             formations = sum(640 <= x <= 1325 and 205 <= y <= 429
-                             and re.fullmatch(r"[1-9]\d*(?:,\d{3})*", token.strip()) is not None
+                             and re.fullmatch(r"0|[1-9]\d*(?:,\d{3})*", token.strip()) is not None
                              for token, x, y in tokens)
         return {"commander": header, "capacity": command["capacity"], "command_used": command["used"],
                 "troop_count": troop_count, "formations": formations, "in_town": True}
 
-    @staticmethod
-    def army_formation_counts(im, tokens):
+    def army_formation_counts(self, im, tokens, *, scoped=False):
         """Read one quantity next to each gold shield in the selected formation."""
         left, top, right, bottom = 560, 180, 1370, 451
         height, width = im.shape[:2]
@@ -1539,15 +1547,18 @@ class Reader:
             return None
         counts, used = [], set()
         for x, y in shields:
-            labels = [index for index, (_, dx, dy) in enumerate(tokens) if 42 <= dx - x <= 135 and abs(dy - y) <= 10]
-            if len(labels) != 1 or labels[0] in used:
-                return None
-            index = labels[0]
-            value = tokens[index][0].strip()
-            if not re.fullmatch(r"[1-9]\d*(?:,\d{3})*", value):
+            if scoped:
+                value = self.read_fixed_line(im, (x + 45, y - 16, x + 111, y + 16), scale=3, minimum_score=.90)
+            else:
+                labels = [i for i, (_, dx, dy) in enumerate(tokens) if 42 <= dx - x <= 135 and abs(dy - y) <= 10]
+                if len(labels) != 1 or labels[0] in used:
+                    return None
+                index = labels[0]
+                value = tokens[index][0].strip()
+                used.add(index)
+            if not re.fullmatch(r"0|[1-9]\d*(?:,\d{3})*", value or ""):
                 return None
             counts.append(int(value.replace(",", "")))
-            used.add(index)
         return tuple(counts)
 
     def outfit_field_evidence(self, im):
