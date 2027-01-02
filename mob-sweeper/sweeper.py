@@ -6278,6 +6278,11 @@ class Sweeper:
                     return
             if self.wake_for_native_search():
                 return
+            catalog = self.fort_catalog
+            if (refreshed and self.plan.get("forts", {}).get("enabled") and self.observer and catalog
+                    and catalog["revision"] == self.revision and self.unsurveyed_owned_forts(catalog)
+                    and self.deferred_maintenance_at(12) is None):
+                return
 
     def matching_active_march(self, im, pending):
         matches = [observation for observation in self.r.observed_sweeping_marches(im)

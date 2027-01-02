@@ -1176,6 +1176,20 @@ class SweepTests(unittest.TestCase):
         self.device.shot.assert_called_once()
         self.assertEqual(self.device.taps, [])
 
+    def test_empty_search_rechecks_an_unsurveyed_owned_fort_at_the_workflow_wake(self):
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.observer = Mock()
+        self.bot.fort_catalog = {"revision": self.bot.revision,
+                                 "visible_forts": [{"base": (319, 480), "access": "owned"}], "surveys": []}
+        self.device.shot = Mock(return_value="map")
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+
+        self.bot.wait_after_search(60)
+
+        self.assertEqual(self.now, TIME + 10)
+        self.device.shot.assert_called_once()
+        self.assertEqual(self.device.taps, [])
+
     def test_empty_search_retry_yields_on_a_fresh_exact_return_before_the_quoted_eta(self):
         order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60, "binding": self.bot.binding}
         self.bot.journal["marches"] = [order]
