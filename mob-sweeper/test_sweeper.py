@@ -1092,16 +1092,17 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.pt(243, 172)])
         self.assertNotIn("pending", self.journal())
 
-    def test_faded_banner_on_complete_quote_does_not_wait_or_send(self):
+    def test_faded_banner_on_complete_quote_gets_one_fresh_read_without_sending(self):
         self.bot.is_army_screen = lambda frame: True
         self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
         self.reader.sweep_target = lambda frame: self.reader.target
         self.reader.encounter_difficulty = Mock(return_value=None)
         self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
-        self.device.shot = Mock(side_effect=["before", "faded"])
+        self.device.shot = Mock(side_effect=["before", "faded", "still faded"])
         self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
-        self.reader.encounter_difficulty.assert_called_once_with("faded")
-        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual([call.args[0] for call in self.reader.encounter_difficulty.call_args_list],
+                         ["faded", "still faded"])
+        self.assertEqual(self.device.shot.call_count, 3)
         self.assertEqual(self.device.taps, [s.pt(243, 172)])
         self.assertNotIn("pending", self.journal())
 
@@ -1114,10 +1115,40 @@ class SweepTests(unittest.TestCase):
         self.bot.highlighted = lambda frame, y: True
         self.device.frame = "armies"
         current = self.bot.shot()
-        self.assertIs(self.bot.select_order(current, ROW["name"], MOB), current)
-        self.assertEqual(self.bot.commit_dispatch(current, MOB, ROW["name"], 279), "error")
+        self.assertIsNone(self.bot.select_order(current, ROW["name"], MOB))
+        self.assertEqual(self.bot.commit_dispatch(current, MOB, ROW["name"], 279), "skip")
         self.assertEqual(self.device.taps, [])
         self.assertNotIn("pending", self.journal())
+
+    def test_raw_quote_conflict_stops_selection_without_retry_or_send(self):
+        self.bot.is_army_screen = lambda frame: True
+        self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.reader.sweep_target = lambda frame: self.reader.target
+        self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
+        self.reader.fast_order_preview = Mock(return_value={
+            "target": self.reader.target, "stamina": ROW["stamina"], "seconds": 278,
+            "cost": 20, "power": 51810, "difficulty": "evenly matched",
+        })
+        self.bot.observe_event = Mock()
+        self.device.shot = Mock(side_effect=["before", "conflicting"])
+        self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
+        self.bot.observe_event.assert_any_call("order_conflict", fields=["seconds"])
+        self.assertEqual(self.device.shot.call_count, 2)
+        self.assertEqual(self.device.taps, [s.pt(243, 172)])
+        self.assertNotIn("pending", self.journal())
+
+    def test_same_army_and_target_recover_after_ambiguous_first_difficulty_read(self):
+        self.bot.is_army_screen = lambda frame: True
+        self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
+        self.reader.sweep_target = lambda frame: self.reader.target
+        self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
+        self.reader.difficulty_evidence = lambda frame: ("evenly matched" if frame == "stable" else None, False)
+        self.device.shot = Mock(side_effect=["before", "forming", "stable"])
+        selected = self.bot.select_order(self.bot.shot(), ROW["name"], MOB)
+        self.assertEqual(selected, "stable")
+        self.assertEqual(self.device.shot.call_count, 3)
+        self.assertEqual(self.bot.commit_dispatch(selected, MOB, ROW["name"], 279), "pending")
+        self.assertEqual(self.device.taps, [s.pt(243, 172), s.SEND])
 
     def test_send_refuses_any_conflicting_fast_quote_even_when_the_full_quote_matches(self):
         self.bot.highlighted = lambda frame, y: True

@@ -2610,11 +2610,7 @@ class Sweeper:
                     if len(current_rows) != 1 or normalized(current_rows[0]["name"]) != name:
                         return "unreadable"
                     row = current_rows[0]
-                preview = None if self.order_frame_binding is not None else self.fast_preview_for(im, mob, row)
-                if preview:
-                    ok, secs, cost = True, preview["seconds"], preview["cost"]
-                else:
-                    ok, secs, cost = self.r.order(im)
+                ok, secs, cost = self.r.order(im)
                 if not ok or secs is None or cost is None or cost <= 0:
                     if not ok and any("outside" in word.lower() for word, _, _ in self.r.read(im, 470, 500, 1438, 805)):
                         out_of_range += 1
@@ -2626,8 +2622,8 @@ class Sweeper:
                     far += 1
                 else:
                     self.travel_observations[normalized(row["name"]), x, y] = secs, self.now()
-                    power = preview["power"] if preview else self.r.target_power(im)
-                    difficulty = preview["difficulty"] if preview else self.r.encounter_difficulty(im)
+                    power = self.r.target_power(im)
+                    difficulty = self.r.encounter_difficulty(im)
                     why, score = self.matchup(row, mob, power, cost, secs, difficulty)
                     if why:
                         unsuited += 1
@@ -2746,13 +2742,15 @@ class Sweeper:
         army_screen = getattr(self.r, "army_screen", None)
         return army_screen(frame) if army_screen else self.r.screen(frame, fast=False) == "armies"
 
-    def fast_preview_for(self, frame, mob, row):
+    def quote_disagreements(self, frame, target, stamina, seconds, cost, power, difficulty):
         read_preview = getattr(self.r, "fast_order_preview", None)
         preview = read_preview(frame) if read_preview else None
-        if (preview and preview["difficulty"] is not None
-                and preview["target"] == (mob[0], list(mob[1])) and preview["stamina"] == row["stamina"]):
-            return preview
-        return None
+        if not preview:
+            return ()
+        exact = {"target": target, "stamina": stamina, "seconds": seconds, "cost": cost,
+                 "power": power, "difficulty": difficulty}
+        return tuple(field for field, value in exact.items()
+                     if preview[field] is not None and value is not None and preview[field] != value)
 
     def order_device_binding(self):
         device = self.d
@@ -2844,8 +2842,6 @@ class Sweeper:
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
                 return "wrong" if len(names) == 1 else "unreadable"
-            if not authoritative and self.fast_preview_for(im, mob, selected[0]):
-                return "ready"
             target = self.r.sweep_target(im)
             if target is None:
                 reason = "exact target level or coordinates unreadable"
@@ -2867,16 +2863,27 @@ class Sweeper:
                     return "unavailable"
             if can_send:
                 # All fields, including the transient banner, come from this one capture.
-                if not authoritative or not read_difficulty:
+                if not authoritative and read_difficulty:
+                    difficulty, conflict = read_difficulty(im)
+                    if conflict:
+                        reason = "difficulty readers disagree on the displayed quote"
+                        return "difficulty_conflict"
+                elif not read_difficulty:
                     difficulty = self.r.encounter_difficulty(im)
                 banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
-                if authoritative and banner is not None and banner != difficulty:
+                if banner is not None and banner != difficulty:
                     reason = "difficulty readers disagree on the displayed quote"
                     return "difficulty_conflict"
-                if difficulty is None or (banner is not None and difficulty != banner):
+                power = self.r.target_power(im)
+                conflicts = self.quote_disagreements(im, target, selected[0]["stamina"], seconds, cost, power, difficulty)
+                if conflicts:
+                    reason = f"the two preview readers disagree on {', '.join(conflicts)}"
+                    self.observe_event("order_conflict", fields=list(conflicts))
+                    return "quote_conflict"
+                if difficulty is None:
                     reason = "difficulty banner unreadable on the displayed quote"
                     return "difficulty_unreadable"
-                if self.r.target_power(im) is None:
+                if power is None:
                     reason = "target power unreadable"
                     return "pending"
             return "ready"
@@ -2884,11 +2891,13 @@ class Sweeper:
         state = observe(frame)
         if state == "ready":
             return frame
-        if state in ("other", "target_changed", "difficulty_unreadable"):
+        terminal = ("other", "target_changed", "difficulty_conflict", "quote_conflict")
+        forming = ("pending", "difficulty_unreadable")
+        if state in terminal:
             self.log(f"Army selection stopped for {commander}: {reason}")
             return None
         previous_highlight = names
-        if state not in ("pending", "identity_unreadable"):
+        if state not in (*forming, "identity_unreadable"):
             if self.jpeg_first_order:
                 binding = self.order_device_binding()
             if not self.tap_army_row(frame, commander):
@@ -2906,11 +2915,11 @@ class Sweeper:
             nonlocal resolved, samples
             resolved = observe(im)
             samples += 1
-            return (resolved in ("ready", "target_changed", "difficulty_unreadable")
+            return (resolved in ("ready", *terminal)
                     or (resolved == "wrong" and names != previous_highlight) or samples >= 2)
 
         current = self.wait_for(settled, limit=1.5)
-        if samples == 1 and resolved == "pending":
+        if samples == 1 and resolved in forming:
             # The correct commander and target are visible. Allow one fresh read of the
             # forming quote when capture alone consumed the initial observation window.
             self.action_allowed()
@@ -2947,21 +2956,21 @@ class Sweeper:
                 or not 0 <= seconds <= rule["max_march_minutes"] * 60
                 or abs(seconds - preview_seconds) > 30 or row["stamina"] < cost):
             return "error"
-        difficulty = self.r.encounter_difficulty(im)
-        read_preview = getattr(self.r, "fast_order_preview", None)
-        preview = read_preview(im) if read_preview else None
-        if preview:
-            same_target = preview["target"] == (level, list(coordinates))
-            same_amounts = (preview["stamina"], preview["seconds"], preview["cost"], preview["power"]) == (
-                row["stamina"], seconds, cost, defender_power)
-            same_difficulty = preview["difficulty"] is None or preview["difficulty"] == difficulty
-            if not (same_target and same_amounts and same_difficulty):
-                self.log("Dispatch skipped: the two preview readers disagree")
-                return "error"
-            banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
-            if banner is not None and banner != difficulty:
-                self.log("Dispatch skipped: the two difficulty readers disagree")
-                return "error"
+        read_difficulty = getattr(self.r, "difficulty_evidence", None)
+        difficulty, conflict = read_difficulty(im) if read_difficulty else (self.r.encounter_difficulty(im), False)
+        banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
+        if conflict or (banner is not None and banner != difficulty):
+            self.log("Dispatch skipped: the two difficulty readers disagree")
+            return "error"
+        if difficulty is None or defender_power is None:
+            self.log("Dispatch skipped: full quote is unreadable")
+            return "skip"
+        conflicts = self.quote_disagreements(im, (level, list(coordinates)), row["stamina"], seconds, cost,
+                                            defender_power, difficulty)
+        if conflicts:
+            self.log(f"Dispatch skipped: the two preview readers disagree on {', '.join(conflicts)}")
+            self.observe_event("order_conflict", fields=list(conflicts))
+            return "error"
         reason, _ = self.matchup(row, mob, defender_power, cost, seconds, difficulty)
         if reason:
             return "skip"
