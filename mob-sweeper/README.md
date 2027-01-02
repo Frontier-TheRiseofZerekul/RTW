@@ -4,7 +4,7 @@ RTA is a local Windows automation tool for LOTR: Rise to War through Android Deb
 
 ## Quick start
 
-1. Get the `scripts` branch of this repository and open the `mob-sweeper` folder. Run `install.bat`. The launcher needs standard Python with Tk support. The console runner can work without Tk.
+1. Get the `RTA` branch of this repository and open the `mob-sweeper` folder. Run `install.bat`. The launcher needs standard Python with Tk support. The console runner can work without Tk.
 2. Open RTW on the world map with English text and a landscape 16:9 game view. In BlueStacks Desktop, open **Settings → Advanced**, enable the loopback Android connection, and save. Use the port shown in your instance. [BlueStacks Desktop ADB setup](https://support.bluestacks.com/hc/en-us/articles/50160237316237-How-to-Use-BlueStacks-Desktop-with-AI-Agents).
 3. Open `RTA.bat` if you want the settings window. Enter your ADB executable, serial, and any custom local ADB server port in **Connection**. Use `check.bat` to check screen recognition without tapping the game. The launcher does not appear when you start the console runner.
 4. In **Commanders**, select the roster and limits. Click **Save**, then **Dry run** to validate. If the plan is paused, use **Resume** when ready. **One sweep** attempts at most one dispatch and waits for its matching battle report. **Start** runs continuously. Use automation only where your server permits it.

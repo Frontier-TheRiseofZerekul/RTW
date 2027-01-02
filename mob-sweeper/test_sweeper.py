@@ -810,7 +810,7 @@ class SweepTests(unittest.TestCase):
                 self.bot.wait_for = wait_for_selection
                 self.assertEqual(self.bot.go_anchor("home", frame=frame, owner=owner,
                                                     expected_home=FIXTURE_HOME), eligible)
-                self.assertEqual(self.device.taps, [s.pt(746, 405)] if owner == "Home" else [])
+                self.assertEqual(self.device.taps, [s.pt(746, 285)] if owner == "Home" else [])
 
     def test_home_search_uses_native_search_and_validates_origin_from_land_or_neutral_map(self):
         for state, origin, expected in (
@@ -1084,6 +1084,48 @@ class SweepTests(unittest.TestCase):
                     self.bot.probe.assert_called_once_with("current", 40)
                 else:
                     self.bot.probe.assert_not_called()
+
+    def test_local_session_resume_uses_verified_nearby_selection_without_reentering_castle(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "resuming", "local_search_radius": 15})
+        older = {"binding": self.bot.binding, "session_id": "older", "home": list(FIXTURE_HOME)}
+        own_result = {**older, "session_id": "resuming", "reported_at": TIME - 1}
+        self.bot.journal.update(marches=[older], receipts=[own_result])
+        self.device.frame = "map"
+        self.reader.centered_settlement_owner = lambda _frame, owner: owner == "Home"
+        nearby = (316, 480)
+        self.reader.map_selection = Mock(return_value=("land", nearby))
+        self.bot.open_local_search = Mock(return_value=(45, nearby, None, None))
+        self.bot.go_anchor = Mock(return_value=False)
+        self.bot.run_continuous = Mock(return_value=0)
+
+        self.assertEqual(self.bot.run_local("Home", FIXTURE_HOME), 0)
+        self.bot.open_local_search.assert_called_once_with(45, home=FIXTURE_HOME, owner="Home", known_land=(nearby,))
+        self.bot.go_anchor.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+
+        self.bot.open_local_search.reset_mock()
+        self.bot.report = Mock()
+        self.assertEqual(self.bot.run_local("Wrong name", FIXTURE_HOME), 1)
+        self.bot.open_local_search.assert_not_called()
+        self.bot.go_anchor.assert_called_once_with("home", owner="Wrong name", expected_home=FIXTURE_HOME)
+
+    def test_automatic_roster_uses_current_exact_troops_and_defender_power_without_old_battles(self):
+        plan = {"session_id": "full-roster", "selection": {"mode": "auto", "max_total_commanders": None,
+                                                         "max_concurrent": None, "exclude": ["Boromir"],
+                                                         "auto": {"min_troops": 1}},
+                "safety": {"allowed_difficulties": ["Evenly matched"], "max_defender_power": 51810,
+                           "min_power_percent_of_defender": 115}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.assertFalse(self.bot.plan_error)
+        self.assertIsNone(self.bot.concurrency())
+        row = {**ROW, "name": "Faramir", "troop_count": 2500, "power": 60000}
+        self.assertEqual(self.bot.check_row(row, MOB)[1], "")
+        self.assertEqual(self.bot.matchup(row, MOB, 51810, 10, 180, "evenly matched"), ("", None))
+        self.assertTrue(self.bot.check_row({**row, "troop_count": None}, MOB)[1])
+        self.assertTrue(self.bot.check_row({**row, "name": "Boromir"}, MOB)[1])
+        self.assertTrue(self.bot.matchup({**row, "power": 50000}, MOB, 51810, 10, 180, "evenly matched")[0])
+        self.assertTrue(self.bot.matchup(row, MOB, 51810, 10, 180, None)[0])
 
     def test_cycle_reports_unverified_preview_and_cursor_instead_of_empty_search(self):
         self.bot.once = True

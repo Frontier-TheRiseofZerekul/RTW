@@ -1861,11 +1861,11 @@ class Sweeper:
         if selection != "settlement":
             if self.r.castle_icon(im):
                 point = CASTLE
-            elif selection == "neutral" and owner and expected_home and self.r.world_map_menu_visible(im):
+            elif selection in ("neutral", "land") and owner and expected_home and self.r.world_map_menu_visible(im):
                 label = self.r.centered_settlement_label(im, owner)
                 if label is None:
                     return False
-                point = pt(label[0], label[1] + 210)
+                point = pt(label[0], label[1] + 90)
             else:
                 return False
             self.tap(point, verified_frame=im)
@@ -2473,6 +2473,11 @@ class Sweeper:
         safety = self.plan.get("safety", {})
         if not encounter_allowed(self.plan, row["name"], difficulty):
             return "encounter difficulty unreadable or disallowed", None
+        power_ratio = safety.get("min_power_percent_of_defender")
+        if power_ratio is not None and (type(defender_power) is not int or defender_power <= 0
+                                        or type(row["power"]) is not int
+                                        or 100 * row["power"] < power_ratio * defender_power):
+            return "current army power below the configured defender ratio", None
         loss_counts = self.session().get("totals", metrics())["losses"]
         remaining = None
         if "max_session_losses" in safety and not loss_counts["unreadable_receipts"]:
@@ -2588,13 +2593,14 @@ class Sweeper:
             return "unreadable"
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
         included, _ = selection_lists(self.plan)
-        auto = self.plan.get("selection", {}).get("auto_fill", False)
+        selection = self.plan.get("selection", {})
+        auto = selection.get("auto_fill", selection.get("mode") == "auto")
         checked = {normalized(march["commander"]) for march in self.journal["marches"]
                    if self.requalifiable_order(march["commander"]) is None}
         seen_pages = set()
-        scrolls_left = 2
+        page = 0
         x, y = mob[1]
-        for page in range(3):
+        while True:
             rows = self.visible_army_rows(im)
             signature = tuple((normalized(row["name"]), row.get("troop_count") is not None) for row in rows)
             clipped_counts = set()
@@ -2622,7 +2628,7 @@ class Sweeper:
                     continue
                 checked.add(name)
                 if rule is None:
-                    if name in included:
+                    if name in included or auto:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
                 if why and not self.can_prepare_low_troop_refill(why):
@@ -2677,7 +2683,7 @@ class Sweeper:
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
-            if best or (included and included <= checked and not auto) or not scrolls_left:
+            if best or (included and included <= checked and not auto):
                 break
             visible = self.r.armies(im)
             names = {r["name"] for r in visible if self.army_row_band(r["y"]) is not None}
@@ -2690,10 +2696,10 @@ class Sweeper:
                 break
             moved = (self.scroll_armies(names, up=scroll_up, needed_counts=clipped_counts)
                      if clipped_counts else self.scroll_armies(names, up=scroll_up))
-            scrolls_left -= 1
             if moved is None:
                 break
             im = moved
+            page += 1
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
             self.leave_army_search(im)
@@ -3753,7 +3759,7 @@ class Sweeper:
         if marches:
             oldest = min(marches, key=lambda march: march["eta_at"])
             next_order = min(marches, key=self.report_due_at)
-            quick = not self.once and self.concurrency() > 1
+            quick = not self.once and self.concurrency() != 1
             if self.check_due_report(next_order, quick=quick):
                 self.report("battle verified")
                 return
@@ -3898,7 +3904,7 @@ class Sweeper:
             if not due:
                 return
             for order in due:
-                if self.check_due_report(order, quick=self.concurrency() > 1):
+                if self.check_due_report(order, quick=self.concurrency() != 1):
                     return
 
     def matching_active_march(self, im, pending):
@@ -3983,7 +3989,7 @@ class Sweeper:
                 self.nap(15)
             return
         age = self.now() - pending["attempted_at"]
-        if (self.concurrency() > 1 and age < min(120, pending["march_seconds"])
+        if (self.concurrency() != 1 and age < min(120, pending["march_seconds"])
                 and self.outbound_report_fallback != pending["attempted_at"]):
             try:
                 with self.watch_screen("outbound confirmation", 12):
@@ -3993,7 +3999,7 @@ class Sweeper:
             except ScreenStalled:
                 self.outbound_report_fallback = pending["attempted_at"]
                 self.log("Outbound view time limit reached; awaiting the exact battle report")
-        quick = not self.once and self.concurrency() > 1 and age < pending["march_seconds"] + 120
+        quick = not self.once and self.concurrency() != 1 and age < pending["march_seconds"] + 120
         related = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         next_order = min([pending, *related], key=self.report_due_at)
         if self.check_due_report(next_order, quick=quick):
@@ -4205,7 +4211,21 @@ class Sweeper:
                 return 1
             if any(order.get("session_id") != session_id for order in orders):
                 with self.watch_screen("verify settlement before a new session", 15):
-                    if not self.go_anchor("home", owner=owner, expected_home=home):
+                    resumed = any(receipt.get("session_id") == session_id and receipt.get("home") == list(home)
+                                  and receipt["binding"] == self.binding for receipt in self.journal["receipts"])
+                    frame = self.shot() if resumed else None
+                    at_own_settlement = resumed and self.r.centered_settlement_owner(frame, owner)
+                    if at_own_settlement:
+                        scene = self.search_scene(frame)
+                        kind, point = self.r.map_selection(frame) if scene == "map" else (None, None)
+                        radius = self.plan.get("local_search_radius", 0)
+                        nearby_land = (point,) if kind == "land" and point is not None and (
+                            (point[0] - home[0]) ** 2 + (point[1] - home[1]) ** 2 <= radius ** 2) else ()
+                        upper = max(rule["max_level"] for rule in self.rules())
+                        if self.open_local_search(upper, home=home, owner=owner, known_land=nearby_land) is None:
+                            self.report(self.local_search_issue)
+                            return 1
+                    elif not self.go_anchor("home", owner=owner, expected_home=home):
                         self.report("could not verify the settlement for a fresh sweep session")
                         return 1
             self.local_home = self.home_coordinates = home
@@ -4536,7 +4556,7 @@ def main(argv=None):
             if args.live_maintenance or args.heal_once:
                 from maintenance_live import GameMaintenance
 
-                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=heal_home)
+                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=heal_home or local_home)
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
             if local_home:

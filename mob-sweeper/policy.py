@@ -78,23 +78,27 @@ def check_policy(plan, check_sweep_rule):
     if "include" in selection and include & exclude:
         raise ValueError("selection.include and selection.exclude overlap")
     include -= exclude
-    if "max_concurrent" in selection:
-        integer(selection["max_concurrent"], 1, 40, "max_concurrent")
+    for key in ("max_concurrent", "max_total_commanders"):
+        value = selection.get(key)
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f"{key} must be a positive integer or null for unlimited")
     cap = selection.get("max_total_commanders")
-    if cap is not None:
-        integer(cap, 1, 40, "max_total_commanders")
+    if "max_total_commanders" in selection:
         text(plan.get("session_id"), "session_id is required with max_total_commanders")
-        if len(include) > cap:
+        if cap is not None and len(include) > cap:
             raise ValueError("included commander count exceeds max_total_commanders")
     if auto_fill:
-        if cap is None:
-            raise ValueError("auto_fill requires max_total_commanders")
+        if "max_total_commanders" not in selection:
+            raise ValueError("auto_fill requires max_total_commanders or explicit null for unlimited")
         auto = selection.get("auto", {})
         fields(auto, {"min_level", "max_level", "min_stamina", "min_power", "min_troops", "max_march_minutes", "avoid"}, "selection.auto")
         check_sweep_rule({**auto, "commander": "automatic"}, "sweep")
         required = {"allowed_difficulties", "min_verified_battles", "min_supported_win_percent", "max_losses_per_battle"}
-        if not isinstance(plan.get("safety"), dict) or not required <= plan["safety"].keys():
-            raise ValueError("auto_fill requires a supported win threshold, minimum evidence and per-battle loss limit")
+        safety = plan.get("safety", {})
+        current_army = {"allowed_difficulties", "max_defender_power", "min_power_percent_of_defender"}
+        if (not isinstance(safety, dict)
+                or not (required <= safety.keys() or (current_army <= safety.keys() and "min_troops" in auto))):
+            raise ValueError("auto_fill requires exact historical risk limits or current troop, difficulty and power limits")
     elif "auto" in selection:
         raise ValueError("selection.auto requires auto_fill")
     if "include" in selection and any(normalized(row["commander"]) not in include for row in plan.get("sweep", [])):
@@ -121,12 +125,15 @@ def check_policy(plan, check_sweep_rule):
 
     safety = plan.get("safety", {})
     fields(safety, {"min_verified_battles", "min_supported_win_percent", "max_losses_per_battle",
-                    "max_session_losses", "max_defender_power", "allowed_difficulties"}, "safety")
+                    "max_session_losses", "max_defender_power", "min_power_percent_of_defender",
+                    "allowed_difficulties"}, "safety")
     for key, maximum in (("min_verified_battles", 100), ("min_supported_win_percent", 100),
                          ("max_losses_per_battle", 1_000_000), ("max_session_losses", 1_000_000_000),
                          ("max_defender_power", 1_000_000_000)):
         if key in safety:
             integer(safety[key], 1 if key == "min_verified_battles" else 0, maximum, key)
+    if "min_power_percent_of_defender" in safety:
+        integer(safety["min_power_percent_of_defender"], 100, 1_000, "min_power_percent_of_defender")
     if safety:
         allowed = safety.get("allowed_difficulties")
         if not isinstance(allowed, list) or not allowed:
@@ -394,6 +401,8 @@ def available_commands(requested, marches, pending):
     """Only positively acknowledged marches may share an active dispatch session."""
     if pending is not None:
         return 0
+    if requested is None:
+        return math.inf
     return max(0, requested - len(marches))
 
 

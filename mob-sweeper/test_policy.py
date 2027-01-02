@@ -19,6 +19,16 @@ BATTLE = {"commander": "A", "commander_level": 43, "mob": "Marshal", "defender_p
 
 
 class CommanderPolicyTests(unittest.TestCase):
+    def test_explicit_unlimited_commander_caps_do_not_enable_duplicates_or_pending_actions(self):
+        limits = {"max_concurrent": None, "max_total_commanders": None, "auto_fill": True, "exclude": ["B"]}
+        plan = validate_plan({"session_id": "fixture", "selection": limits, "safety": SAFETY})
+        deployed = [{"commander": f"unit {index}", "coordinates": [5, index]} for index in range(50)]
+        self.assertGreater(available_commands(limits["max_concurrent"], deployed, None), 0)
+        self.assertEqual(available_commands(limits["max_concurrent"], deployed, {"commander": "A"}), 0)
+        self.assertTrue(occupied(deployed, "Unit 22"))
+        self.assertEqual(roster_status(plan, [f"unit {index}" for index in range(50)], "A"), "")
+        self.assertEqual(roster_status(plan, [], "B"), "commander excluded")
+
     def test_manual_automatic_and_hybrid_rosters(self):
         for selection, roster, expected in [
             ({"include": ["A", "B"], "exclude": ["C"], "max_total_commanders": 5}, [], {"A", "B"}),
