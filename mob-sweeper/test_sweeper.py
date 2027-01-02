@@ -363,6 +363,61 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(searches, [3, 1])
         self.assertEqual(self.device.taps, [s.MOB] * 3)
 
+    def test_completion_deadline_cannot_restart_a_focused_two_result_search(self):
+        first = (40, FIXTURE_HOME, 1, 2)
+        second = (*first[:2], 2, first[3])
+        cards = {"card 1": MOB, "card 2": (40, (121, 340), "Marshal")}
+        panels = {"panel 1": first, "panel 2": second}
+        self.bot.journal["marches"] = [{"commander": "Other", "coordinates": [30, 40],
+                                        "attempted_at": self.now, "eta_at": self.now + 190,
+                                        "binding": self.bot.binding}]
+        self.reader.panel = lambda frame: panels.get(frame, (None, None, None, None))
+        self.reader.card = cards.get
+        self.reader.screen = lambda frame: "search" if frame in panels else "map"
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.device.frame = "panel 1"
+        self.bot.shot()
+        reopened = []
+        device_tap = self.device.tap
+
+        def tap(x, y):
+            device_tap(x, y)
+            if (x, y) == s.MOB:
+                self.device.frame = self.device.frame.replace("panel", "card")
+                self.now += 7
+            if (x, y) == s.GO:
+                self.device.frame = "panel 2"
+
+        def open_search(level, *, frame, expected_origin):
+            self.assertEqual((level, expected_origin), first[:2])
+            self.assertEqual(frame, "card 1")
+            reopened.append(frame)
+            self.device.frame = "panel 1"
+            self.bot.shot()
+            return level
+
+        self.device.tap = tap
+        self.bot.open_search = open_search
+        self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := self.bot.shot()) else None
+        self.assertEqual(list(self.bot.search_candidates("current", first, set())), list(cards.values()))
+        self.assertEqual(reopened, ["card 1"])
+        self.assertEqual(self.device.taps, [s.MOB, s.GO, s.MOB])
+        self.assertEqual(self.bot.search_remaining, 0)
+        self.assertEqual(len(self.bot.journal["marches"]), 1)
+
+    @unittest.skipUnless(os.getenv("RTW_LIMIT_SEARCH_FIXTURES"), "limit trial frames were not supplied")
+    def test_saved_limit_trial_reopens_same_scope_and_first_card_three_times(self):
+        root = Path(os.environ["RTW_LIMIT_SEARCH_FIXTURES"])
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+
+        def frame(index):
+            return s.recognition_frame(s.cv2.imread(str(root / f"frame-{index:02d}.jpg")), 1920)
+
+        scopes = [reader.panel(frame(index)) for index in (2, 8, 16)]
+        cards = [reader.card(frame(index)) for index in (4, 11, 19)]
+        self.assertEqual(scopes, [(40, (563, 940), 1, 2)] * 3)
+        self.assertEqual(cards, [(40, (565, 942), "Snaga Thrak")] * 3)
+
     def test_reused_result_advances_without_reopening_a_reserved_destination(self):
         occupied_scope = (40, FIXTURE_HOME, 1, 2)
         next_scope = (40, occupied_scope[1], 2, 2)
