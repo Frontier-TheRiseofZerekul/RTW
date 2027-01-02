@@ -1868,6 +1868,8 @@ class Sweeper:
         adb_at = self.input_seconds
         self.watch_phase = {"phase": phase, "started": now, "deadline": now + seconds,
                             "fingerprint": None, "unchanged_since": now,
+                            "progress_at": now, "progress_seen": set(),
+                            "mob": failed_evidence[1].get("mob") if failed_evidence else None,
                             "first_frame": self.trace_epoch + self.capture_count + int(not self.frame_current)}
         try:
             yield
@@ -1896,6 +1898,12 @@ class Sweeper:
                               "screen_fingerprint": phase["fingerprint"]}
         raise ScreenStalled(f'{phase["phase"]} exceeded its screen time budget')
 
+    def mark_workflow_progress(self, identity):
+        phase = self.watch_phase
+        if phase is not None and identity not in phase["progress_seen"]:
+            phase["progress_seen"].add(identity)
+            phase["progress_at"] = self.monotonic()
+
     def mark_verified_army_progress(self, name):
         phase = self.watch_phase
         if phase is None or phase["phase"] != "army selection":
@@ -1903,6 +1911,7 @@ class Sweeper:
         completed = phase.setdefault("verified_armies", set())
         if name not in completed:
             completed.add(name)
+            self.mark_workflow_progress(("army", normalized(name)))
             phase["deadline"] = max(phase["deadline"], self.monotonic() + 6)
 
     def is_current_frame(self, frame):
@@ -1993,6 +2002,9 @@ class Sweeper:
             self.observer.event(kind, **fields)
 
     def observe_scene(self, frame, label):
+        if self.is_current_frame(frame) and label in ("map", "search", "armies", "reports", "Apothecary",
+                                                      "Barracks", "Conscript", "Army", "Outfit"):
+            self.mark_workflow_progress(("scene", label))
         if self.observer and frame is self.last_im and self.frame_current:
             key = (self.trace_epoch + self.capture_count, label)
             phase = self.watch_phase["phase"] if self.watch_phase else None
@@ -2944,7 +2956,12 @@ class Sweeper:
             tokens = sorted(self.r.read(frame, 565, 370, 950, 500), key=lambda token: token[1])
             return "No suitable land tile" in " ".join(text for text, _, _ in tokens)
 
-        return self.wait_for(resolved, limit=3)
+        frame = self.wait_for(resolved, limit=3)
+        if self.is_current_frame(frame):
+            panel = self.r.panel(frame)
+            if panel != before:
+                self.mark_workflow_progress(("search result", panel))
+        return frame
 
     def restore_search_index(self, scope):
         level, origin, index, budget = scope
@@ -4156,7 +4173,10 @@ class Sweeper:
                     and self.run_context.get("mode") == "continuous" and not self.workflow_recovering
                     and self.journal["pending"] is None
                     and not (self.maintenance.pending and self.watch_phase["phase"].startswith("maintenance"))):
-                raise WorkflowRecheck(f"ten seconds without input during {self.watch_phase['phase']}")
+                mob = self.watch_phase["mob"]
+                if mob is not None:
+                    self.used[mob[1]] = self.now() + 60
+                raise WorkflowRecheck(f"ten seconds without input or verified progress during {self.watch_phase['phase']}")
             interval = min(deadline, attempted + 0.025) - self.monotonic()
             if interval > 0:
                 self._sleep(interval)
@@ -4807,6 +4827,14 @@ class Sweeper:
                                                subject=subject, roster=roster)
             except ObserverUnavailable:
                 raise
+            except WorkflowRecheck as error:
+                self.action_allowed()
+                if self.maintenance.pending is None:
+                    retry = getattr(driver, "unreadable_retry_seconds", 120)
+                    schedule = self.maintenance.updated_schedule(session_id, self.revision, kind, subject,
+                                                                 self.now() + retry, str(error))
+                    self.maintenance.save({**self.maintenance.data, "schedule": schedule})
+                raise
             except (InputNotInvoked, ScreenStalled) as error:
                 self.action_allowed()
                 if self.maintenance.pending is not None:
@@ -5071,7 +5099,10 @@ class Sweeper:
         return self.nap(seconds)
 
     def workflow_check_at(self):
-        return max(self.last_game_input, self.last_workflow_check) + 10
+        latest = self.last_game_input
+        if self.watch_phase and not self.workflow_recovering and (self.run_context or {}).get("mode") == "continuous":
+            latest = min(latest, self.watch_phase["progress_at"])
+        return max(latest, self.last_workflow_check) + 10
 
     def refresh_stalled_workflow(self, frame=None):
         """Wake the scheduler from a long idle without issuing an input to test readiness."""
@@ -5084,7 +5115,7 @@ class Sweeper:
         self.last_workflow_check = self.monotonic()
         self.observe_scene(frame, scene)
         self.observe_march_rail_due()
-        self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without an input")
+        self.observe_event("workflow_refresh", scene=scene, reason="ten seconds without input or verified progress")
         return True
 
     def recover_stalled_workflow(self):
@@ -5119,6 +5150,9 @@ class Sweeper:
             recover = getattr(self.maintenance_driver, "recover_to_sweep", None)
             if recover is not None and recover():
                 return True
+            if getattr(self.r, "navigation_view", None) is not None:
+                frame = self.last_im if self.has_fresh_frame() else self.shot()
+                return self.recover_native_map(frame, preserve_search=True) is not None
             return self.to_map() is not None
         finally:
             self.workflow_recovering = False

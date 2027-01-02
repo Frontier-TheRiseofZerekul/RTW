@@ -3384,6 +3384,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.GO])
         self.bot.observe_march_rail_due.assert_called_once()
 
+    def test_ineffective_inputs_do_not_extend_a_stalled_workflow(self):
+        self.device.frame = "map"
+        self.bot.run_context = {"mode": "continuous"}
+        self.bot.observe_march_rail_due = Mock()
+        with self.assertRaises(s.WorkflowRecheck):
+            with self.bot.watch_screen("native list", 30):
+                self.bot.mark_workflow_progress(("scene", "map"))
+                for _ in range(5):
+                    self.now += 2
+                    self.bot.tap(s.BACK)
+                    self.bot.mark_workflow_progress(("scene", "map"))
+                self.bot.wait_for(lambda frame: False)
+        self.assertEqual(self.device.taps, [s.BACK] * 5)
+
     def test_workflow_recheck_does_not_tap_search_with_fresh_completion_due(self):
         self.device.frame = (40, FIXTURE_HOME, 1, 3)
         self.reader.panel = lambda frame: frame
