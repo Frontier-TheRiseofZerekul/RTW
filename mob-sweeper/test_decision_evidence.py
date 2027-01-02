@@ -1,5 +1,6 @@
 """Exercise private replay retention without a game connection."""
 
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -12,10 +13,25 @@ from zipfile import ZipFile
 import cv2
 import numpy as np
 
-from decision_evidence import DecisionEvidence, MANIFEST_BYTES
+from decision_evidence import DecisionEvidence, MANIFEST_BYTES, SLOTS
 
 
 class DecisionEvidenceTests(unittest.TestCase):
+    def test_runtime_evidence_slots_are_registered(self):
+        root = Path(__file__).resolve().parent
+        missing = []
+        for source in (root / "sweeper.py", root / "maintenance_live.py"):
+            for call in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if not isinstance(call, ast.Call):
+                    continue
+                labels = [keyword.value.elts[0] for keyword in call.keywords
+                          if keyword.arg == "failed_evidence" and isinstance(keyword.value, ast.Tuple)]
+                if getattr(call.func, "attr", None) == "retain_decision_evidence" and call.args:
+                    labels.append(call.args[0])
+                missing.extend(f"{source.name}:{label.lineno}: {label.value}" for label in labels
+                               if isinstance(label, ast.Constant) and label.value not in SLOTS)
+        self.assertEqual(missing, [])
+
     def test_refusal_keeps_native_pixels_and_exact_rows_after_capture_rotation(self):
         with TemporaryDirectory() as directory:
             evidence = DecisionEvidence(directory)
