@@ -422,6 +422,13 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(self.bot.survey_owned_fort_origin(self.bot.shot()))
         self.bot.focus_owned_fort.assert_called_once_with(self.bot.last_im, viable)
         self.assertNotIn("eligible_targets", self.bot.fort_catalog["survey"])
+        self.bot.prior_fort_report["forts"]["catalog"]["surveys"].append(
+            {"base": list(near), "origin": list(near), "capacity": 5, "occupied_slots": 0, "result_count": 6})
+        self.bot.focus_owned_fort.reset_mock()
+        self.assertTrue(self.bot.survey_owned_fort_origin(self.bot.shot()))
+        self.bot.focus_owned_fort.assert_called_once_with(self.bot.last_im, near)
+        self.assertNotIn("eligible_targets", self.bot.fort_catalog["survey"])
+
         self.bot.prior_fort_report["effective_plan_revision"] = "other-plan"
         self.assertEqual(self.bot.prior_viable_forts(), set())
         self.assertEqual(self.device.taps, [])

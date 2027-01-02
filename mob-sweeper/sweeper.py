@@ -5983,7 +5983,9 @@ class Sweeper:
         return {tuple(survey["base"]) for survey in catalog.get("surveys", ())
                 if isinstance(survey, dict) and isinstance(survey.get("base"), (list, tuple))
                 and len(survey["base"]) == 2 and all(type(value) is int for value in survey["base"])
-                and survey.get("origin") == survey["base"] and survey.get("eligible_targets")
+                and survey.get("origin") == survey["base"]
+                and (survey.get("eligible_targets")
+                     or type(survey.get("result_count")) is int and survey["result_count"] > 0)
                 and type(survey.get("capacity")) is int and type(survey.get("occupied_slots")) is int
                 and survey["capacity"] > survey["occupied_slots"]}
 
