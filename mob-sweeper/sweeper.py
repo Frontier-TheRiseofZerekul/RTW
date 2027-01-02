@@ -5786,15 +5786,19 @@ class Sweeper:
 
     def wait_after_search(self, seconds):
         """Observe active sweeps while honoring the native search retry delay."""
-        retry_at = self.now() + seconds
-        while (remaining := retry_at - self.now()) > 0:
+        retry_at = self.monotonic() + seconds
+        while (remaining := retry_at - self.monotonic()) > 0:
             if self.nap_until_work(remaining):
                 return
-            now = self.now()
-            if now >= retry_at or (self.next_maintenance_check is not None and now >= self.next_maintenance_check):
+            if self.monotonic() >= retry_at:
                 return
+            now = self.now()
+            if self.next_maintenance_check is not None and now >= self.next_maintenance_check:
+                return
+            refreshed = self.refresh_stalled_workflow()
+            now = self.now()
             due = [order for order in self.journal["marches"] if self.report_due_at(order) <= now]
-            if not due:
+            if refreshed and not due and self.scheduled_work_due():
                 return
             for order in due:
                 if self.check_due_report(order, quick=self.concurrency() != 1):

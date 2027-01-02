@@ -156,7 +156,8 @@ class SweepTests(unittest.TestCase):
 
     def make_bot(self, once=False):
         bot = s.Sweeper(self.device, self.reader, s.CONFIG, clock=lambda: self.now,
-                        sleep=lambda seconds: None, once=once, monotonic=lambda: self.now)
+                        sleep=lambda seconds: setattr(self, "now", self.now + seconds),
+                        once=once, monotonic=lambda: self.now)
         bot.reload()
         bot.home_coordinates = FIXTURE_HOME
         bot.highlighted = lambda frame, y: y == 130
@@ -875,6 +876,44 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.now, TIME + 10)
         self.assertEqual([call.args[0] for call in self.reader.current_sweep_finished.call_args_list], ["fresh"] * 3)
         self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.device.taps, [])
+
+    def test_empty_search_retains_its_retry_time_across_read_only_watchdog_wakes(self):
+        self.device.shot = Mock(return_value="map")
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.bot.observe_event = Mock()
+
+        self.bot.wait_after_search(60)
+
+        self.assertEqual(self.now, TIME + 60)
+        self.assertEqual(self.device.shot.call_count, 5)
+        self.assertEqual([entry.args[0] for entry in self.bot.observe_event.call_args_list].count("workflow_refresh"), 5)
+        self.assertEqual(self.device.taps, [])
+
+    def test_empty_search_retry_yields_to_maintenance_at_its_verified_due_time(self):
+        self.device.shot = Mock(return_value="map")
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.bot.next_maintenance_check = TIME + 14
+
+        self.bot.wait_after_search(60)
+
+        self.assertEqual(self.now, TIME + 14)
+        self.device.shot.assert_called_once()
+        self.assertEqual(self.device.taps, [])
+
+    def test_empty_search_retry_yields_on_a_fresh_exact_return_before_the_quoted_eta(self):
+        order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60, "binding": self.bot.binding}
+        self.bot.journal["marches"] = [order]
+        self.bot.completion_polls[order["attempted_at"]] = TIME + 30
+        self.device.shot = Mock(return_value="map")
+        self.bot._sleep = lambda seconds: setattr(self, "now", self.now + seconds)
+        self.reader.current_sweep_finished = Mock(side_effect=lambda frame, march: frame == "map" and march == order)
+
+        self.bot.wait_after_search(60)
+
+        self.assertEqual(self.now, TIME + 10)
+        self.device.shot.assert_called_once()
+        self.reader.current_sweep_finished.assert_called_once_with("map", order)
         self.assertEqual(self.device.taps, [])
 
     def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
@@ -4377,7 +4416,6 @@ class SweepTests(unittest.TestCase):
                                         "binding": self.bot.binding}]
         self.bot.report = lambda state, **_: setattr(self.bot, "state", state)
         self.bot.candidates = lambda rules: iter(())
-        self.bot.nap_until_work = lambda seconds: None
         self.bot.cycle()
         self.assertEqual(self.bot.state, "no eligible search verified for this plan")
         self.assertEqual(self.device.taps, [])
