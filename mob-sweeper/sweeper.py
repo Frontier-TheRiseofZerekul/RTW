@@ -32,6 +32,7 @@ SOURCE_AT_IMPORT = runner_source_times(SOURCE_FOLDER)
 import cv2, numpy as np
 from emulator import Device
 from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled
+from navigation import NavigationView, conscript_discard, modal_title, recognized_recovery_transition
 from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, encounter_allowed, encounter_mode, exclusions, global_mob_levels, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
@@ -226,6 +227,48 @@ class Reader:
     def num(t):
         d = re.sub(r"\D", "", t)
         return int(d) if d else None
+
+    def navigation_view(self, im, scene):
+        """Classify recovery from exact title, modal geometry, and visible control evidence."""
+        if scene in ("map", "search", "other search") and self.army_order_footer_visible(im):
+            return NavigationView("closing order")
+        if scene == "map":
+            sidebar = {title.strip() for title, _, _ in self.read(im, 115, 24, 313, 206, scene=self.scene_ocr is not None)}
+            if sidebar & {"Mobs", "Wood", "Stone", "Ore", "Grain"}:
+                return NavigationView("search menu", "close search", pt(900, 560))
+            return NavigationView("map")
+        if scene in ("search", "other search"):
+            return NavigationView(scene, "close search", pt(900, 560))
+
+        back = self.visible_back_control(im)
+        if scene == "armies":
+            return NavigationView(scene, "back", back)
+        if scene == "reports":
+            if self.battle_chart(im):
+                return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
+            return NavigationView(scene, "back", back)
+
+        titles = {text.strip() for text, _, _ in self.read(im, 115, 23, 550, 102)}
+        center = self.read(im, 415, 185, 1045, 610)
+        discard = conscript_discard(center)
+        if discard is not None:
+            return NavigationView("conscript exit", "discard draft", pt(*discard))
+        if modal_title(center):
+            return NavigationView("blocked modal")
+        if self.battle_chart(im):
+            return NavigationView("battle chart", "close chart", BATTLE_CHART_CLOSE)
+        if self.treatment_speed_inventory(im) is not None:
+            return NavigationView("treatment speedup", "close treatment speedup", (1217 / 1280, 91 / 720))
+        known = titles & {"Army", "Apothecary", "Barracks", "Conscript", "Gold Levy", "Outfit"}
+        if len(known) == 1:
+            return NavigationView(next(iter(known)).lower(), "back", back)
+        if self.outfit_reserve_status(im) is not None:
+            return NavigationView("outfit", "back", back)
+        if back is not None:
+            city = {label.strip() for label, _, _ in self.read(im, 40, 705, 340, 819, scene=self.scene_ocr is not None)}
+            if {"Build", "Barracks"} <= city or self.find_text(im, r"^Main Hall$", (600, 168, 900, 263)) is not None:
+                return NavigationView("settlement", "back", back)
+        return NavigationView("unknown", "back", back) if back is not None else NavigationView("unknown")
 
     def screen(self, im, *, fast=True):
         """Which screen is this?"""
@@ -2277,6 +2320,93 @@ class Sweeper:
 
         return self.wait_for(settled, limit=limit)
 
+    def recover_native_map(self, frame, *, preserve_search=False):
+        """Use one guarded, observed navigation edge at a time from the current frame."""
+        classify = getattr(self.r, "navigation_view", None)
+        if classify is None or not self.is_current_frame(frame):
+            return None
+        accepted = {"map", "search"} if preserve_search else {"map"}
+        current = classify(frame, self.search_scene(frame))
+        if current.screen in accepted:
+            self.observe_scene(frame, current.screen)
+            return frame
+        if self.journal["pending"] is not None or self.maintenance.pending is not None:
+            return None
+        visited = []
+        refreshed_control = False
+        with self.watch_screen("recover native map", 10,
+                               failed_evidence=("navigation-refused", {})):
+            for _ in range(8):
+                if current.screen in accepted:
+                    self.observe_scene(frame, current.screen)
+                    return frame
+                if current.screen == "closing order":
+                    frame = self.wait_for_search_surface(limit=3)
+                    if not self.is_current_frame(frame):
+                        break
+                    current = classify(frame, self.search_scene(frame))
+                    continue
+                if current.point is None:
+                    if refreshed_control or current.screen in ("unknown", "blocked modal"):
+                        break
+                    refreshed_control = True
+                    frame = self.shot()
+                    updated = classify(frame, self.search_scene(frame))
+                    if updated.screen != current.screen or updated.point is None:
+                        break
+                    current = updated
+                header = self.r.recovery_header(frame)
+                if any(screen == current.screen and np.count_nonzero(cv2.absdiff(header, old) > 20) <= 35
+                       for screen, old in visited):
+                    break
+                visited.append((current.screen, header))
+                self.tap(current.point, verified_frame=frame)
+                arrived = None
+
+                def observed(image):
+                    nonlocal arrived
+                    view = classify(image, self.search_scene(image))
+                    changed = view.screen != current.screen
+                    if not changed:
+                        new_header = self.r.recovery_header(image)
+                        changed = np.count_nonzero(cv2.absdiff(header, new_header) > 20) > 35
+                    if not recognized_recovery_transition(current.screen, view.screen, changed):
+                        return False
+                    arrived = view
+                    return True
+
+                frame = self.wait_for(observed, limit=3)
+                if not self.is_current_frame(frame) or arrived is None:
+                    break
+                current = arrived
+        self.retain_decision_evidence("navigation-refused", "no verified path to the map", screen=current.screen)
+        return None
+
+    def recover_owned_overworld(self, owner, home, *, frame=None):
+        """Reach the overworld and verify the configured settlement before claiming arrival."""
+        if not owner or home is None:
+            return None
+        frame = frame if self.is_current_frame(frame) else self.shot()
+        frame = self.recover_native_map(frame)
+        if not self.is_current_frame(frame):
+            return None
+        expected = ("settlement", tuple(home))
+        if self.r.map_selection(frame) == expected:
+            return frame
+        if self.journal["pending"] is not None or self.maintenance.pending is not None:
+            return None
+        if self.r.castle_icon(frame):
+            point = CASTLE
+        else:
+            label = self.r.centered_settlement_label(frame, owner)
+            if label is None:
+                return None
+            point = pt(label[0], label[1] + 90)
+        self.tap(point, verified_frame=frame)
+        return self.wait_for(lambda image: self.search_scene(image) == "map"
+                             and not self.r.army_order_footer_visible(image)
+                             and self.r.map_selection(image) == expected, limit=4)
+
     def recover_with_visible_back(self, frame):
         read_back = getattr(self.r, "visible_back_control", None)
         if (read_back is None or self.journal["pending"] is not None or self.maintenance.pending is not None
@@ -2324,6 +2454,15 @@ class Sweeper:
         return None
 
     def to_map(self):
+        if getattr(self.r, "navigation_view", None) is not None:
+            frame = self.last_im if self.has_fresh_frame() else self.shot()
+            try:
+                restored = self.recover_native_map(frame)
+            except ScreenStalled:
+                restored = None
+            if restored is not None:
+                self.stuck = 0
+            return restored
         for n in range(8):
             current = n == 0 and self.frame_current and self.now() - self.last_frame_at <= 1.5
             im = self.last_im if current else self.shot()
@@ -2437,6 +2576,10 @@ class Sweeper:
         return a
 
     def go_anchor(self, a, *, frame=None, owner=None, expected_home=None):
+        if (a == "home" and owner and expected_home is not None
+                and self.journal["pending"] is None and self.maintenance.pending is None
+                and getattr(self.r, "navigation_view", None) is not None):
+            return self.recover_owned_overworld(owner, expected_home, frame=frame) is not None
         im = (frame if frame is not None and self.frame_current and frame is self.last_im
               and self.r.screen(frame) == "map" else self.to_map())
         if im is None:
@@ -4706,6 +4849,9 @@ class Sweeper:
                 return True
         except ScreenStalled:
             pass  # The fallback uses a new bound and verifies the current surface.
+        if (getattr(driver, "shares_navigation_recovery", False) is True
+                and self.journal["pending"] is None and self.maintenance.pending is None):
+            return False
         recover = getattr(driver, "recover_to_sweep", None)
         if recover is None:
             return False

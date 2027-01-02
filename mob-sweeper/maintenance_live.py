@@ -13,6 +13,7 @@ from maintenance_ui import (
     conscript_queue_troop, gold_slider_thumb, reserve_near, same_treatment_page, training_progress, training_quote,
     treatment_command_units, treatment_plus_button, treatment_row_geometry, troop_label,
 )
+from navigation import conscript_discard
 from policy import normalized, troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
@@ -21,6 +22,7 @@ class GameMaintenance:
     kinds = {"heal", "training", "owned_speedup", "refill"}
     native_refill = True
     one_visit_per_cycle = True
+    shares_navigation_recovery = True
     unreadable_retry_seconds = 120
 
     def __init__(self, bot, point, back, *, home=None):
@@ -388,16 +390,7 @@ class GameMaintenance:
         return view
 
     def conscript_exit_button(self, frame):
-        tokens = self.reader.read(frame, 415, 185, 1045, 610)
-        title = [text.strip() for text, _, y in tokens if 220 <= y <= 265]
-        body = " ".join(text.strip() for text, _, y in sorted(tokens, key=lambda token: token[2])
-                        if 348 <= y <= 445)
-        cancel = [y for text, x, y in tokens if text.strip() == "Cancel" and 500 <= x <= 690 and 540 <= y <= 600]
-        buttons = [(x, y) for text, x, y in tokens if text.strip() == "OK" and 785 <= x <= 945 and 540 <= y <= 600]
-        if (title == ["Tip"] and " ".join(body.split()) == "There are units about to be conscripted, exit anyway?"
-                and len(cancel) == len(buttons) == 1 and abs(cancel[0] - buttons[0][1]) <= 12):
-            return buttons[0]
-        return None
+        return conscript_discard(self.reader.read(frame, 415, 185, 1045, 610))
 
     def leave_conscript(self, frame, exit_button):
         if exit_button is None:
@@ -425,6 +418,9 @@ class GameMaintenance:
 
     def return_to_sweep(self, check_control):
         check_control()
+        if (getattr(type(self.bot), "recover_native_map", None) is not None
+                and self.bot.journal["pending"] is None and self.bot.maintenance.pending is None):
+            return self.recover_to_sweep()
         frame = self.frame()
         if self.opened is None:
             return self.accept_already_on_map(frame)
@@ -467,7 +463,13 @@ class GameMaintenance:
         return True
 
     def recover_to_sweep(self):
-        frame = self.bot.shot()
+        frame = self.bot.last_im if self.bot.has_fresh_frame() else self.bot.shot()
+        recover = getattr(type(self.bot), "recover_native_map", None)
+        if recover is not None:
+            result = recover(self.bot, frame, preserve_search=True)
+            if result is not None:
+                self.opened = None
+            return result is not None
         if self.conscript_exit_button(frame) is not None:
             self.opened = "Conscript"
         elif self.reader.treatment_speed_inventory(frame) is not None:

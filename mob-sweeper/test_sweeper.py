@@ -279,6 +279,48 @@ class SweepTests(unittest.TestCase):
         self.assertIsNone(self.bot.recover_with_visible_back(self.bot.shot()))
         self.assertEqual(self.device.taps, [back, back])
 
+    def test_native_recovery_walks_each_verified_parent_to_the_exact_home(self):
+        from navigation import NavigationView
+
+        back, discard = (0.04, 0.04), (0.6, 0.69)
+        views = {
+            "draft": NavigationView("conscript exit", "discard draft", discard),
+            "barracks": NavigationView("barracks", "back", back),
+            "city": NavigationView("settlement", "back", back),
+            "nearby": NavigationView("map"),
+            "home": NavigationView("map"),
+        }
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+        self.reader.army_order_footer_visible = lambda frame: False
+        self.reader.map_selection = lambda frame: (("settlement", FIXTURE_HOME) if frame == "home"
+                                                   else ("land", (316, 480)))
+        self.reader.castle_icon = lambda frame: frame == "nearby"
+        self.bot.search_scene = lambda frame: "map" if frame in ("nearby", "home") else "other"
+        advance = {"draft": "barracks", "barracks": "city", "city": "nearby", "nearby": "home"}
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = advance[self.device.frame]
+
+        self.device.tap = tap
+        self.device.frame = "draft"
+        result = self.bot.recover_owned_overworld("Home", FIXTURE_HOME, frame=self.bot.shot())
+        self.assertEqual(result, "home")
+        self.assertEqual(self.device.taps, [discard, back, back, s.CASTLE])
+
+    def test_native_recovery_preserves_pending_and_never_dismisses_a_generic_confirmation(self):
+        from navigation import NavigationView
+
+        self.device.frame = "dialog"
+        frame = self.bot.shot()
+        self.reader.navigation_view = Mock(return_value=NavigationView("blocked modal"))
+        self.assertIsNone(self.bot.recover_native_map(frame))
+        self.reader.navigation_view.return_value = NavigationView("conscript exit", "discard draft", (0.6, 0.69))
+        self.bot.journal["pending"] = {"commander": "Balin"}
+        self.assertIsNone(self.bot.recover_native_map(frame))
+        self.assertEqual(self.device.taps, [])
+
     def test_preview_or_unknown_ack_does_not_count_as_sent(self):
         self.assertEqual(self.commit(), "pending")
         self.assertEqual(self.device.taps, [s.SEND])
@@ -4228,6 +4270,31 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("RTW_NAVIGATION_ATLAS_FIXTURES"), "native navigation fixtures were not supplied")
+    def test_native_atlas_reads_owned_map_search_army_city_and_draft_variants(self):
+        root = Path(os.environ["RTW_NAVIGATION_ATLAS_FIXTURES"])
+        reader = s.Reader(2)
+        frames = {
+            "shire-qualification-10-6127ece/startup-owned-map.jpg": "map",
+            "shire-qualification-10-6127ece/startup-mobs-menu.jpg": "search menu",
+            "shire-qualification-10-6127ece/startup-native-origin.jpg": "search",
+            "shire-qualification-7-60e9cdd/startup-land.jpg": "map",
+            "shire-qualification-5-280c146/army-unselected.jpg": "armies",
+            "shire-qualification-5-280c146/army-dain-selected.jpg": "armies",
+            "shire-full-roster-1/settlement-maintenance-entry.jpg": "settlement",
+            "shire-full-roster-1/healing-selected-223-gauge.jpg": "apothecary",
+            "shire-sweep-priority-2a22611/conscript-at-start.jpg": "conscript",
+            "shire-sweep-priority-a05651d/training-refusal-exact.png": "conscript",
+            "shire-integrated-fe360a0/training-exit-0156/conscript-exit-full.jpg": "conscript exit",
+            "shire-fresh-completion-1/gandalf-white-return.jpg": "map",
+        }
+        for path, expected in frames.items():
+            with self.subTest(path=path):
+                image = s.cv2.imread(str(root / path))
+                self.assertIsNotNone(image)
+                scene = "search" if reader.mob_search_panel_ready(image) else reader.screen(image)
+                self.assertEqual(reader.navigation_view(image, scene).screen, expected)
+
     def test_march_countdowns_discover_six_and_eight_observed_positions(self):
         reader = s.Reader.__new__(s.Reader)
         for positions in ((329, 408, 484, 559, 651, 763), (324, 381, 443, 508, 566, 628, 693, 771)):
