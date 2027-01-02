@@ -3936,16 +3936,7 @@ class Sweeper:
 
     def open_stationed_fort_search(self, base, upper, frame):
         """Use the existing owned-land navigation once to reach a known garrison."""
-        page = frame
-        if not self.r.land_overview_title(page):
-            surface = self.to_map()
-            if not self.is_current_frame(surface) or not self.r.world_map_menu_visible(surface):
-                return False
-            entry = self.r.land_overview_entry(surface)
-            if entry is None:
-                return False
-            self.tap(entry, verified_frame=surface)
-            page = self.wait_for(self.r.land_overview_title, limit=4)
+        page = self.open_owned_fort_list(frame)
         if not self.is_current_frame(page):
             return False
         surface = self.focus_owned_fort(page, base)
@@ -6391,27 +6382,18 @@ class Sweeper:
         if continue_only or self.due_scheduled_maintenance() or self.deferred_maintenance_at(12) is not None:
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
-            frame = self.to_map()
-            if (not self.is_current_frame(frame) or not self.r.world_map_menu_visible(frame)
-                    or self.r.army_order_footer_visible(frame)):
-                return False
-            entry = self.r.land_overview_entry(frame)
-            if entry is None:
+            page = self.open_owned_fort_list(self.last_im)
+            if not self.is_current_frame(page):
+                self.retain_decision_evidence("fort-catalog", "native land list unverified")
                 return False
             self.fort_catalog = {"revision": self.revision, "at": self.now(), "state": "opening native land list",
                                  "surveys": surveys}
-            self.tap(entry, verified_frame=frame)
-            page = self.wait_for(self.r.land_overview_title, limit=4)
-            if self.is_current_frame(page):
-                catalog = self.r.owned_fort_catalog(page, self.local_owner, self.local_home)
-                self.fort_catalog["state"] = "owned fort list verified" if catalog is not None else "land overview unverified"
-                if catalog is not None:
-                    self.fort_catalog.update(catalog)
-                    self.mark_workflow_progress(("owned-fort-catalog", self.revision))
-                self.annotate_decision_frame(page, "fort_catalog", **self.fort_catalog)
-            else:
-                self.fort_catalog["state"] = "native land list unverified"
-                page = self.last_im
+            catalog = self.r.owned_fort_catalog(page, self.local_owner, self.local_home)
+            self.fort_catalog["state"] = "owned fort list verified" if catalog is not None else "land overview unverified"
+            if catalog is not None:
+                self.fort_catalog.update(catalog)
+                self.mark_workflow_progress(("owned-fort-catalog", self.revision))
+            self.annotate_decision_frame(page, "fort_catalog", **self.fort_catalog)
             self.retain_decision_evidence("fort-catalog", self.fort_catalog["state"])
         state = self.fort_catalog["state"]
         if self.is_current_frame(page):
@@ -6428,6 +6410,30 @@ class Sweeper:
                 self.log("Fort observation could not verify the return to the map")
         self.report(state)
         return True
+
+    def open_owned_fort_list(self, frame=None):
+        """Wait for the actual land counter after Back, then open one verified overview."""
+        if self.is_current_frame(frame) and self.has_fresh_frame() and self.r.land_overview_title(frame):
+            return frame
+        frame = self.to_map()
+        if not self.is_current_frame(frame):
+            return None
+        entry = None
+
+        def counter_ready(view):
+            nonlocal entry
+            if (self.search_scene(view) != "map" or self.r.overworld_modal(view) is not None
+                    or self.r.army_order_footer_visible(view) or not self.r.world_map_menu_visible(view)):
+                return False
+            entry = self.r.land_overview_entry(view)
+            return entry is not None
+
+        if not counter_ready(frame) or not self.has_fresh_frame():
+            frame = self.wait_for(counter_ready, limit=3)
+        if not self.is_current_frame(frame) or not self.has_fresh_frame() or entry is None:
+            return None
+        self.tap(entry, verified_frame=frame)
+        return self.wait_for(self.r.land_overview_title, limit=4)
 
     def focus_owned_fort(self, overview, base):
         """Select the exact native catalog entry and return its first settled map frame."""
@@ -6588,7 +6594,8 @@ class Sweeper:
         now = self.now()
         preferred = configured_coordinates(self.plan["forts"].get("preferred", []), "forts.preferred")
         preference = {base: index for index, base in enumerate(preferred)}
-        surveys = sorted(catalog.get("surveys", ()), key=lambda survey: preference.get(survey["base"], len(preference)))
+        surveys = sorted(catalog.get("surveys", ()), key=lambda survey: (
+            "move_origin_at" not in survey, preference.get(survey["base"], len(preference))))
         inspect_origin = getattr(self.fort_transfer_driver, "observe_origin", None)
         transfer_unconfirmed = any(order["state"] == "submission_unverified" for order in self.fort_transfers.active())
         for survey in surveys:
@@ -6608,27 +6615,32 @@ class Sweeper:
                 continue
             if inspect_origin and survey.get("move_origin_needed"):
                 catalog["survey"] = survey
-                source = inspect_origin(survey["move_commander"])
+                try:
+                    source = inspect_origin(survey["move_commander"])
+                except (ScreenStalled, WorkflowRecheck):
+                    survey["move_retry_at"] = self.now() + SEARCH_RETRY_SECONDS
+                    raise
                 if source is None:
                     survey.update(state="native named settlement army unavailable", move_retry_at=now + SEARCH_RETRY_SECONDS)
                 else:
                     survey.pop("move_origin_needed", None)
-                    survey.update(state="native named settlement army verified", move_origin_at=source.observed_at)
+                    survey.update(state="native named settlement army verified", move_origin_at=source.observed_at,
+                                  move_retry_at=self.now())
                 self.report(survey["state"])
                 return True
             if "move_seconds" in survey and "move_origin_at" not in survey:
                 continue
             catalog["survey"] = survey
-            before_input = self.previous_input
+            attempts = survey.get("move_open_attempts", 0)
             try:
                 observed = self.survey_owned_fort_move(survey)
-            except WorkflowRecheck:
-                if self.previous_input != before_input:
-                    survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
+            except (ScreenStalled, WorkflowRecheck):
+                if survey.get("move_open_attempts", 0) != attempts:
+                    survey["move_retry_at"] = self.now() + SEARCH_RETRY_SECONDS
                 raise
-            if not observed and self.previous_input == before_input and not survey.get("move_observation"):
+            if not observed and survey.get("move_open_attempts", 0) == attempts:
                 continue
-            survey["move_retry_at"] = now if survey.get("move_origin_needed") else now + SEARCH_RETRY_SECONDS
+            survey["move_retry_at"] = self.now() + (0 if survey.get("move_origin_needed") else SEARCH_RETRY_SECONDS)
             if observed:
                 if survey.get("move_observation") == "transfer attempted":
                     survey["state"] = "native fort Move attempt awaiting receipt"
@@ -6714,12 +6726,7 @@ class Sweeper:
                 or self.deferred_maintenance_at(10) is not None):
             return False
         with self.watch_screen("observe owned fort Move", 18, failed_evidence=("fort-move-preview", {"base": base})):
-            frame = self.to_map()
-            entry = self.r.land_overview_entry(frame) if self.is_current_frame(frame) else None
-            if entry is None:
-                return False
-            self.tap(entry, verified_frame=frame)
-            page = self.wait_for(self.r.land_overview_title, limit=4)
+            page = self.open_owned_fort_list(self.last_im)
             if not self.is_current_frame(page):
                 return False
             self.observe_scene(page, "land overview")
@@ -6734,6 +6741,7 @@ class Sweeper:
             fort = Fort(base, "owned", controls["capacity"] - controls["occupied_slots"], self.last_frame_at,
                         self.revision, tuple(self.binding))
             survey["move_observation"] = "unclassified"
+            survey["move_open_attempts"] = survey.get("move_open_attempts", 0) + 1
             self.tap(controls["move"], verified_frame=frame)
             destination = (survey["name"], base)
             preview = self.wait_for(lambda view: self.r.fort_move_destination(view, *destination), limit=4)
@@ -6763,7 +6771,8 @@ class Sweeper:
                     if any(self.check_row(row, target)[1] == "" for target in survey["eligible_targets"])]
         if not eligible:
             return
-        choice = max(eligible, key=lambda row: (row["stamina"], row["power"]))
+        prepared = survey.get("move_commander") if "move_origin_at" in survey else None
+        choice = max(eligible, key=lambda row: (row["name"] == prepared, row["stamina"], row["power"]))
         commander = choice["name"]
 
         def exact_selection(view):

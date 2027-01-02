@@ -570,6 +570,7 @@ class SweepTests(unittest.TestCase):
         survey = {"base": base, "name": "Fort", "origin": base, "result_count": 6,
                   "eligible_targets": [(40, (320, 481), "Marshal")]}
         self.bot.to_map = lambda: self.bot.shot()
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
         self.reader.land_overview_entry = lambda frame: (.9, .4) if frame == "map" else None
         self.reader.land_overview_title = lambda frame: frame == "owned forts"
         self.bot.focus_owned_fort = Mock(side_effect=lambda page, coordinates: self.bot.shot())
@@ -588,6 +589,7 @@ class SweepTests(unittest.TestCase):
         for occupied_slots, response, expected in ((2, "armies", False), (0, "map", False), (0, "armies", True)):
             with self.subTest(occupied=occupied_slots, response=response):
                 self.device.frame = "map"
+                self.bot.shot()
                 self.device.taps.clear()
                 self.bot.retain_decision_evidence.reset_mock()
                 self.bot.recover_native_map.reset_mock()
@@ -646,6 +648,29 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.check_row(ROW, MOB)[1], "commander fort transfer unresolved")
         self.bot.observe_fort_transfer_receipts(self.bot.last_im)
         driver.observations.assert_called_once()
+
+    def test_fort_list_waits_for_current_toolbar_after_search_closes(self):
+        entry = (.9, .4)
+        self.device.frame = "fading search"
+        self.bot.to_map = self.bot.shot
+        self.reader.world_map_menu_visible = lambda frame: frame == "map"
+        self.reader.land_overview_entry = lambda frame: entry if frame == "map" else None
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+
+        def shot():
+            frame = self.device.frame
+            if frame == "fading search":
+                self.device.frame = "map"
+            return frame
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "owned forts"
+
+        self.device.shot, self.device.tap = shot, tap
+        self.assertEqual(self.bot.open_owned_fort_list(), "owned forts")
+        self.assertEqual(self.bot.open_owned_fort_list(self.bot.last_im), "owned forts")
+        self.assertEqual(self.device.taps, [entry])
 
     def test_native_fort_quote_progresses_from_named_town_source_to_durable_move(self):
         from fort_live import NativeFortTransfer
@@ -1098,8 +1123,9 @@ class SweepTests(unittest.TestCase):
         self.bot.plan["forts"] = {"enabled": True}
         self.bot.report = Mock()
 
-        def after_move_input(_):
+        def after_move_input(current):
             self.bot.previous_input = 123
+            current["move_open_attempts"] = 1
             raise s.WorkflowRecheck("workflow must yield")
 
         self.bot.survey_owned_fort_move = Mock(side_effect=[s.WorkflowRecheck("workflow must yield"), False])
@@ -1123,6 +1149,40 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(self.bot.observe_forts_when_idle(continue_only=True))
         self.bot.resume_owned_fort_preparation.assert_called_once_with(self.bot.fort_catalog)
 
+    def test_verified_fort_origin_resumes_before_a_new_origin_check(self):
+        nearest, prepared = (319, 480), (321, 481)
+
+        def survey(base):
+            return {"base": base, "origin": base, "cursor": (45, base, 1, 4), "capacity": 2,
+                    "occupied_slots": 0, "eligible_targets": [MOB], "state": "native fort targets verified"}
+
+        first = dict(survey(nearest), move_origin_needed=True, move_commander="Balin")
+        continuing = dict(survey(prepared), move_origin_at=self.now, move_commander="Isildur", move_seconds=1302)
+        self.bot.plan["forts"] = {"enabled": True, "preferred": ["319,480", "321,481"]}
+        driver = self.bot.fort_transfer_driver = Mock()
+        self.bot.report = Mock()
+        self.bot.survey_owned_fort_move = Mock(return_value=True)
+        self.assertTrue(self.bot.resume_owned_fort_preparation({"surveys": [first, continuing]}))
+        self.bot.survey_owned_fort_move.assert_called_once_with(continuing)
+        driver.observe_origin.assert_not_called()
+
+    def test_failed_named_origin_preserves_another_commanders_verified_source(self):
+        from fort_live import NativeFortTransfer
+
+        self.bot.local_home, self.bot.fort_map_base = FIXTURE_HOME, (319, 480)
+        town = Mock()
+        town.inspect_in_town_army.side_effect = [
+            {"panel": "army_in_town", "commander": "Isildur"}, None,
+        ]
+        driver = NativeFortTransfer(self.bot, town, s.pt)
+        frame = self.bot.shot()
+        proof = driver.observe_origin("Isildur")
+        self.assertIsNotNone(proof)
+        self.assertIsNone(self.bot.fort_map_base)
+        self.assertIsNone(driver.observe_origin("Balin"))
+        self.assertEqual(driver.origin(frame, "Isildur"), proof)
+        self.assertIsNone(driver.origin(frame, "Balin"))
+
     def test_fort_move_chooser_can_retry_after_unclassified_post_tap_screen(self):
         base = (319, 480)
         survey = {"base": base, "origin": base, "cursor": (45, base, 1, 4),
@@ -1134,6 +1194,7 @@ class SweepTests(unittest.TestCase):
 
         def chooser(current):
             current["move_observation"] = "unclassified"
+            current["move_open_attempts"] = current.get("move_open_attempts", 0) + 1
             return False
 
         self.bot.survey_owned_fort_move = Mock(side_effect=chooser)

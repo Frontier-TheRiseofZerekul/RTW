@@ -8,14 +8,13 @@ class NativeFortTransfer:
     def __init__(self, bot, town, point):
         self.bot, self.town, self.point = bot, town, point
         self.reader = bot.r
-        self.source = None
+        self.sources = {}
         self.route_checks = set()
         self.arrival_checks = {}
         self.arrival_names = {}
 
     def observe_origin(self, commander):
         """Use the exact named Army and native town-only Outfit control as source proof."""
-        self.source = None
         bot = self.bot
         if (bot.local_home is None or bot.fort_transfers.holds(commander)
                 or bot.fort_transfers.station(commander)
@@ -23,23 +22,26 @@ class NativeFortTransfer:
                 or any(order["state"] == "submission_unverified" for order in bot.fort_transfers.active())):
             return None
         self.town.opened = None
-        with bot.watch_screen("verify named fort Move origin", 18,
+        # A home visit may include three verified transitions before the named row is selectable.
+        with bot.watch_screen("verify named fort Move origin", 28,
                               failed_evidence=("fort-transfer-origin", {"commander": commander})):
             proof = self.town.inspect_in_town_army(commander)
             if (not isinstance(proof, dict) or proof.get("panel") != "army_in_town"
                     or not proof.get("commander") or normalized(proof["commander"]) != normalized(commander)
                     or not bot.is_current_frame(bot.last_im) or not bot.has_fresh_frame()):
                 return None
-            self.source = FortMoveOrigin(commander, tuple(bot.local_home), bot.last_frame_at, bot.revision,
-                                         tuple(bot.binding), "native named commander base")
+            source = FortMoveOrigin(commander, tuple(bot.local_home), bot.last_frame_at, bot.revision,
+                                    tuple(bot.binding), "native named commander base")
+            self.sources[normalized(commander)] = source
+            bot.fort_map_base = None
             bot.annotate_decision_frame(bot.last_im, "fort_transfer_source_army", commander=commander,
-                                        origin=self.source.base, keep_for_phase=True)
+                                        origin=source.base, keep_for_phase=True)
             bot.retain_decision_evidence("fort-transfer-origin", "native named army and Outfit verified in town",
-                                         commander=commander, base=self.source.base)
-        return self.source
+                                         commander=commander, base=source.base)
+        return source
 
     def origin(self, frame, commander):
-        source = self.source
+        source = self.sources.get(normalized(commander))
         bot = self.bot
         if (source is None or normalized(source.commander) != normalized(commander)
                 or source.revision != bot.revision or not bot.is_current_frame(frame)
@@ -108,17 +110,13 @@ class NativeFortTransfer:
                 or bot.now() < self.arrival_checks.get(order["id"], 0)
                 or not self.reader.world_map_menu_visible(frame)):
             return None
-        entry = self.reader.land_overview_entry(frame)
-        if entry is None:
-            return None
         base = tuple(order["destination"])
-        self.arrival_checks[order["id"]] = bot.now() + 300
         with bot.watch_screen("verify named fort arrival", 15,
                               failed_evidence=("fort-transfer-arrival", {"order_id": order["id"]})):
-            bot.tap(entry, verified_frame=frame)
-            overview = bot.wait_for(self.reader.land_overview_title, limit=4)
+            overview = bot.open_owned_fort_list(frame)
             if not bot.is_current_frame(overview):
                 return None
+            self.arrival_checks[order["id"]] = bot.now() + 300
             bot.observe_scene(overview, "land overview")
             catalog = self.reader.owned_fort_catalog(overview, bot.local_owner, bot.local_home)
             names = [row["name"] for row in (catalog or {}).get("visible_forts", ())
