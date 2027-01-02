@@ -367,15 +367,20 @@ class GameMaintenance:
         state = self.reader.conscript_status(panel)
         if state is None:
             return self.defer("individual Conscript queue positions are unreadable")
-        if (job := state["running_slots"].get(subject)) is not None:
+        running = state["running_slots"]
+        snapshot = {"observed_at": self.bot.last_frame_at, "running_slots": running}
+        if (job := running.get(subject)) is not None:
             if job["remaining_seconds"] == 0:
-                return self.defer("training still marked active at zero", 45)
-            return self.observation(job=self.busy_job(subject, job["remaining_seconds"]))
-        free = next((slot for slot in POSITIONS if state["visible_slots"][slot] == "idle"), None)
+                return {**self.defer("training still marked active at zero", 45), "queue_snapshot": snapshot}
+            return self.observation(job=self.busy_job(subject, job["remaining_seconds"]), queue_snapshot=snapshot)
         if not state["empty_draft"]:
-            return self.defer("an unsubmitted training draft is open")
+            return {**self.defer("an unsubmitted training draft is open"), "queue_snapshot": snapshot}
+        # An unreadable earlier position could take the draft before an idle one.
+        first = next((slot for slot in POSITIONS if slot not in running), None)
+        free = first if state["visible_slots"].get(first) == "idle" else None
         if free != subject:
-            return self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180)
+            return {**self.defer(f"game's first verified idle queue is {free or 'unreadable'}, expected {subject}", 180),
+                    "queue_snapshot": snapshot}
         quantity = min(quantities[troop], remaining)
         anchor = reserve_near(self.reader.read(panel, 95, 100, 1395, 573), card["position"], card["stock"])
         if card["training"] is not None:

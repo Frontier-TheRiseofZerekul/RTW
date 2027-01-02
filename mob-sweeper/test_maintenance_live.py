@@ -258,6 +258,34 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 498)
         self.bot.tap.assert_called_once()
 
+    def test_training_requires_known_queue_order_and_reuses_busy_slot_timers(self):
+        self.plan["training"]["queues"] = ["upper_left", "upper_right"]
+        self.scene("conscript")
+        self.driver.open = Mock(return_value="barracks")
+        self.driver.find_training_card = Mock(return_value=("Guardian", {"position": (347, 444),
+                                                                       "stock": STOCK, "training": None}))
+        self.driver.open_conscript = Mock(return_value="conscript")
+        self.driver.select_batch = Mock(return_value=None)
+        self.reader.read.return_value = [("Reserves", 393, 456), ("5,482", 519, 455)]
+        states = {**IDLE, "visible_slots": {**IDLE["visible_slots"], "upper_left": None}}
+        self.reader.conscript_status.return_value = states
+        reason = self.flow.step("training", self.plan, "rev", self.driver, lambda: None, subject="upper_right")
+        self.assertIn("first verified idle queue is unreadable", reason)
+        self.driver.select_batch.assert_not_called()
+
+        states["running_slots"] = {"upper_left": ACTIVE_SLOT}
+        self.driver.observe("training", "upper_right")
+        self.driver.select_batch.assert_called_once_with("conscript", "upper_right", (393, 456), 300)
+
+        states["running_slots"] = {"upper_left": ACTIVE_SLOT, "upper_right": {"remaining_seconds": 520},
+                                   "lower_left": {"remaining_seconds": 620}}
+        self.assertEqual(self.flow.step("training", self.plan, "rev", self.driver, lambda: None,
+                                       subject="upper_left"), "verified job active")
+        journal = self.journal()
+        self.assertEqual(journal.next_check("fixture", "rev", "training", "upper_right")["at"], 620)
+        self.assertEqual(journal.next_check("fixture", "rev", "training", "lower_left"), {})
+        self.bot.tap.assert_not_called()
+
     def test_owned_speedup_requires_exact_item_decrement_and_timer(self):
         self.scene("active")
         self.driver.open = Mock(return_value="active")

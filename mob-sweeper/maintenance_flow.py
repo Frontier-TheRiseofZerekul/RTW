@@ -461,6 +461,8 @@ class MaintenanceFlow:
                 fallback = getattr(driver, "unreadable_retry_seconds", 15)
                 at, reason = self.deferred_check(kind, subject, observed, fallback=fallback)
                 schedule = self.updated_schedule(session, revision, kind, subject, at, reason)
+                if kind == "training" and isinstance(observed, dict):
+                    self.schedule_training_snapshot(schedule, plan, subject, observed.get("queue_snapshot"))
                 self.save({**self.data, "schedule": schedule})
                 return reason
             return "preview unreadable or outside plan limits"
@@ -487,6 +489,20 @@ class MaintenanceFlow:
             self.save({**self.data, "pending": None})
             raise
         return self.reconcile(driver)
+
+    def schedule_training_snapshot(self, schedule, plan, subject, snapshot):
+        now = self.now()
+        if not fresh(snapshot, now) or not isinstance(running := snapshot.get("running_slots"), dict):
+            return
+        entries = schedule["entries"]["training"]
+        for queue in plan.get("training", {}).get("queues", ()):
+            job = running.get(queue)
+            if queue != subject and isinstance(job, dict):
+                remaining = job.get("remaining_seconds")
+                if type(remaining) is int and remaining >= 0:
+                    at = snapshot["observed_at"] + (remaining or 45)
+                    if at > now:
+                        entries[queue] = {"at": at, "reason": "verified job active"}
 
     def reconcile(self, driver):
         intent = self.pending
