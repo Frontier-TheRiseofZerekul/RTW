@@ -5496,8 +5496,9 @@ class Sweeper:
         def visit_priority(task):
             entry = scheduled_entry(task)
             deadline = entry.get("at", 0)
-            native_due = entry.get("native_deadline") is True and deadline <= visit_started
-            return not native_due, deadline, one_visit and task[0] != "heal"
+            scheduled_due = 0 < deadline <= visit_started
+            return (not (scheduled_due and entry.get("native_deadline") is True), not scheduled_due,
+                    deadline, one_visit and task[0] != "heal")
 
         for kind, subject in sorted(candidates, key=visit_priority):
             if due((kind, subject)) > self.now():
@@ -5840,15 +5841,15 @@ class Sweeper:
             return True
         return False
 
-    def due_native_maintenance(self):
-        """Identify work with an elapsed in-game timer without inspecting another screen."""
+    def due_scheduled_maintenance(self):
+        """Identify elapsed maintenance timers and bounded retries without inspecting another screen."""
         session = self.plan.get("session_id")
         if not session or not self.maintenance_driver:
             return False
         kinds, _ = self.maintenance_kinds()
         entries = self.maintenance.schedule(session, self.revision)["entries"]
         now = self.now()
-        return any(entry.get("native_deadline") is True and entry["at"] <= now
+        return any(0 < entry["at"] <= now
                    and self.maintenance.unresolved_for(kind, subject) is None
                    for kind in kinds for subject, entry in entries.get(kind, {}).items())
 
@@ -5863,7 +5864,7 @@ class Sweeper:
             if not self.unsurveyed_owned_forts(catalog):
                 return False
             surveys = catalog.get("surveys", [])
-        if self.deferred_maintenance_at(12) is not None or self.due_native_maintenance():
+        if self.deferred_maintenance_at(12) is not None or self.due_scheduled_maintenance():
             return False
         with self.watch_screen("open owned fort list", 12, failed_evidence=("fort-catalog", {})):
             frame = self.to_map()
