@@ -72,6 +72,7 @@ INCOMING_MARCH = object()
 class Reader:
     shared_order_ocr = False
     fast_report_ocr = False
+    scene_ocr = None
 
     def __init__(self, inference_threads=None, fast_scene=True, shared_order_ocr=False, fast_report_ocr=False):
         logging.disable(logging.WARNING)
@@ -564,6 +565,17 @@ class Reader:
         top = 473 if self.shared_order_ocr else 500
         return self.read(im, 470, top, 1438, 805)
 
+    def order_banner_tokens(self, im):
+        box = (690, 473, 1185, 542)
+        if not (self.shared_order_ocr and isinstance(im, np.ndarray) and self.scene_ocr is not None):
+            return self.read(im, *box)
+        # Keep the detector's padded context and exact token bounds. Only the
+        # redundant tight detector pass uses the small-scene engine.
+        x0, y0, x1, y1 = box
+        padded = self._read(im, x0, y0 - 50.5, x1, y1 + 50.5)
+        in_banner = [token for token in padded if x0 <= token[1] <= x1 and y0 <= token[2] <= y1]
+        return in_banner or self._read(im, *box, scene=True)
+
     def encounter_difficulty(self, im):
         label, _ = self.difficulty_evidence(im)
         return label
@@ -575,7 +587,7 @@ class Reader:
             broad, conflict = self.classify_order_banner(self.order_text(im))
             if conflict:
                 return None, True
-        narrow, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
+        narrow, conflict = self.classify_order_banner(self.order_banner_tokens(im))
         if conflict or (broad is not None and narrow not in (None, broad)):
             return None, True
         if broad is not None or narrow is not None:
@@ -584,7 +596,7 @@ class Reader:
 
     def order_banner(self, im):
         """Read only the transient difficulty banner on the supplied frame."""
-        label, conflict = self.classify_order_banner(self.read(im, 690, 473, 1185, 542))
+        label, conflict = self.classify_order_banner(self.order_banner_tokens(im))
         if label is not None or conflict:
             return label
         return self.faded_order_banner(im) if isinstance(im, np.ndarray) else None
@@ -1244,6 +1256,8 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.completion_polls = {}
+        self.selected_army_frame = None
+        self.selected_army_rows = ()
         self.report_opens = 0
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
@@ -1479,6 +1493,8 @@ class Sweeper:
                                  getattr(self.d, "capture_decode_ms", None))
 
     def record_frame(self, image, start, transport_ms, decode_ms):
+        self.selected_army_frame = None
+        self.selected_army_rows = ()
         self.last_im = recognition_frame(image, self.cfg.get("ocr_width"))
         self.last_frame_at = self.now()
         self.frame_current = True
@@ -2505,8 +2521,7 @@ class Sweeper:
                     continue
                 im = selected
                 if self.order_frame_binding is not None:
-                    current_rows = [current for current in self.visible_army_rows(im)
-                                    if self.highlighted(im, current["y"])]
+                    current_rows = self.highlighted_army_rows(im)
                     if len(current_rows) != 1 or normalized(current_rows[0]["name"]) != name:
                         return "unreadable"
                     row = current_rows[0]
@@ -2611,6 +2626,15 @@ class Sweeper:
 
     def visible_army_rows(self, frame):
         return [row for row in self.r.armies(frame) if self.army_row_band(row["y"]) is not None]
+
+    def highlighted_army_rows(self, frame):
+        if not self.is_current_frame(frame):
+            return ()
+        if self.selected_army_frame is not frame:
+            self.selected_army_rows = tuple(row for row in self.visible_army_rows(frame)
+                                           if self.highlighted(frame, row["y"]))
+            self.selected_army_frame = frame
+        return self.selected_army_rows
 
     @classmethod
     def army_row_point(cls, row):
@@ -2724,7 +2748,7 @@ class Sweeper:
                 if conflict:
                     reason = "difficulty readers disagree on the displayed quote"
                     return "difficulty_conflict"
-            selected = [row for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
+            selected = self.highlighted_army_rows(im)
             names = [plain(row["name"]) for row in selected]
             if names != [plain(commander)]:
                 reason = "another row highlighted" if len(names) == 1 else "exact highlight unreadable"
@@ -2816,7 +2840,7 @@ class Sweeper:
         if not name.strip() or not self.is_army_screen(im) or self.r.sweep_target(im) != (level, list(coordinates)):
             self.log("Dispatch skipped: exact army screen and target could not be matched")
             return "error"
-        selected = [row for row in self.visible_army_rows(im) if self.highlighted(im, row["y"])]
+        selected = self.highlighted_army_rows(im)
         if len(selected) != 1 or plain(selected[0]["name"]) != plain(commander):
             self.log("Dispatch skipped: highlighted commander could not be matched")
             return "error"

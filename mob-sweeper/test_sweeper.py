@@ -1357,6 +1357,19 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.pt(243, 334)])
         self.assertNotIn("pending", self.journal())
 
+    def test_selected_rows_are_cached_only_for_the_same_captured_frame(self):
+        first = self.bot.shot()
+        self.reader.armies = Mock(return_value=[ROW])
+        self.assertEqual(self.bot.highlighted_army_rows(first), (ROW,))
+        self.assertEqual(self.bot.highlighted_army_rows(first), (ROW,))
+        self.reader.armies.assert_called_once_with(first)
+        self.bot.tap(s.SWEEP, verified_frame=first)
+        self.assertEqual(self.bot.highlighted_army_rows(first), ())
+        second = self.bot.shot()
+        self.reader.armies.return_value = [{**ROW, "name": "Balin"}]
+        self.assertEqual(self.bot.highlighted_army_rows(second)[0]["name"], "Balin")
+        self.assertEqual(self.reader.armies.call_count, 2)
+
     def test_army_selection_does_not_tap_an_ambiguous_current_row(self):
         self.reader.armies = lambda frame: [ROW, {**ROW, "y": 315}]
         self.bot.highlighted = lambda frame, y: False
@@ -2646,6 +2659,33 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(s.Reader.panel_capacity([("80/4", 0, 0)], limit=20))
         self.assertIsNone(s.Reader.panel_capacity([], limit=20))
         self.assertEqual(s.Reader.panel_capacity([("137.5/200", 0, 0)], decimal=True), {"used": 137.5, "capacity": 200})
+
+    def test_tight_banner_detector_keeps_unsupported_labels_as_conflicts(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        reader.scene_ocr = object()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        reader.order_text = lambda _: []
+        reader.faded_order_banner = Mock(return_value="evenly matched")
+        reader._read = Mock(side_effect=[[("distant label", 900, 575)], [("Contradictory quote", 960, 532)]])
+        self.assertEqual(reader.difficulty_evidence(frame), (None, True))
+        reader.faded_order_banner.assert_not_called()
+        self.assertEqual(reader._read.call_args_list[-1].kwargs, {"scene": True})
+
+    @unittest.skipUnless(os.getenv("RTW_Q16_ORDER_FIXTURE"), "saved Q16 order frame was not supplied")
+    def test_saved_q16_order_keeps_exact_fields_and_banner_parity(self):
+        im = s.recognition_frame(s.cv2.imread(os.environ["RTW_Q16_ORDER_FIXTURE"]), 1920)
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+        actual = reader.difficulty_evidence(im)
+        reader.invalidate()
+        with patch.object(reader, "order_banner_tokens", lambda frame: reader.read(frame, 690, 473, 1185, 542)):
+            self.assertEqual(reader.difficulty_evidence(im), actual)
+        self.assertEqual(reader.sweep_target(im), (40, [571, 934]))
+        self.assertEqual(reader.order(im), (True, 194, 10))
+        self.assertEqual(reader.target_power(im), 51810)
+        selected = [row for row in reader.armies(im) if s.Sweeper.highlighted(im, row["y"])]
+        self.assertEqual([(row["name"], row["stamina"], row["power"]) for row in selected],
+                         [("Dáin Ironfoot", 150, 61772)])
 
     def test_fast_battle_detail_matches_legacy_and_falls_back_when_actor_is_not_bound(self):
         reader = s.Reader.__new__(s.Reader)
