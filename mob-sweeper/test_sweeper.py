@@ -2277,6 +2277,20 @@ class SweepTests(unittest.TestCase):
         self.bot.observe_forts_when_idle.assert_called_once()
         self.bot.idle_maintenance.assert_called_once()
 
+    def test_unresolved_home_query_allows_independent_owned_fort_work(self):
+        self.bot.observe_forts_when_idle = Mock(return_value=True)
+        self.bot.idle_maintenance = Mock(return_value=True)
+
+        def unreadable_query(rules):
+            self.bot.search_issue = "search scope or result unreadable"
+            return iter(())
+
+        self.bot.candidates = Mock(side_effect=unreadable_query)
+        self.bot.cycle()
+        self.bot.observe_forts_when_idle.assert_called_once()
+        self.bot.idle_maintenance.assert_not_called()
+        self.assertFalse(self.bot.search_observed_empty)
+
     def test_a_verified_maintenance_receipt_gives_navigation_a_fresh_progress_deadline(self):
         self.bot.run_context = {"mode": "continuous"}
         self.bot.maintenance.data["receipts"].append({"at": self.now})

@@ -7257,9 +7257,11 @@ class Sweeper:
             self.fort_search_retry[self.sweep_fort_base] = self.monotonic() + SEARCH_RETRY_SECONDS
             self.set_sweep_fort_base(None)
         else:
-            local_targets_depleted = (not self.search_remaining and not self.search_issue and not orders_unverified
+            local_targets_depleted = (not self.search_issue
                                       and (self.search_observed_empty or self.search_observed_results))
-            if local_targets_depleted and self.observe_forts_when_idle():
+            local_query_unresolved = self.search_issue is not None and not self.search_observed_results
+            if (not self.search_remaining and not orders_unverified
+                    and (local_targets_depleted or local_query_unresolved) and self.observe_forts_when_idle()):
                 return
             if not self.idle_maintenance():
                 delay = (max(0, self.empty_search_due_at - self.monotonic()) if status == EMPTY_SEARCH_STATUS
