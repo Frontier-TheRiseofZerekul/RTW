@@ -3396,11 +3396,13 @@ class Sweeper:
             im = self.wait_for(finder, limit=3)
             if im is None:
                 return None
+            self.mark_workflow_progress(("native Search chooser",))
         if not mob_tab(im):
             self.tap(MOB_TAB, verified_frame=im)
             im = self.wait_for(mob_tab, limit=3)
             if im is None:
                 return None
+        self.mark_workflow_progress(("native Mobs tab",))
         # Opening Search can also restore the complete native Mobs panel directly.
         if getattr(self.r, "mobs_caption_visible", None) and self.r.mobs_caption_visible(im):
             if not self.r.mob_search_panel_ready(im):
@@ -3475,6 +3477,7 @@ class Sweeper:
                 if not self.go_anchor("home", frame=frame, owner=owner, expected_home=home, allow_neutral_map=True):
                     self.local_search_issue = "local search startup could not verify the settlement after leaving a distant scope"
                     return None
+                self.mark_workflow_progress(("native home navigation", home))
                 frame = self.open_search_panel(self.last_im)
                 if not self.is_current_frame(frame):
                     self.local_search_issue = "local search startup could not verify a fresh Mobs panel at the settlement"

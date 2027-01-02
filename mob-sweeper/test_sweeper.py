@@ -2283,6 +2283,29 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if expected == 0 else None)
                 self.assertIsNone(self.bot.journal["pending"])
 
+    def test_verified_search_navigation_makes_progress_past_first_watchdog_interval(self):
+        self.device.frame = "map"
+        start = self.bot.shot()
+        self.bot.run_context = {"mode": "continuous"}
+        self.reader.find_text = lambda frame, pattern, region: (
+            (1, 1) if frame == "resources" and "Wood" in pattern or frame == "mobs" and pattern == "^Mobs$" else None)
+        self.reader.mobs_chooser_visible = lambda frame: frame == "mobs"
+        self.reader.mobs_caption_visible = lambda frame: frame == "panel"
+        self.reader.mob_search_panel_ready = lambda frame: frame == "panel"
+        transitions = iter(("resources", "mobs", "panel"))
+
+        def delayed_postcondition(predicate, limit):
+            self.now += 4
+            self.device.frame = next(transitions)
+            frame = self.bot.shot()
+            return frame if predicate(frame) else None
+
+        self.bot.wait_for = delayed_postcondition
+        self.bot.wait_for_screen = lambda label: delayed_postcondition(self.reader.mob_search_panel_ready, 3)
+        with self.bot.watch_screen("native Mobs panel entry", 16):
+            self.assertEqual(self.bot.open_search_panel(start), "panel")
+        self.assertEqual(self.device.taps, [s.SEARCH, s.MOB_TAB, s.MOBS])
+
     def test_local_start_opens_search_only_from_verified_map_states(self):
         s.write_json("plan.json", {**PLAN, "local_search_radius": 15})
         self.bot.reload()
