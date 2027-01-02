@@ -400,6 +400,7 @@ class SweepTests(unittest.TestCase):
         back, discard = (0.04, 0.04), (0.6, 0.69)
         views = {
             "draft": NavigationView("conscript exit", "discard draft", discard),
+            "draft closing": NavigationView("blocked modal"),
             "barracks": NavigationView("barracks", "back", back),
             "city": NavigationView("settlement", "back", back),
             "nearby": NavigationView("map"),
@@ -412,12 +413,19 @@ class SweepTests(unittest.TestCase):
                                                    else ("land", (316, 480)))
         self.reader.castle_icon = lambda frame: frame == "nearby"
         self.bot.search_scene = lambda frame: "map" if frame in ("nearby", "home") else "other"
-        advance = {"draft": "barracks", "barracks": "city", "city": "nearby", "nearby": "home"}
+        advance = {"draft": "draft closing", "barracks": "city", "city": "nearby", "nearby": "home"}
+
+        def capture():
+            frame = self.device.frame
+            if frame == "draft closing":
+                self.device.frame = "barracks"
+            return frame
 
         def tap(x, y):
             self.device.taps.append((x, y))
             self.device.frame = advance[self.device.frame]
 
+        self.device.shot = capture
         self.device.tap = tap
         self.device.frame = "draft"
         result = self.bot.recover_owned_overworld("Home", FIXTURE_HOME, frame=self.bot.shot())
@@ -459,6 +467,30 @@ class SweepTests(unittest.TestCase):
         recovered = self.bot.recover_native_map(self.bot.shot())
         self.assertEqual(recovered, "map")
         self.assertEqual(self.device.taps, [back, back])
+
+    def test_fort_close_keeps_its_navigation_edge_while_the_overlay_lingers(self):
+        close = (0.95, 0.12)
+        views = {
+            "fort": s.NavigationView("land overview", "close native map panel", close),
+            "closing": s.NavigationView("blocked modal"),
+            "map": s.NavigationView("map"),
+        }
+        states = iter(("fort", "closing", "closing", "closing", "map"))
+        self.reader.navigation_view = lambda frame, scene: views[frame]
+        self.reader.recovery_header = lambda frame: np.zeros((24, 96), dtype=np.uint8)
+
+        def capture():
+            self.now += 4
+            return next(states)
+
+        self.device.shot = capture
+        with self.assertRaisesRegex(s.ScreenStalled, "recover native map"):
+            self.bot.recover_native_map(self.bot.shot())
+        self.assertIsNotNone(self.bot.navigation_edge)
+        self.assertEqual(self.device.taps, [close])
+        self.assertTrue(self.bot.recover_stalled_workflow())
+        self.assertIsNone(self.bot.navigation_edge)
+        self.assertEqual(self.device.taps, [close])
 
     def test_native_recovery_accepts_map_arriving_while_a_control_is_absent(self):
         from navigation import NavigationView
@@ -5203,6 +5235,7 @@ class OcrTests(unittest.TestCase):
         reader = s.Reader.__new__(s.Reader)
         reader.overworld_modal = Mock(return_value=None)
         reader.visible_back_control = Mock(return_value=None)
+        reader.native_tip_visible = Mock(return_value=False)
         reader.read_fixed_line = Mock(side_effect=[None, "Main Hall", "Apothecary"])
         reader.read = Mock(return_value=[])
         broad_scene = Mock(side_effect=AssertionError("verified settlement anchors should skip broader detection"))
@@ -5261,6 +5294,27 @@ class OcrTests(unittest.TestCase):
         self.assertIsNotNone(views[0].point)
         self.assertIsNone(views[1].point)
         self.assertEqual(closing, [False, True])
+
+    @unittest.skipUnless(os.getenv("RTW_BARRACKS_EXIT_CAPTURE"), "retained Barracks exit bundle not supplied")
+    def test_actual_barracks_prompt_requires_exact_discard_and_waits_while_tip_fades(self):
+        reader = s.Reader(2)
+        with ZipFile(os.environ["RTW_BARRACKS_EXIT_CAPTURE"]) as replay:
+            report = json.loads(replay.read("manifest.json"))
+            frames = {}
+            for item in report["frames"]:
+                image = s.cv2.imdecode(np.frombuffer(replay.read(item["file"]), dtype=np.uint8), s.cv2.IMREAD_COLOR)
+                frames[item["frame"]] = s.recognition_frame(image, 1920)
+
+        discard = next(row for row in report["inputs"] if row["position"][0] > 0.5)
+        exact = frames[discard["frame"]]
+        fade = next(frames[row["frame"]] for row in report["frames"] if row["after_input"] == discard["input_id"])
+        broad = Mock(side_effect=AssertionError("native Tip should be read before broad scene classification"))
+        view = reader.navigation_view(exact, broad)
+        self.assertEqual((view.screen, view.action), ("conscript exit", "discard draft"))
+        np.testing.assert_allclose(view.point, discard["position"], atol=.005, rtol=0)
+        self.assertFalse(discard["mutation"])
+        self.assertTrue(reader.navigation_still_closing(fade, "conscript exit"))
+        self.assertFalse(reader.navigation_still_closing(fade, "army"))
 
     def test_native_land_overview_has_the_same_guarded_map_exit(self):
         capture = os.environ.get("RTW_FORT_CATALOG_CAPTURE")

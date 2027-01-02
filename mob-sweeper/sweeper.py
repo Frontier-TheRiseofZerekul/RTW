@@ -267,8 +267,13 @@ class Reader:
             return "Settlement"
         return None
 
+    def native_tip_visible(self, im):
+        return self.read_fixed_line(im, (667, 212, 793, 277), minimum_score=.96) == "Tip"
+
     def navigation_still_closing(self, im, source):
-        """A surviving source heading can keep an issued Back pending, without authorizing input."""
+        """A surviving source heading can keep an issued Back or Close pending."""
+        if source == "conscript exit":
+            return self.native_tip_visible(im)
         if (source not in LOCAL_BACK_SCENES or self.visible_back_control(im) is not None
                 or self.overworld_modal_close(im) is not None):
             return False
@@ -277,6 +282,8 @@ class Reader:
 
     def navigation_view(self, im, scene):
         """Read exact local controls before asking for the broader scene."""
+        if self.native_tip_visible(im):
+            return self.local_navigation_view(im, None, modal_visible=True)
         if title := self.overworld_modal(im):
             action = "close treatment speedup" if title == "treatment speedup" else "close native map panel"
             return NavigationView(title, action, self.overworld_modal_close(im))
@@ -303,8 +310,8 @@ class Reader:
 
         return self.local_navigation_view(im, back)
 
-    def local_navigation_view(self, im, back, local=None):
-        modal_heading = local is not None and has_modal_title(self.read(im, 415, 195, 1045, 295))
+    def local_navigation_view(self, im, back, local=None, *, modal_visible=False):
+        modal_heading = modal_visible or (local is not None and has_modal_title(self.read(im, 415, 195, 1045, 295)))
         if local is not None and local != "Conscript" and not modal_heading:
             return NavigationView(local.lower(), "back", back)
         center = self.read(im, 415, 185, 1045, 610)
@@ -2759,9 +2766,6 @@ class Sweeper:
                 def observed(image):
                     nonlocal arrived
                     view = observe(image)
-                    if view.screen == "blocked modal":
-                        arrived = view
-                        return True
                     if header is not None:
                         ready = matches_parent(image, view, current.screen, header)
                     else:
