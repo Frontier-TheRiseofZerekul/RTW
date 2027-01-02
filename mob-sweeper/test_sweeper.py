@@ -10,7 +10,7 @@ import tempfile
 from threading import Event
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 from benchmark_capture import raw_loopback_capture
@@ -1531,6 +1531,7 @@ class SweepTests(unittest.TestCase):
         for nearby, should_search in (((318, 486), True), ((330, 486), False), (FIXTURE_HOME, False)):
             with self.subTest(nearby=nearby):
                 self.bot.next_local_empty_recovery = 0
+                self.bot.local_search_pans.clear()
                 self.device.swipe.reset_mock()
                 self.device.frame = "search"
                 self.bot.shot()
@@ -1559,6 +1560,34 @@ class SweepTests(unittest.TestCase):
                     self.bot.probe.assert_called_once_with("current", 40)
                 else:
                     self.bot.probe.assert_not_called()
+
+    def test_empty_scope_tries_a_different_pan_without_waiting_for_the_same_scope_expiry(self):
+        self.bot.local_home = FIXTURE_HOME
+        self.bot.plan["local_search_radius"] = 15
+        self.reader.panel = lambda frame: (45, FIXTURE_HOME, 0, 0)
+        self.bot.search_scene = lambda frame: "search" if frame == "search" else "map"
+        self.device.swipe = Mock()
+
+        def capture(frame):
+            self.device.frame = frame
+            return self.bot.shot()
+
+        self.bot.leave_known_screen = lambda _: capture("map")
+        self.bot.wait_for_search_surface = lambda: capture("map")
+
+        def reopen(upper, *, frame):
+            self.assertEqual((upper, frame), (50, "map"))
+            capture("search")
+            return 45
+
+        self.bot.open_search = reopen
+        self.bot.probe = Mock(side_effect=AssertionError("same empty coordinates cannot be searched again"))
+        capture("search")
+        self.assertIsNone(self.bot.probe_nearby_after_empty(50))
+        self.now += 10
+        self.assertIsNone(self.bot.probe_nearby_after_empty(50))
+        self.assertEqual(self.device.swipe.call_args_list,
+                         [call(*s.LOCAL_SEARCH_PANS[0], 300), call(*s.LOCAL_SEARCH_PANS[1], 300)])
 
     def test_empty_search_recovery_closes_the_exact_land_card_before_dragging(self):
         self.bot.local_home = FIXTURE_HOME

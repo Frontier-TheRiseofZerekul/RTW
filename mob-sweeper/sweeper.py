@@ -86,6 +86,12 @@ BATTLE_CHART, BATTLE_CHART_CLOSE = pt(1228, 692), pt(1368, 120)
 MOB_TAB = pt(67, 181)
 PLUS = pt(595, 437)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
+LOCAL_SEARCH_PANS = (
+    (pt(955, 407), pt(685, 489)),
+    (pt(685, 489), pt(955, 407)),
+    (pt(776, 340), pt(846, 574)),
+    (pt(846, 574), pt(776, 340)),
+)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
 MARCH_SHORTCUT_TIMER_BOX = (71, 300, 186, 789)
@@ -1749,6 +1755,7 @@ class Sweeper:
         self.plan_path = None
         self.local_home = None
         self.next_local_empty_recovery = 0
+        self.local_search_pans = {}
         self.revision = None
         self.plan_error = None
         self.last_snapshot = float("-inf")
@@ -2903,10 +2910,15 @@ class Sweeper:
         _, origin, _, _ = self.r.panel(frame)
         if not self.local_scope_allows(origin):
             return None
-        self.next_local_empty_recovery = now + self.cfg["empty_spot_retry_minutes"] * 60
         if exhausted_origin is not None and origin != exhausted_origin:
-            self.log(f"Search results used; trying native scope now centered at {origin}")
-            return self.probe("current", upper)
+            if not self.same_scope_was_empty(origin, upper):
+                self.log(f"Search results used; trying native scope now centered at {origin}")
+                return self.probe("current", upper)
+        cutoff = now - self.cfg["empty_spot_retry_minutes"] * 60
+        self.local_search_pans = {key: seen for key, seen in self.local_search_pans.items() if seen > cutoff}
+        direction = next((i for i in range(len(LOCAL_SEARCH_PANS)) if (origin, i) not in self.local_search_pans), None)
+        if direction is None:
+            return None
         frame = self.leave_known_screen(frame)
         if not self.is_current_frame(frame) or self.r.army_order_footer_visible(frame):
             return None
@@ -2928,7 +2940,10 @@ class Sweeper:
                                   and self.r.centered_land_details(image) is None, limit=4)
             if frame is None:
                 return None
-        self.input(self.d.swipe, pt(955, 407), pt(685, 489), 300, verified_frame=frame)
+        start, end = LOCAL_SEARCH_PANS[direction]
+        self.input(self.d.swipe, start, end, 300, verified_frame=frame)
+        self.local_search_pans[origin, direction] = now
+        self.next_local_empty_recovery = now + 1
         self.map_pans += 1
         frame = self.wait_for_search_surface()
         if frame is None or self.open_search(upper, frame=frame) is None:
@@ -3343,6 +3358,8 @@ class Sweeper:
         self.cache_key = key
         self.empty.clear()
         self.empty_search_scopes.clear()
+        self.local_search_pans.clear()
+        self.next_local_empty_recovery = 0
         self.travel_observations.clear()
         self.search_targets.clear()
         cache = read_object(P("search_cache.json"), {})
