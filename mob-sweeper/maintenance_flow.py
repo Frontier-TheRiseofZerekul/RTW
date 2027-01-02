@@ -33,6 +33,11 @@ def name(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def map_point(value):
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(coord) is int and 0 <= coord <= 9999 for coord in value))
+
+
 def exact_job(job, state):
     return isinstance(job, dict) and name(job.get("id")) and job.get("state") == state
 
@@ -180,12 +185,14 @@ def recall_preview(plan, observed, totals, subject, roster):
     include, _ = selection_lists(plan)
     scope = roster or {"named": include, "verified_auto": set(), "reserved": []}
     key = normalized(commander)
-    if ((subject is not None and subject != key) or key not in scope["named"] | scope["verified_auto"]
-            or roster_status(plan, scope["reserved"], commander)):
+    routes = scope.get("return_routes")
+    known = key in (routes if routes is not None else scope["named"] | scope["verified_auto"])
+    if (subject is not None and subject != key) or not known or roster_status(plan, scope["reserved"], commander):
+        return None
+    if routes is not None and any(job.get(field) != routes[key][field] for field in ("origin", "destination")):
         return None
     before, destination = job.get("remaining_seconds"), job.get("destination")
-    if (not name(job.get("job_id")) or not isinstance(destination, list) or len(destination) != 2
-            or any(type(coord) is not int or not 0 <= coord <= 9999 for coord in destination)
+    if (not name(job.get("job_id")) or not map_point(destination)
             or type(before) is not int or totals["recall_speedups"] >= config["max_items_per_session"]
             or observed.get("uses_owned_item") is not True or not name(observed.get("item"))):
         return None
@@ -206,9 +213,15 @@ def recall_preview(plan, observed, totals, subject, roster):
     if (chosen != observed["item"] or eligible[chosen]["count"] != owned
             or eligible[chosen]["seconds"] != seconds):
         return None
-    return {"queue_id": job["id"], "job_id": job["job_id"], "commander": commander,
-            "destination": destination, "item": chosen, "owned_before": owned,
-            "item_seconds": seconds, "remaining_before": before}
+    details = {"queue_id": job["id"], "job_id": job["job_id"], "commander": commander,
+               "destination": destination, "item": chosen, "owned_before": owned,
+               "item_seconds": seconds, "remaining_before": before}
+    if routes is not None:
+        origin = job.get("origin")
+        if not map_point(origin) or origin == destination:
+            return None
+        details["origin"] = origin
+    return details
 
 
 def confirmation(intent, observed):
@@ -282,6 +295,7 @@ def confirmation(intent, observed):
         elapsed = observed["observed_at"] - intent["at"]
         if (exact_job(job, "returning") and job.get("job_id") == intent["job_id"]
                 and job.get("destination") == intent["destination"] and observed.get("commander") == intent["commander"]
+                and ("origin" not in intent or job.get("origin") == intent["origin"])
                 and isinstance(applied, dict) and name(applied.get("id"))
                 and applied.get("job_id") == intent["job_id"] and applied.get("item") == intent["item"]
                 and type(applied.get("seconds")) is int and applied["seconds"] == intent["item_seconds"]
@@ -334,6 +348,9 @@ def valid_intent(value):
         remaining, units = value.get("remaining_before"), value.get("active_units")
         return (type(remaining) is int and type(value["item_seconds"]) is int
                 and remaining > value["item_seconds"] > 0 and type(units) is int and units > 0)
+    if kind == "recall_speedup" and "origin" in value:
+        return (map_point(value["origin"]) and map_point(value["destination"])
+                and value["origin"] != value["destination"])
     if kind == "levy":
         if (value["queue_id"] != LEVY_QUEUE or not name(value["offer_id"])
                 or not all(type(value[key]) is int and value[key] > 0 for key in ("claims_before", "gold"))

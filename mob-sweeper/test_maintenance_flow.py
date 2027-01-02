@@ -252,6 +252,15 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(confirmation(intent, {**proof, "job": {**proof["job"], "destination": [5, 6]}}))
         self.assertIsNone(confirmation(intent, {**proof, "owned_speedups": 4}))
         plan["recall_speedups"] = config
+        scope = {"named": set(), "verified_auto": set(), "reserved": [],
+                 "return_routes": {"isildur": {"origin": [120, 340], "destination": job["destination"]}}}
+        bounded = {**seen, "job": {**job, "origin": [120, 340]}}
+        self.assertIsNone(proposal("recall_speedup", plan, seen, totals, subject="isildur", roster=scope))
+        details = proposal("recall_speedup", plan, bounded, totals, subject="isildur", roster=scope)
+        self.assertEqual(details["origin"], [120, 340])
+        scoped_intent = {**intent, **details}
+        self.assertIsNone(confirmation(scoped_intent, proof))
+        self.assertIsNotNone(confirmation(scoped_intent, {**proof, "job": {**proof["job"], "origin": [120, 340]}}))
         self.clock = 1000
         driver = FixtureDriver(self, "recall_speedup", seen, proof)
         submit = driver.submit

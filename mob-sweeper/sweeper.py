@@ -2621,18 +2621,18 @@ class Sweeper:
             why = "could not read stamina or power"
         elif row["stamina"] < rule["min_stamina"]:
             why = "low stamina"
-        elif row["power"] < rule["min_power"]:
-            why = "army below the plan's minimum power"
         if not why and mob:
             if not rule["min_level"] <= mob[0] <= rule["max_level"]:
                 why = "mob level"
             elif any(plain(a) in plain(mob[2]) for a in rule["avoid"]):
                 why = "mob type"
-        if not why and ("min_troops" in rule or old is not None):
+        if not why and ("min_troops" in rule or old is not None or self.plan.get("refill", {}).get("enabled")):
             if row.get("troop_count") is None:
                 why = "current troop count unreadable"
             elif row["troop_count"] < rule.get("min_troops", 1):
                 why = "current troop count below the plan minimum"
+        if not why and row["power"] < rule["min_power"]:
+            why = "army below the plan's minimum power"
         c["waiting_for"] = why
         return rule, why
 
@@ -2704,7 +2704,10 @@ class Sweeper:
                     if name in included or auto:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
-                if why and not self.can_prepare_low_troop_refill(why):
+                if why:
+                    if (self.can_prepare_low_troop_refill(why)
+                            and self.qualify_refill(row["name"]) == "maintenance"):
+                        return "maintenance"
                     unsuited += why in ("mob level", "mob type")
                     continue
                 travel_limit = rule["max_march_minutes"] * 60
@@ -3154,9 +3157,11 @@ class Sweeper:
                 and self.maintenance_driver is not None and "refill" in self.maintenance_driver.kinds)
 
     def qualify_refill(self, commander):
-        """Hand off only a candidate that passed the order, roster and encounter guards."""
+        """Schedule exact in-town outfit verification for an eligible army."""
         session_id = self.plan.get("session_id")
-        if self.once or not session_id or not self.maintenance_driver or "refill" not in self.maintenance_driver.kinds:
+        if (self.once or not session_id or not self.maintenance_driver or "refill" not in self.maintenance_driver.kinds
+                or roster_status(self.plan, self.commander_reservations(), commander)
+                or occupied(self.journal["marches"], commander=commander)):
             return "skip"
         key = normalized(commander)
         entry = self.maintenance.next_check(session_id, self.revision, "refill", key)
@@ -3621,6 +3626,32 @@ class Sweeper:
                      and not occupied(self.journal["marches"], commander=name)}
         return {"named": included & available, "verified_auto": (verified - included) & available, "reserved": reserved}
 
+    def current_return_routes(self):
+        """Look for recent completion evidence, then require the adapter to read the live return."""
+        now, session = self.now(), self.plan.get("session_id")
+        reserved = self.commander_reservations()
+        routes = {}
+        seen = set()
+        outbound = {normalized(march["commander"]) for march in outbound_marches(self.journal["marches"], now)}
+        orders = sorted([*self.journal["receipts"], *self.journal["marches"]],
+                        key=lambda order: order["attempted_at"], reverse=True)
+        for order in orders:
+            name = normalized(order["commander"])
+            if name in seen or order["binding"] != self.binding:
+                continue
+            seen.add(name)
+            if (name in outbound or order.get("session_id") != session
+                    or roster_status(self.plan, reserved, name)):
+                continue
+            returned = order.get("reported_at", order.get("report_checked_at"))
+            travel, home = order.get("march_seconds"), order.get("home")
+            if (type(returned) not in (int, float) or type(travel) is not int
+                    or self.home_coordinates is None or home != list(self.home_coordinates)
+                    or not 0 <= now - returned < travel):
+                continue
+            routes[name] = {"origin": order["coordinates"], "destination": home}
+        return routes
+
     def maintenance_kinds(self):
         heal = self.plan.get("apothecary", {})
         enabled = {"refill": self.plan.get("refill", {}).get("enabled") or self.plan.get("troops"),
@@ -3672,9 +3703,10 @@ class Sweeper:
             return True
 
         roster = self.maintenance_roster()
+        roster["return_routes"] = self.current_return_routes() if "recall_speedup" in kinds else {}
         subjects = {"refill": sorted(roster["named"]) + sorted(roster["verified_auto"]),
                     "training": self.plan.get("training", {}).get("queues", ()), "heal": (None,), "owned_speedup": (None,),
-                    "recall_speedup": sorted(roster["named"] | roster["verified_auto"]), "levy": (None,)}
+                    "recall_speedup": sorted(roster["return_routes"]), "levy": (None,)}
         tasks = [(kind, subject) for kind in KINDS if kind in kinds for subject in subjects[kind]]
 
         def due(task):
@@ -3940,6 +3972,15 @@ class Sweeper:
                 self.save_search()
                 return
             if outcome == "maintenance":
+                try:
+                    with self.watch_screen("leave army for refill", 6):
+                        settled = self.leave_army_search(self.last_im)
+                except ScreenStalled:
+                    settled = None
+                if settled is None:
+                    self.report("refill inspection stopped; search surface not verified after leaving the army screen")
+                    self.finished_once, self.exit_code = True, 1
+                    return
                 self.report("qualified commander awaiting refill inspection")
                 return
             if self.stop_now():

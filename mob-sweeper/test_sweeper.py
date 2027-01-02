@@ -126,7 +126,8 @@ class RoutingMaintenanceDriver:
         return {"observed_at": self.test.now, **deepcopy(frame)} if frame is not None else None
 
     def submit(self, kind, intent):
-        subject = s.normalized(intent["commander"]) if kind == "refill" else intent["queue_id"] if kind == "training" else None
+        subject = (s.normalized(intent["commander"]) if kind in ("refill", "recall_speedup")
+                   else intent["queue_id"] if kind == "training" else None)
         slot = kind, subject
         self.test.assertEqual(read_object(s.P("maintenance_receipts.json"), {})["pending"], intent)
         self.inputs.append(slot)
@@ -2096,6 +2097,7 @@ class SweepTests(unittest.TestCase):
         s.write_json("plan.json", plan)
         self.bot.reload()
         self.device.frame = "armies"
+        self.reader.row = {**ROW, "troop_count": 6}
         mob = 40, (121, 340), "Marshal"
         self.reader.target = (40, [121, 340])
         self.reader.card = lambda frame: mob if frame == "map" else None
@@ -2128,6 +2130,51 @@ class SweepTests(unittest.TestCase):
         s.write_json("plan.json", {**plan, "plan_id": "changed"})
         restarted.reload()
         self.assertEqual(restarted.maintenance_roster()["verified_auto"], set())
+
+    def test_empty_army_can_schedule_refill_before_any_combat_quote(self):
+        from test_maintenance_flow import REFILL
+
+        plan = {**PLAN, "session_id": "empty-army",
+                "refill": {"enabled": True, "reserves": {"Militia": 4}, "max_units_per_session": 6}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.maintenance_driver = RoutingMaintenanceDriver(self, {("refill", "isildur"): REFILL}, {})
+        self.reader.row = {**ROW, "troop_count": 0, "power": 0}
+        self.reader.order = Mock(side_effect=AssertionError("A refill does not require a combat quote"))
+        self.device.frame = "map"
+        self.assertEqual(self.bot.try_send(MOB), "maintenance")
+        self.assertEqual(self.device.taps, [s.SWEEP])
+        self.assertEqual(self.bot.session()["refill_reservations"], ["isildur"])
+        self.assertIsNone(self.journal()["pending"])
+
+    def test_recall_scheduler_uses_latest_bound_return_and_never_the_in_town_roster(self):
+        plan = {"session_id": "returning",
+                "selection": {"mode": "auto", "exclude": ["Balin"], "max_total_commanders": None,
+                              "auto": {"min_level": 40, "max_level": 45, "min_troops": 1}},
+                "safety": {"allowed_difficulties": ["Evenly matched"], "max_defender_power": 60000,
+                           "min_power_percent_of_defender": 100},
+                "recall_speedups": {"enabled": True, "min_remaining_seconds": 60, "max_item_seconds": 60,
+                                    "priorities": ["Return 1m"], "keep_items": 3, "max_items_per_session": 1}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        order = {"commander": "Isildur", "attempted_at": self.now - 100, "home": list(FIXTURE_HOME),
+                 "coordinates": [120, 340], "binding": self.bot.binding, "session_id": "returning",
+                 "eta_at": self.now - 10, "march_seconds": 90}
+        finished = {**order, "report_checked_at": self.now - 10}
+        self.bot.journal["marches"] = [finished,
+                                      {**finished, "commander": "Balin"},
+                                      {**finished, "commander": "Faramir", "home": [1, 2]},
+                                      {**order, "commander": "Aragorn", "eta_at": self.now + 5}]
+        self.assertEqual(self.bot.maintenance_roster()["verified_auto"], set())
+        self.assertEqual(self.bot.current_return_routes(), {"isildur": {"origin": [120, 340],
+                                                                       "destination": list(FIXTURE_HOME)}})
+        driver = RoutingMaintenanceDriver(self, {("recall_speedup", "isildur"): None}, {})
+        self.bot.maintenance_driver = driver
+        self.assertFalse(self.bot.handle_maintenance())
+        self.assertEqual(driver.observations, [("recall_speedup", "isildur")])
+        self.assertEqual(driver.inputs, [])
+        self.bot.journal["marches"].append({**order, "attempted_at": self.now - 5})
+        self.assertEqual(self.bot.current_return_routes(), {})
 
     def test_live_maintenance_yields_to_sweeps_after_one_visit(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
