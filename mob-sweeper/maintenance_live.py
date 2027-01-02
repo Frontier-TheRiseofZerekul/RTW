@@ -8,11 +8,12 @@ import numpy as np
 
 from control import InputNotInvoked
 from maintenance import (
-    apothecary_due, eligible_treatment, formation_reserve_choices, recall_rules, required_troop_types,
+    allocate_troops, apothecary_due, eligible_treatment, formation_reserve_choices, recall_rules, required_troop_types,
     training_units_remaining, treatment_grain_budget,
 )
 from maintenance_flow import (
-    LEVY_QUEUE, formation_refill_policy, native_refill_enabled, native_refill_limits, proposal, return_job_identity,
+    LEVY_QUEUE, formation_refill_policy, formation_refill_preview, native_refill_enabled, native_refill_limits,
+    proposal, return_job_identity,
 )
 from maintenance_ui import (
     APOTHECARY, POSITIONS, TRAINING_QUEUE_PORTRAITS, align_treatment_page, barracks_card, barracks_scroll_position,
@@ -20,7 +21,7 @@ from maintenance_ui import (
     treatment_command_units, treatment_plus_button, treatment_row_geometry, troop_label,
 )
 from navigation import conscript_discard
-from policy import normalized, troop_key
+from policy import normalized, troop_counts, troop_key
 from troop_catalog import COMMAND_UNITS_PER_POINT, load_test5_catalog
 
 
@@ -217,21 +218,26 @@ class GameMaintenance:
         return frame
 
     def observe_native_refill(self, commander):
-        if not commander or not native_refill_enabled(self.bot.plan, commander):
+        plan = self.bot.plan
+        if not commander or plan.get("refill", {}).get("enabled") is False:
+            return self.defer("troop refill is disabled")
+        if any(normalized(row["commander"]) == normalized(commander) for row in plan.get("outfit", ())):
             return self.observation(reason="configured composition requires exact Outfit", retry_seconds=300)
+        auto = native_refill_enabled(plan, commander)
         frame = self.select_refill_army(commander)
         before = self.refill_state(frame, commander)
         if before is None:
             return self.defer("in-town army and troop count could not be verified")
-        if before["command_used"] == before["capacity"]:
+        commander = before["commander"]
+        if auto and before["command_used"] == before["capacity"]:
             return self.observation(reason="army already at full command", retry_seconds=300,
                                     observed_at=self.bot.last_frame_at, native=True, **before)
-        if not before["troop_count"] and not before["formations"]:
-            return self.observation(reason="selected army has zero troops; exact Outfit needed", retry_seconds=120)
-        if (button := self.reader.army_refill_control(frame)) is None:
+        button = self.reader.army_refill_control(frame) if auto else None
+        if button is None and before["troop_count"]:
             return self.defer("named in-town army verified but Auto unavailable; needs exact Outfit")
         evidence = {}
-        if not before["troop_count"] or native_refill_limits(self.bot.plan, commander) is not None:
+        limits = native_refill_limits(plan, commander)
+        if not before["troop_count"] or limits is not None:
             opened = self.open_selected_outfit(frame, commander)
             if opened is None:
                 return self.observation(reason="named Outfit reserves unavailable", retry_seconds=120)
@@ -239,8 +245,17 @@ class GameMaintenance:
             names = outfit["positioned_labels"]
             stock = {troop: amount for troop in names if type(amount := outfit["visible_reserves"].get(troop)) is int}
             costs = {troop: cost for troop in stock if (cost := outfit["command_cost_hundredths"].get(troop)) is not None}
+            native_offer = False
+            if (not before["troop_count"] and button is not None and limits is None and not names
+                    and before["formations"] and isinstance(outfit_frame, np.ndarray)):
+                rows = self.reader.outfit_quantity_rows(outfit_frame)
+                native_offer = bool(rows and len(rows) == before["formations"]
+                                    and all(row["count"] == 0 for row in rows) and any(row["maximum"] for row in rows))
+            if (not before["troop_count"] and (button is None or not (any(stock.values()) or native_offer) or not before["formations"])
+                    and "reserve_points" in outfit):
+                return self.prepare_empty_outfit(before, outfit_frame, outfit)
             frame = self.close_verified_outfit(outfit_frame)
-            if not any(stock.values()):
+            if not any(stock.values()) and not native_offer:
                 return self.observation(reason="existing formation reserves unavailable; needs exact Outfit", retry_seconds=120)
             if self.refill_state(frame, commander) != before:
                 return None
@@ -255,6 +270,174 @@ class GameMaintenance:
             expected["formations_before"] = before["formations"]
         self.prepared = ("refill", expected, self.point(*button), frame)
         return self.observation(ready=True, native=True, native_control_verified=True, **before, **evidence)
+
+    def prepare_empty_outfit(self, before, frame, outfit):
+        """Build an unsaved formation in the verified native Outfit field."""
+        commander = before["commander"]
+        plan = self.bot.plan
+        rules = formation_refill_policy(plan, commander)
+        stock = troop_counts({name: n for name, n in outfit["visible_reserves"].items() if type(n) is int}, "Outfit reserves")
+        costs = troop_counts(outfit["command_cost_hundredths"], "Outfit command costs")
+        allowed = formation_reserve_choices(rules, stock, stock)
+        totals = self.bot.maintenance.budget_totals(plan["session_id"])
+        cap = plan.get("refill", {}).get("max_units_per_session")
+        remaining = sum(stock.values()) - rules["global_reserve"]
+        if cap is not None:
+            if totals.get("refill_quantity_unverified"):
+                return self.defer("earlier refill quantity is needed for the configured unit limit")
+            remaining = min(remaining, cap - totals["refill_units"])
+        required = required_troop_types(rules)
+        if not allowed or remaining <= 0 or required - allowed.keys():
+            return self.defer("empty Outfit has no verified reserve for its configured formation")
+        requested = {name: n for name, n in rules.get("manual", {}).items() if n}
+        if rules.get("ratios"):
+            try:
+                requested = allocate_troops(rules, outfit["command_capacity_hundredths"], {}, stock, costs,
+                                            allowed, remaining, allow_partial=True)
+            except ValueError:
+                return self.defer("configured troop ratios could not be allocated from visible reserves")
+        if any(allowed.get(name, 0) < n for name, n in requested.items()) or sum(requested.values()) > remaining:
+            return self.defer("configured Outfit quantities exceed the verified reserves or unit budget")
+
+        rows = self.reader.outfit_quantity_rows(frame)
+        if rows is None or len(rows) != before["formations"] or any(row["count"] for row in rows):
+            return self.defer("native Outfit zero-unit slots could not be verified")
+        # Town can remove empty slots without returning troops. Fort drafts use
+        # their own retained original-slot rule and cannot enter this path.
+        while rows:
+            amount = len(rows) - 1
+            self.bot.tap(self.point(*rows[0]["remove"]), verified_frame=frame)
+            frame, outfit, rows = self.wait_outfit_update(commander, lambda current, slots: len(slots) == amount
+                                                        and all(row["count"] == 0 for row in slots))
+            if frame is None:
+                return self.defer("empty Outfit slot removal could not be verified")
+
+        placed, selection = {}, {}
+        optional = sorted(allowed.keys() - required, key=lambda name: (-allowed[name] * costs.get(name, 1), name))
+        candidates = sorted(required, key=lambda name: (name not in requested, name))
+        # The native field has three formation entries. Each is observed again
+        # after placement; no remaining capacity is inferred from troop costs.
+        slots = 3
+        if len(candidates) > slots:
+            return self.defer("configured troop types exceed the native formation slots")
+        for name in (candidates + optional)[:slots]:
+            if remaining <= 0 or outfit["command"]["used"] == before["capacity"]:
+                break
+            points = {troop_key(label): at for label, at in outfit["reserve_points"].items()}
+            start = self.point(*points[name]) if name in points else None
+            if start is None or not .08 <= start[0] <= .76:
+                if name in required:
+                    return self.defer("configured troop's reserve card not visible over the native Outfit field")
+                continue
+            expected = set(placed) | {name}
+            pending_required = required - expected
+            ceiling = min(allowed[name], remaining - sum(requested.get(other, 1) for other in pending_required))
+            if ceiling <= 0:
+                break
+            self.bot.swipe(start, (start[0], .565), 360, verified_frame=frame)
+
+            def new_slot(current, current_rows):
+                names = {troop_key(label) for label in current["positioned_labels"]}
+                return names == expected and len(current_rows) == len(expected) and self.outfit_new_slot(current_rows, placed) is not None
+
+            frame, outfit, rows = self.wait_outfit_update(commander, new_slot)
+            if frame is None:
+                return self.defer("new named Outfit placement or its native quantity could not be verified")
+            row = self.outfit_new_slot(rows, placed)
+            goal = requested.get(name, max(1, min(ceiling, row["maximum"]) // (len(pending_required) + 1)))
+            frame, outfit, rows = self.adjust_outfit_quantity(frame, outfit, rows, row, goal,
+                                                              min(ceiling, goal), name in requested)
+            if frame is None:
+                return self.defer("native Outfit quantity could not be set and verified")
+            row = self.outfit_new_slot(rows, placed)
+            if row is None or not 0 < row["count"] <= ceiling or name in requested and row["count"] != goal:
+                return self.defer("native Outfit draft does not match the configured quantity")
+            placed[name] = row["remove"]
+            selection[name] = row["count"]
+            remaining -= row["count"]
+            self.bot.mark_workflow_progress(("verified Outfit placement", normalized(commander), name, row["count"]))
+
+        save = self.reader.outfit_save_control(frame)
+        if (save is None or not selection or required - selection.keys() or len(rows) != len(selection)
+                or any((row := self.outfit_row_near(rows, at)) is None or row["count"] != selection[name]
+                       for name, at in placed.items())):
+            return self.defer("named native Outfit draft or Save control could not be verified")
+        fields = {"ready": True, "native_outfit": True, "outfit_enabled": True, "in_town": True,
+                  "commander": commander, "capacity": before["capacity"], "formation_slots": slots,
+                  "formation_complete": True, "army": {}, "stock": stock, "eligible": list(allowed),
+                  "selection": selection, "formation_draft": selection, "command_cost": costs,
+                  "command_capacity_units": outfit["command_capacity_hundredths"]}
+        details = formation_refill_preview(plan, fields, totals)
+        if details is None:
+            return self.defer("native Outfit draft does not meet the configured troop or reserve policy")
+        self.prepared = ("refill", details, save, frame)
+        return self.observation(**fields)
+
+    @staticmethod
+    def outfit_row_near(rows, point):
+        matching = [row for row in rows if abs(row["remove"][0] - point[0]) <= 26
+                    and abs(row["remove"][1] - point[1]) <= 16]
+        return matching[0] if len(matching) == 1 else None
+
+    def outfit_new_slot(self, rows, placed):
+        old = [self.outfit_row_near(rows, point) for point in placed.values()]
+        new = [row for row in rows if row not in old]
+        return new[0] if len(new) == 1 and all(row is not None for row in old) else None
+
+    def wait_outfit_update(self, commander, ready):
+        stock = rows = None
+
+        def recognized(im):
+            nonlocal stock, rows
+            rows = self.reader.outfit_quantity_rows(im)
+            if rows is None:
+                return False
+            stock = self.reader.outfit_reserve_status(im, expected=commander)
+            return bool(stock and normalized(stock["commander"]) == normalized(commander) and ready(stock, rows))
+
+        frame = self.bot.wait_for(recognized, limit=3)
+        return (frame, stock, rows) if frame is not None else (None, None, None)
+
+    def adjust_outfit_quantity(self, frame, outfit, rows, row, goal, ceiling, exact):
+        if row["count"] == goal or not exact and 0 < row["count"] <= ceiling:
+            return frame, outfit, rows
+        point, name = row["remove"], outfit["commander"]
+        left, right, _ = row["rail"]
+        lower, upper = self.point(left, 0)[0], self.point(right, 0)[0]
+        if not 0 < goal <= row["maximum"]:
+            if exact or not row["maximum"]:
+                return None, None, None
+            goal = min(goal, row["maximum"])
+        high, low = (upper, row["maximum"]), (lower, 0)
+        positions = set()
+        for _ in range(3):
+            left, right, y = row["rail"]
+            thumb = gold_slider_thumb(frame, self.point, left, right, y)
+            if thumb is None or high[1] <= low[1]:
+                break
+            target = low[0] + (goal - low[1]) * (high[0] - low[0]) / (high[1] - low[1])
+            pixel = round(target * frame.shape[1])
+            if pixel in positions or pixel == round(thumb[0] * frame.shape[1]):
+                break
+            positions.add(pixel)
+            previous = row["count"]
+            names = outfit["positioned_labels"]
+            self.bot.swipe(thumb, (target, thumb[1]), 260, verified_frame=frame)
+            frame, outfit, rows = self.wait_outfit_update(name, lambda current, slots: current["positioned_labels"] == names
+                and (updated := self.outfit_row_near(slots, point)) is not None and updated["count"] != previous)
+            if frame is None:
+                break
+            row = self.outfit_row_near(rows, point)
+            if row["count"] == goal or not exact and 0 < row["count"] <= ceiling:
+                return frame, outfit, rows
+            sample = gold_slider_thumb(frame, self.point, *row["rail"])
+            if sample is None:
+                break
+            if row["count"] < goal:
+                low = (sample[0], row["count"])
+            else:
+                high = (sample[0], row["count"])
+        return None, None, None
 
     def select_outfit_army(self, frame, commander):
         """Find a fully visible named row on either side of the current roster position."""
@@ -1575,6 +1758,8 @@ class GameMaintenance:
     def observe_receipt(self, kind, intent):
         if kind == "recall_speedup":
             return self.owned_recall_receipt(intent)
+        if kind == "refill" and intent.get("native_outfit") is True:
+            return self.outfit_refill_receipt(intent)
         if kind == "refill" and intent.get("native"):
             frame = self.select_refill_army(intent["commander"])
             if frame is not None:
@@ -1598,6 +1783,34 @@ class GameMaintenance:
         if kind == "levy":
             return self.levy_receipt(intent)
         return None
+
+    def outfit_refill_receipt(self, intent):
+        commander, army = intent["commander"], intent["army_after"]
+
+        def rebuilt(im):
+            state = self.refill_state(im, commander)
+            return state is not None and state["troop_count"] == sum(army.values())
+
+        if self.opened == "Outfit":
+            frame = self.bot.wait_for(rebuilt, limit=3)
+        else:
+            frame = self.select_refill_army(commander)
+        if frame is None or not rebuilt(frame):
+            return None
+        self.opened = "Army"
+        opened = self.open_selected_outfit(frame, commander)
+        if opened is None:
+            return None
+        _, outfit = opened
+        stock = troop_counts({label: n for label, n in outfit["visible_reserves"].items() if type(n) is int},
+                             "saved Outfit reserves")
+        names = {troop_key(label) for label in outfit["positioned_labels"]}
+        if names != set(army) or not names <= stock.keys() or not names <= intent["stock_before"].keys():
+            return None
+        saved_army = {name: intent["stock_before"][name] - stock[name] for name in names}
+        if any(count <= 0 for count in saved_army.values()) or sum(saved_army.values()) != sum(army.values()):
+            return None
+        return self.observation(native_saved=True, commander=commander, in_town=True, army=saved_army, stock=stock)
 
     def heal_receipt(self, intent):
         frame = self.open("Apothecary")

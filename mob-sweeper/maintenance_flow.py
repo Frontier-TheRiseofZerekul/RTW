@@ -258,8 +258,11 @@ def formation_refill_preview(plan, observed, totals):
                 allocation = wanted["allocation"]
             else:
                 available = sum(stock.values()) if remaining is None else remaining
-                allocation = allocate_troops(rules, capacity, retained, stock, costs, observed["eligible"],
-                                              min(capacity, available), allow_partial=True)
+                native_units = observed.get("command_capacity_units")
+                command = capacity if native_units is None else native_units
+                limit = min(capacity, available) if native_units is None else available
+                allocation = allocate_troops(rules, command, retained, stock, costs, observed["eligible"],
+                                              limit, allow_partial=True)
             if offered != allocation:
                 return None
             details["ratio"] = ratio_mix_details(rules, draft, troop_counts(costs, "observed command costs"))

@@ -1577,6 +1577,58 @@ class Reader:
         return [{"text": text, "position": [round(x), round(y)]}
                 for text, x, y in self.read(im, 335, 165, 1380, 635)]
 
+    @staticmethod
+    def outfit_save_control(im):
+        """Locate the enabled gold check on the native Outfit field."""
+        if not isinstance(im, np.ndarray):
+            return None
+        height, width = im.shape[:2]
+        area = im[round(.80 * height):round(.95 * height), round(.895 * width):round(.979 * width)]
+        if not area.size:
+            return None
+        icon = cv2.cvtColor(cv2.resize(area, (64, 64)), cv2.COLOR_BGR2HSV)
+        gold = cv2.inRange(icon, (10, 60, 125), (42, 255, 255))
+        check = cv2.inRange(icon, (12, 35, 210), (48, 175, 255))
+        if (.58 <= np.count_nonzero(gold) / gold.size <= .76
+                and all(np.count_nonzero(check[y:y + 3, x:x + 3]) >= 5
+                        for x, y in ((18, 32), (23, 37), (27, 41), (31, 37), (37, 31)))):
+            return (.9375, .875)
+        return None
+
+    def outfit_quantity_rows(self, im):
+        """Read native quantities against their red removal controls, never the command gauge."""
+        if self.outfit_save_control(im) is None:
+            return None
+        height, width = im.shape[:2]
+        left, top, right, bottom = 250, 90, 1360, 650
+        region = im[round(fy(top) * height):round(fy(bottom) * height),
+                    round(fx(left) * width):round(fx(right) * width)]
+        if not region.size:
+            return None
+        colors = cv2.resize(region, (right - left, bottom - top)).astype(np.int16)
+        blue, green, red = np.moveaxis(colors, -1, 0)
+        bright = (red > 95) & (red - green > 40) & (red - blue > 30)
+        controls = [(left + x + w / 2, top + y + h / 2)
+                    for x, y, w, h, area in cv2.connectedComponentsWithStats(bright.astype(np.uint8))[2][1:]
+                    if 30 <= w <= 56 and 51 <= h <= 85 and area >= .74 * w * h]
+        if not controls:
+            return []
+        tokens = self.read(im, left, top, right, bottom)
+        number = r"(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[,.]\d{3})+)"
+        rows = []
+        for x, y in sorted(controls, key=lambda control: (control[1], control[0])):
+            numbers = [match.groups() for text, tx, ty in tokens
+                       if 100 <= x - tx <= 212 and 4 <= y - ty <= 30
+                       and (match := re.fullmatch(rf"({number})\s*/\s*({number})", text.strip()))]
+            if len(numbers) != 1:
+                return None
+            count, maximum = (int(value.replace(",", "").replace(".", "")) for value in numbers[0])
+            if maximum < count:
+                return None
+            rows.append({"count": count, "maximum": maximum, "remove": (x, y),
+                         "rail": (x - 214, x - 48, y + 24)})
+        return rows
+
     def outfit_reserve_status(self, im, *, expected=None):
         """Read the visible reserve strip without treating it as a complete inventory."""
         commander = self.outfit_commander(im) if expected is None else self.outfit_commander(im, expected=expected)
@@ -1606,6 +1658,7 @@ class Reader:
         costs = {label: unit.command_units for label in reserves if (unit := catalog.get(troop_key(label)))}
         return {"panel": "outfit_reserves", "commander": commander, "command": command,
                 "visible_reserves": reserves, "positioned_labels": positioned,
+                "reserve_points": {label: (x, 670) for label, x in labels},
                 "complete_roster": False, "command_cost_hundredths": costs,
                 "command_capacity_hundredths": command["capacity"] * COMMAND_UNITS_PER_POINT,
                 "cost_source_build": TEST5_BUILD}

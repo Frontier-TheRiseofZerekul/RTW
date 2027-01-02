@@ -148,6 +148,16 @@ class SelectedOutfitCapture(unittest.TestCase):
         self.assertGreater(stock["visible_reserves"]["Guardian"], 0)
         self.assertGreater(stock["visible_reserves"]["Guard of the Tower"], 0)
         self.assertIsNone(reader.outfit_reserve_status(frame, expected="Balin"))
+        self.assertEqual(reader.outfit_save_control(frame), (.9375, .875))
+        rows = reader.outfit_quantity_rows(frame)
+        self.assertEqual([(row["count"], row["maximum"]) for row in rows], [(0, 3600)])
+        self.assertAlmostEqual(rows[0]["remove"][0], 732, delta=4)
+        self.assertIsNotNone(gold_slider_thumb(frame, pt, *rows[0]["rail"]))
+        opening = Path(os.environ["RTW_SELECTED_OUTFIT_CAPTURE"]).with_name("frame-1798896544329061.png")
+        if opening.exists():
+            moving = recognition_frame(cv2.imread(str(opening)), 1920)
+            self.assertIsNone(reader.outfit_save_control(moving))
+            self.assertIsNone(reader.outfit_quantity_rows(moving))
 
 
 class MaintenanceReplay(unittest.TestCase):
@@ -224,6 +234,95 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertEqual(self.bot.tap.call_count, 2)
         self.driver.open_selected_outfit.assert_not_called()
         self.assertIsNone(self.flow.pending)
+
+    def empty_outfit_replay(self, *, wrong_stage=False, stale_stock=False):
+        commander = "Fixture Commander"
+        self.plan["selection"] = {"include": [commander]}
+        self.plan["troops"] = {"manual": {"Guardian": 300, "Herald": 12, "Dúnedain": 35},
+                               "exclude": ["Eagles"], "reserves": {"Guardian": 20}}
+        before = {"commander": commander, "capacity": 72, "command_used": 0, "troop_count": 0,
+                  "formations": 1, "in_town": True}
+        stock = {"Guardian": 325, "Herald": 58, "Dúnedain": 140, "Eagles": 10}
+        names = {"empty": [], "first": ["Dúnedain"], "second": ["Dúnedain", "Guardian"],
+                 "third": ["Dúnedain", "Guardian", "Herald"]}
+        saved_stock = {**stock, "Guardian": 26 if stale_stock else 25, "Herald": 46, "Dúnedain": 105}
+        points = {label: (x, 670) for label, x in zip(stock, (415, 627, 1053, 200))}
+
+        def panel(stage):
+            labels = names.get(stage, names["third"] if stage == "readback" else [])
+            if wrong_stage and stage == "second":
+                labels = ["Dúnedain", "Eagles"]
+            return {"commander": commander, "command": {"used": len(labels), "capacity": 72},
+                    "visible_reserves": saved_stock if stage == "readback" else stock,
+                    "command_cost_hundredths": dict.fromkeys(stock, 1), "command_capacity_hundredths": 7200,
+                    "positioned_labels": labels, "reserve_points": points}
+
+        def quantity(count, x, y):
+            return {"count": count, "maximum": 3600, "remove": (x, y), "rail": (x - 214, x - 48, y + 24)}
+
+        selections = [quantity(35, 730, 280), quantity(300, 870, 390), quantity(12, 1005, 480)]
+        quantities = {"outfit": [quantity(0, 730, 280)], "empty": [],
+                      **{stage: selections[:n] for n, stage in enumerate(("first", "second", "third"), 1)}}
+        self.driver.select_refill_army = Mock(side_effect=lambda _: self.bot.last_im)
+        self.reader.outfit_reserve_status.side_effect = lambda stage, *, expected=None: panel(stage)
+        self.reader.outfit_quantity_rows.side_effect = lambda stage: quantities.get(stage)
+        self.reader.outfit_save_control.side_effect = lambda stage: (.9375, .875) if stage == "third" else None
+        self.reader.army_refill_state.side_effect = lambda stage, _: {
+            "army": before, "saved": {**before, "command_used": 3, "troop_count": 347, "formations": 3},
+        }.get(stage)
+
+        def outfit(stage, selected):
+            self.assertEqual(selected, commander)
+            opening = {"army": "outfit", "saved": "readback"}[stage]
+            self.scene(opening)
+            self.driver.opened = "Outfit"
+            return opening, panel(opening)
+
+        def tap(point, *, mutation=False, verified_frame):
+            if mutation:
+                self.assertEqual((verified_frame, point), ("third", (.9375, .875)))
+                self.assertEqual(read_object(self.path, {})["pending"]["allocation"],
+                                 {"guardian": 300, "herald": 12, "dunedain": 35})
+                self.scene("saved")
+            else:
+                self.assertEqual((verified_frame, point), ("outfit", pt(730, 280)))
+                self.assertIsNone(read_object(self.path, {}).get("pending"))
+                self.scene("empty")
+
+        def drag(start, end, duration, *, verified_frame):
+            card, next_stage = {"empty": ("Dúnedain", "first"), "first": ("Guardian", "second"),
+                                "second": ("Herald", "third")}[verified_frame]
+            self.assertEqual(start, pt(*points[card]))
+            self.assertEqual(start[0], end[0])
+            self.assertIsNone(read_object(self.path, {}).get("pending"))
+            self.scene(next_stage)
+
+        self.driver.open_selected_outfit = Mock(side_effect=outfit)
+        self.driver.point = pt
+        self.bot.tap.side_effect = tap
+        self.bot.swipe.side_effect = drag
+        self.scene("army")
+        return self.flow.step("refill", self.plan, "revision", self.driver, lambda: None, subject="fixture commander")
+
+    def test_empty_army_uses_three_configured_native_troops_and_saves_once(self):
+        self.assertEqual(self.empty_outfit_replay(), "maintenance verified")
+        self.assertEqual(self.bot.swipe.call_count, 3)
+        self.assertEqual(self.bot.tap.call_count, 2)
+        self.assertEqual(self.flow.totals("fixture")["refill_units"], 347)
+        self.assertIsNone(self.flow.pending)
+
+    def test_wrong_native_outfit_membership_never_saves(self):
+        self.assertEqual(self.empty_outfit_replay(wrong_stage=True),
+                         "new named Outfit placement or its native quantity could not be verified")
+        self.assertEqual(self.bot.swipe.call_count, 2)
+        self.assertEqual(self.bot.tap.call_count, 1)
+        self.assertIsNone(self.flow.pending)
+
+    def test_saved_outfit_with_unmatched_reserve_remains_pending_across_restart(self):
+        self.assertEqual(self.empty_outfit_replay(stale_stock=True), "pending maintenance has no exact receipt")
+        self.assertEqual(self.journal().pending["allocation"], {"guardian": 300, "herald": 12, "dunedain": 35})
+        self.assertEqual(self.journal().totals("fixture")["refill_units"], 0)
+        self.assertEqual(self.bot.tap.call_count, 2)
 
     def test_refill_reads_a_named_army_even_when_the_roster_count_is_clipped(self):
         self.scene("lower roster")
