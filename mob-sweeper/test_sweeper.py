@@ -411,6 +411,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(attempted, [observed, observed])
         self.bot.restore_search_index.assert_not_called()
 
+    def test_army_back_preserves_restored_native_cursor_without_reopening_search(self):
+        first = (40, FIXTURE_HOME, 1, 3)
+        second = (40, FIXTURE_HOME, 2, 3)
+        self.device.shot = Mock(side_effect=["army", first, second])
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search" if isinstance(frame, tuple) else frame
+        self.bot.is_army_screen = lambda frame: frame == "army"
+        self.bot.open_search_panel = Mock(side_effect=AssertionError("native search was already restored"))
+        army = self.bot.shot()
+        self.assertEqual(self.bot.leave_army_search(army), first)
+        self.assertEqual(self.bot.restore_search_index(second), second)
+        self.assertEqual(self.device.taps, [s.BACK, s.GO])
+        self.assertEqual(self.device.shot.call_count, 3)
+
     def test_card_reopen_reports_changed_origin_without_searching_or_panning(self):
         first = (40, (1059, 1217), 1, 3)
         new_origin = (1065, 1200)
@@ -794,12 +808,11 @@ class SweepTests(unittest.TestCase):
         self.bot.is_army_screen = lambda frame: True
         self.reader.armies = lambda frame: [ROW, {**ROW, "name": "Another commander", "y": 315}]
         self.reader.sweep_target = lambda frame: self.reader.target
-        self.reader.encounter_difficulty = lambda frame: None
-        self.reader.order_banner = Mock(return_value=None)
+        self.reader.encounter_difficulty = Mock(return_value=None)
         self.bot.highlighted = lambda frame, y: y == (315 if frame == "before" else 130)
         self.device.shot = Mock(side_effect=["before", "faded"])
         self.assertIsNone(self.bot.select_order(self.bot.shot(), ROW["name"], MOB))
-        self.reader.order_banner.assert_called_once_with("faded")
+        self.reader.encounter_difficulty.assert_called_once_with("faded")
         self.assertEqual(self.device.shot.call_count, 2)
         self.assertEqual(self.device.taps, [s.pt(243, 172)])
         self.assertNotIn("pending", self.journal())
@@ -953,7 +966,7 @@ class SweepTests(unittest.TestCase):
         self.bot.highlighted = lambda frame, y: y == (130 if frame == "balin selected" else 315)
         self.reader.order = lambda frame: (True, 279, 20) if frame == "balin selected" else (True, None, None)
         self.bot.travel_observations["isildur", *MOB[1]] = 200, self.now
-        self.bot.leave_known_screen = lambda frame: None
+        self.bot.leave_army_search = lambda frame: None
         choose_balin, choose_isildur = s.pt(243, 172), s.pt(243, 357)
         tap = self.device.tap
 
@@ -1803,6 +1816,16 @@ class OcrTests(unittest.TestCase):
         self.assertIsNone(reader.encounter_difficulty(selected))
         self.assertIsNone(reader.sweep_target(exit_frame))
 
+    @unittest.skipUnless(os.getenv("RTW_MERGED_LEVEL_FIXTURE"), "saved merged-level frame was not supplied")
+    def test_saved_merged_level_keeps_difficulty_unknown(self):
+        frame = s.cv2.imread(os.environ["RTW_MERGED_LEVEL_FIXTURE"])
+        self.assertIsNotNone(frame)
+        reader = s.Reader(inference_threads=2, shared_order_ocr=True)
+        self.assertEqual(reader.sweep_target(frame), (40, [571, 934]))
+        self.assertEqual(reader.target_power(frame), 51810)
+        self.assertEqual(reader.order(frame), (True, 194, 10))
+        self.assertIsNone(reader.encounter_difficulty(frame))
+
     def test_outfit_reserves_require_anchored_exact_counts_and_stay_partial(self):
         reader = s.Reader.__new__(s.Reader)
         tokens = {(1000, 23, 1270, 70): [("40 Balin", 1069, 55)],
@@ -1847,7 +1870,8 @@ class OcrTests(unittest.TestCase):
             ("×51,810 Lv.40 1/1", 710, 715, 51810),
             ("￥51,810 Lv.40 1/1", 710, 715, 51810),
             ("×51,810 Lv.40 1/1 damaged", 710, 715, None),
-            ("×51,810 Lv.401/1", 710, 715, None),
+            ("×51,810 Lv.401/1", 710, 715, 51810),
+            ("×51,810 Lv.411/11", 710, 715, None),
             ("×51,810 Lv.40 1/1", 710, 778, None),
             ("×51,810 Lv.40 1/1", 810, 715, None),
         ):
@@ -1856,6 +1880,35 @@ class OcrTests(unittest.TestCase):
                 self.assertEqual(reader.target_power(None), expected)
         tokens[:] = [("×51,810 Lv.40 1/1", 710, 715), ("X51,811", 625, 715)]
         self.assertIsNone(reader.target_power(None))
+
+    def test_combat_level_uses_one_unambiguous_defender_label_on_the_current_frame(self):
+        reader = s.Reader.__new__(s.Reader)
+        reader.shared_order_ocr = True
+        reader.shared_order_header = Mock(return_value=True)
+        reader.sweep_location = Mock(return_value=(571, 934))
+        reader.order_text = Mock()
+        for token, expected in (
+            ("Lv.401/1", 40),
+            ("Lv.401 / 1", 40),
+            ("Lv.40 1/1", 40),
+            ("Lv.40", 40),
+            ("Lv.411/11", None),
+            ("Lv.402/1", None),
+            ("Lv.400/1", None),
+            ("Lv.990/0", None),
+            ("Lv.401/1 Lv.11", None),
+            ("401/1", None),
+        ):
+            with self.subTest(token=token):
+                reader.order_text.return_value = [(token, 811, 722), ("Lv.11", 810, 769)]
+                target = (expected, [571, 934]) if expected is not None else None
+                self.assertEqual(reader.sweep_target(None), target)
+        reader.order_text.return_value = [("×51,810 Lv.401/1", 710, 722)]
+        self.assertEqual(reader.sweep_target(None), (40, [571, 934]))
+        reader.order_text.return_value.append(("Lv.41", 810, 722))
+        self.assertIsNone(reader.sweep_target(None))
+        reader.order_text.return_value[-1] = ("Lv.411/11", 810, 722)
+        self.assertIsNone(reader.sweep_target(None))
 
     def test_chart_uses_only_matching_aligned_single_digit_casualties(self):
         reader = s.Reader.__new__(s.Reader)

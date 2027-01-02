@@ -435,12 +435,51 @@ class Reader:
         if not shared_header and (not self.army_screen(im) or not self.find_text(im, r"^Sweep$", (600, 23, 1250, 95))):
             return None
         coordinates = self.sweep_location(im)
-        order = " ".join(t for t, x, y in self.order_text(im)
-                         if 560 <= x <= 930 and 665 <= y <= 752)
-        levels = re.findall(r"\bLv\.?\s*(\d{1,2})\b", order)
+        levels = []
+        for token, x, y in self.order_text(im):
+            if not 690 <= y <= 738:
+                continue
+            label = token.strip() if 560 <= x <= 930 and token.strip().startswith("Lv") else None
+            if label is None and 504 <= x <= 743:
+                power = self.defender_power_label(token)
+                if power is not None:
+                    label = power[1]
+            if label is not None:
+                level = self.combat_level_label(label)
+                if level is None:
+                    return None
+                levels.append(level)
         if coordinates is not None and len(levels) == 1:
-            return int(levels[0]), list(coordinates)
+            return levels[0], list(coordinates)
         return None
+
+    @staticmethod
+    def combat_level_label(text):
+        number = r"[1-9][0-9]?"
+        prefix = r"Lv\.?\s*"
+        text = text.strip()
+        bare = re.fullmatch(prefix + f"({number})", text)
+        if bare:
+            return int(bare[1])
+        spaced = re.fullmatch(prefix + rf"({number})\s+({number})\s*/\s*({number})", text)
+        if spaced:
+            return int(spaced[1]) if int(spaced[2]) <= int(spaced[3]) else None
+        joined = re.fullmatch(prefix + rf"([0-9]{{2,4}})\s*/\s*({number})", text)
+        if not joined:
+            return None
+        # The OCR can remove the space before the army count, e.g. "Lv.401/1".
+        digits, capacity = joined[1], int(joined[2])
+        splits = [(digits[:end], digits[end:]) for end in (1, 2)]
+        levels = [int(level) for level, count in splits
+                  if re.fullmatch(number, level) and re.fullmatch(number, count) and int(count) <= capacity]
+        return levels[0] if len(levels) == 1 else None
+
+    @staticmethod
+    def defender_power_label(text):
+        # OCR can render the crossed weapons beside defender power as X, × or ¥.
+        match = re.fullmatch(r"[Xx×¥￥]?\s*(\d+(?:,\d{3})*)(?:\s+(Lv\..+))?", text.strip())
+        if match:
+            return int(match[1].replace(",", "")), match[2]
 
     def sweep_location(self, im):
         location = " ".join(t for t, _, _ in self.read(im, 760, 250, 1200, 392))
@@ -831,13 +870,9 @@ class Reader:
         for token, x, y in self.order_text(im):
             if not (504 <= x <= 743 and 690 <= y <= 738):
                 continue
-            # OCR can render the crossed weapons beside defender power as X, × or ¥.
-            match = re.fullmatch(
-                r"[Xx×¥￥]?\s*(\d+(?:,\d{3})*)(?:\s+Lv\.\s*[1-9]\d?\s+[1-9]\d?/[1-9]\d?)?",
-                token.strip(),
-            )
-            if match:
-                values.append(int(match[1].replace(",", "")))
+            power = self.defender_power_label(token)
+            if power is not None and (not power[1] or self.combat_level_label(power[1]) is not None):
+                values.append(power[0])
         return values[0] if len(values) == 1 and values[0] > 0 else None
 
     def battle_evidence(self, im):
@@ -1490,6 +1525,13 @@ class Sweeper:
         else:
             return None
         return self.wait_for_screen("map", limit=3)
+
+    def leave_army_search(self, frame):
+        """After Back, preserve a Mobs panel that the client has already restored."""
+        if not self.is_current_frame(frame) or not self.is_army_screen(frame):
+            return None
+        self.tap(BACK, verified_frame=frame)
+        return self.wait_for(lambda image: self.search_scene(image) in ("map", "search"), limit=3)
 
     def to_map(self):
         for n in range(8):
@@ -2298,7 +2340,7 @@ class Sweeper:
             im = moved
         if best is None:
             self.army_dwell_ms.append((self.monotonic() - started) * 1000)
-            self.leave_known_screen(im)
+            self.leave_army_search(im)
             if blocked:
                 return "unreadable"
             if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
@@ -2373,9 +2415,8 @@ class Sweeper:
         level, coordinates, _ = mob
         read_location = getattr(self.r, "sweep_location", None)
 
-        def observe(im, *, read_banner=False):
+        def observe(im):
             nonlocal reason, names
-            banner = self.r.order_banner(im) if read_banner and hasattr(self.r, "order_banner") else None
             if not self.is_army_screen(im):
                 reason = "army screen unreadable"
                 return "other"
@@ -2398,12 +2439,13 @@ class Sweeper:
                 reason = "march timer or stamina quote unreadable"
                 return "pending"
             if can_send:
+                # All fields, including the transient banner, come from this one capture.
                 difficulty = self.r.encounter_difficulty(im)
-                power = self.r.target_power(im)
-                if difficulty is None or (banner and difficulty != banner):
+                banner = self.r.order_banner(im) if difficulty and hasattr(self.r, "order_banner") else None
+                if difficulty is None or (banner is not None and difficulty != banner):
                     reason = "difficulty banner unreadable on the displayed quote"
                     return "difficulty_unreadable"
-                if power is None:
+                if self.r.target_power(im) is None:
                     reason = "target power unreadable"
                     return "pending"
             return "ready"
@@ -2423,7 +2465,7 @@ class Sweeper:
 
         def settled(im):
             nonlocal resolved, samples
-            resolved = observe(im, read_banner=True)
+            resolved = observe(im)
             samples += 1
             return (resolved in ("ready", "target_changed", "difficulty_unreadable")
                     or (resolved == "wrong" and names != previous_highlight) or samples >= 2)
@@ -2434,7 +2476,7 @@ class Sweeper:
             # forming quote when capture alone consumed the initial observation window.
             self.action_allowed()
             current = self.shot()
-            resolved = observe(current, read_banner=True)
+            resolved = observe(current)
         if self.is_current_frame(current) and resolved == "ready":
             return current
         self.log(f"Army selection stopped for {commander}: {reason}")
