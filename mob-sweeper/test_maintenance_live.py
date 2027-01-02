@@ -65,6 +65,33 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.last_im = frame
         self.bot.last_frame_at = self.clock
 
+    def test_conscript_exit_discards_exact_draft_and_recovers_the_world_map(self):
+        modal = [("Tip", 728, 243), ("There are units about to be conscripted, exit", 722, 386),
+                 ("anyway?", 729, 420), ("Cancel", 595, 573), ("OK", 861, 573)]
+        self.scene("exit")
+        self.reader.read.side_effect = lambda frame, *_: modal if frame == "exit" else []
+        labels = {("barracks", "^Barracks$"): (280, 57), ("city", "^Main Hall$"): (750, 226)}
+        self.reader.find_text.side_effect = lambda frame, label, _: labels.get((frame, label))
+        actions = {("exit", (861, 573)): "barracks", ("barracks", self.driver.back): "city",
+                   ("city", self.driver.back): "map"}
+        self.bot.tap.side_effect = lambda point, *, verified_frame: self.scene(actions[(verified_frame, point)])
+        self.bot.wait_for_search_surface.side_effect = lambda: self.bot.last_im if self.bot.last_im == "map" else None
+        self.bot.maintenance = Mock(pending={"kind": "training"})
+        self.assertFalse(self.driver.resume_from_conscript_exit("exit"))
+        self.bot.tap.assert_not_called()
+
+        self.bot.maintenance = self.flow
+        self.assertTrue(self.driver.resume_from_conscript_exit("exit"))
+        self.assertEqual([call.args[0] for call in self.bot.tap.call_args_list],
+                         [(861, 573), self.driver.back, self.driver.back])
+        self.assertEqual(self.bot.last_im, "map")
+        self.assertIsNone(self.driver.opened)
+        self.bot.tap.reset_mock()
+        modal[1] = ("Conscript these units, continue", 722, 386)
+        self.scene("exit")
+        self.assertTrue(self.driver.resume_from_conscript_exit("exit"))
+        self.bot.tap.assert_not_called()
+
     def test_levy_surveys_the_home_entry_without_tapping_it(self):
         self.scene("map")
         self.driver.home = ("Owner", (566, 930))

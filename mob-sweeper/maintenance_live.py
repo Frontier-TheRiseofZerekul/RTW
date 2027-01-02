@@ -184,6 +184,40 @@ class GameMaintenance:
             self.opened = "Conscript"
         return view
 
+    def conscript_exit_button(self, frame):
+        tokens = self.reader.read(frame, 415, 185, 1045, 610)
+        title = [text.strip() for text, _, y in tokens if 220 <= y <= 265]
+        body = " ".join(text.strip() for text, _, y in sorted(tokens, key=lambda token: token[2])
+                        if 348 <= y <= 445)
+        cancel = [y for text, x, y in tokens if text.strip() == "Cancel" and 500 <= x <= 690 and 540 <= y <= 600]
+        buttons = [(x, y) for text, x, y in tokens if text.strip() == "OK" and 785 <= x <= 945 and 540 <= y <= 600]
+        if (title == ["Tip"] and " ".join(body.split()) == "There are units about to be conscripted, exit anyway?"
+                and len(cancel) == len(buttons) == 1 and abs(cancel[0] - buttons[0][1]) <= 12):
+            return buttons[0]
+        return None
+
+    def leave_conscript(self, frame, exit_button):
+        if exit_button is None:
+            if not self.title(frame, "Conscript"):
+                return None
+            self.bot.tap(self.back, verified_frame=frame)
+            frame = self.bot.wait_for(lambda im: self.title(im, "Barracks") or self.conscript_exit_button(im), limit=5)
+            if frame is None:
+                return None
+            if self.title(frame, "Barracks"):
+                return frame
+            exit_button = self.conscript_exit_button(frame)
+        if exit_button is None or self.bot.maintenance.pending is not None:
+            return None
+        self.bot.tap(self.point(*exit_button), verified_frame=frame)
+        return self.bot.wait_for(lambda im: self.title(im, "Barracks"), limit=5)
+
+    def resume_from_conscript_exit(self, frame):
+        if self.conscript_exit_button(frame) is None:
+            return True
+        self.opened = "Conscript"
+        return self.return_to_sweep(self.bot.action_allowed)
+
     def return_to_sweep(self, check_control):
         check_control()
         frame = self.frame()
@@ -194,10 +228,10 @@ class GameMaintenance:
             if frame is None:
                 return False
         if self.opened == "Conscript":
-            if not self.title(frame, "Conscript"):
+            exit_button = self.conscript_exit_button(frame)
+            if exit_button is None and not self.title(frame, "Conscript"):
                 return self.accept_already_on_map(frame)
-            self.bot.tap(self.back)
-            frame = self.bot.wait_for(lambda im: self.title(im, "Barracks"), limit=5)
+            frame = self.leave_conscript(frame, exit_button)
             if frame is None:
                 return False
             self.opened = "Barracks"
@@ -212,7 +246,7 @@ class GameMaintenance:
         if self.opened in ("Apothecary", "Barracks", "Army"):
             if not self.title(frame, self.opened):
                 return self.accept_already_on_map(frame)
-            self.bot.tap(self.back)
+            self.bot.tap(self.back, verified_frame=frame)
             frame = self.bot.wait_for(self.settlement, limit=5)
             if frame is None:
                 return False
@@ -220,7 +254,7 @@ class GameMaintenance:
         if self.opened == "settlement":
             if not self.settlement(frame):
                 return self.accept_already_on_map(frame)
-            self.bot.tap(self.back)
+            self.bot.tap(self.back, verified_frame=frame)
             if self.bot.wait_for_search_surface() is None:
                 return False
         self.opened = None
@@ -228,7 +262,9 @@ class GameMaintenance:
 
     def recover_to_sweep(self):
         frame = self.bot.shot()
-        if self.reader.treatment_speed_inventory(frame) is not None:
+        if self.conscript_exit_button(frame) is not None:
+            self.opened = "Conscript"
+        elif self.reader.treatment_speed_inventory(frame) is not None:
             self.opened = "Treatment Speed+"
         else:
             titles = [text.strip() for text, _, _ in self.reader.read(frame, 115, 23, 550, 102)

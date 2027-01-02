@@ -1856,6 +1856,7 @@ class SweepTests(unittest.TestCase):
             bot.run.side_effect = lambda operation: operation()
             bot.survey_maintenance.return_value = 0
             for flags, expected in ((["--survey-levy"], ("levy", None)),
+                                    (["--return-to-map"], ("map", None)),
                                     (["--survey-recall", "Balin"], ("recall", "Balin"))):
                 with self.subTest(flags=flags):
                     self.assertEqual(s.main([*flags, *options]), 0)
@@ -1864,7 +1865,7 @@ class SweepTests(unittest.TestCase):
                     self.assertEqual(bot.maintenance_driver.home, ("Owner", (566, 930)))
             with self.assertRaises(SystemExit):
                 s.main(["--survey-levy", *options, "--allow-commands"])
-            self.assertEqual(bot.run.call_count, 2)
+            self.assertEqual(bot.run.call_count, 3)
 
     def test_live_cli_never_connects_if_launcher_points_at_another_checkout(self):
         actual = {"git_revision": "a" * 40, "source_sha256": "b" * 64,

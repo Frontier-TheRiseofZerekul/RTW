@@ -3747,7 +3747,7 @@ class Sweeper:
             run_block = "Runner stopped or stopping"
         elif mode == "casualty recovery":
             run_block = "Run is limited to casualty recovery"
-        elif mode in ("refill survey", "levy survey", "recall survey"):
+        elif mode in ("refill survey", "levy survey", "recall survey", "map survey"):
             run_block = "Run is limited to maintenance observation"
 
         block = run_block
@@ -4500,6 +4500,18 @@ class Sweeper:
             return 1
         driver = self.maintenance_driver
         with self.watch_screen(f"observe {kind}", 16):
+            if kind == "map":
+                frame = self.shot()
+                if not driver.resume_from_conscript_exit(frame):
+                    self.report("map recovery stopped; Conscript exit could not be verified")
+                    return 1
+                frame = self.last_im
+                if (self.is_current_frame(frame) and self.search_scene(frame) == "map"
+                        and self.r.world_map_menu_visible(frame) and not self.r.army_order_footer_visible(frame)):
+                    self.report("world map verified; no maintenance or sweep submitted")
+                    return 0
+                self.report("map recovery stopped; no verified world map or exact Conscript exit")
+                return 1
             if kind == "levy":
                 observation = driver.inspect_levy()
             else:
@@ -4926,6 +4938,8 @@ def main(argv=None):
     modes.add_argument("--survey-refill", metavar="COMMANDER",
                        help="Observe one named Outfit without adjusting troops or saving a draft")
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
+    modes.add_argument("--return-to-map", action="store_true",
+                       help="Leave an exact unsubmitted Conscript draft and stop once the world map is verified")
     modes.add_argument("--survey-recall", metavar="COMMANDER",
                        help="Observe a verified returning army without using a speedup")
     modes.add_argument("--recover-casualties", nargs="+", metavar="X,Y@UTC_EPOCH",
@@ -4953,7 +4967,7 @@ def main(argv=None):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
     maintenance_once = "heal" if args.heal_once else "training" if args.train_once else None
     survey = ("refill" if args.survey_refill is not None else "recall" if args.survey_recall is not None
-              else "levy" if args.survey_levy else None)
+              else "levy" if args.survey_levy else "map" if args.return_to_map else None)
     if (maintenance_once or survey) and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("Observed maintenance modes require RTW_SWEEPER_OBSERVER=1")
     maintenance_home = None
