@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-RUNNER_FILES = ("capture_transport.py", "control.py", "decision_evidence.py", "emulator.py", "maintenance.py", "maintenance_flow.py",
+RUNNER_FILES = ("capture_transport.py", "control.py", "decision_evidence.py", "emulator.py", "forts.py", "maintenance.py", "maintenance_flow.py",
                   "maintenance_live.py", "maintenance_ui.py", "navigation.py", "observer_feed.py", "policy.py", "sweeper.py",
                   "troop_catalog.py", "troop_catalog.test5.json", "troop_ratios.py", "troop_roster.py",
                   "window_capture.py")
@@ -172,11 +172,12 @@ def text(value, label):
 
 
 def validate_plan(value):
+    from forts import validate_forts
     from policy import check_policy
     from maintenance import validate_maintenance
     fields(value, {"plan_id", "session_id", "paused", "scan", "outfit", "sweep",
                    "selection", "safety", "scoring", "caps", "refill", "apothecary", "troops", "training",
-                   "recall_speedups", "levy", "local_search_radius"}, "plan")
+                   "recall_speedups", "levy", "local_search_radius", "forts"}, "plan")
     if "plan_id" in value:
         text(value["plan_id"], "plan_id")
     radius = value.get("local_search_radius", 0)
@@ -200,6 +201,7 @@ def validate_plan(value):
         raise ValueError("scan and outfit require a plan_id")
     check_policy(value, check_row)
     validate_maintenance(value)
+    validate_forts(value.get("forts", {}))
     return value
 
 

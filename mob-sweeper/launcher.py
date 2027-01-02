@@ -680,6 +680,9 @@ class Launcher:
             if page_name in ("Troops", "Apothecary", "Barracks"):
                 ttk.Label(scroll.content, text="Planning controls. Live automation for these settings is pending verification.",
                           style="Hint.TLabel", wraplength=690).grid(row=0, column=0, sticky="w", pady=(0, 6))
+            if page_name == "Fort bases":
+                ttk.Label(scroll.content, text="Fort movement and reinforcement require native verification.",
+                          style="Hint.TLabel", wraplength=690).grid(row=0, column=0, sticky="w", pady=(0, 6))
             for index, (path, fields) in enumerate(sections.items(), 1):
                 title = "BlueStacks and search" if page_name == "Connection" else SECTION_NAMES[path]
                 group = ttk.LabelFrame(scroll.content, text=title, padding=11)

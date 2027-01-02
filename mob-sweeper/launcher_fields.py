@@ -63,6 +63,15 @@ PAGES = {
             "commanders": ("Commander return overrides", "records", RECALL_FIELDS),
         },
     },
+    "Fort bases": {
+        "forts": {
+            "enabled": ("Plan sweeps from verified owned or authorized forts", "bool"),
+            "mobs_per_ready_commander": ("Nearby targets per ready commander", "int"),
+            "minimum_fort_targets": ("Minimum eligible targets near a fort", "int"),
+            "preferred": ("Preferred fort coordinates in X,Y form", "names"),
+            "excluded": ("Excluded fort coordinates in X,Y form", "names"),
+        },
+    },
     "Risk & rewards": {
         "safety": {
             "difficulty_mode": ("Combat policy", "choice", COMBAT_MODE_CHOICES),
@@ -175,7 +184,7 @@ SECTION_NAMES = {
     "": "Session", " ": "Named jobs", "selection": "Commander selection",
     "selection.auto": "Rules for automatically filled slots", "safety": "Encounter requirements",
     "scoring": "Verified reward scoring", "caps": "Session caps",
-    "troops": "Army composition", "refill": "Refill planner",
+    "troops": "Army composition", "refill": "Refill planner", "forts": "Fort preferences",
     "apothecary": "Healing planner", "apothecary.speedups": "Owned speedups",
     "training": "Training planner", "recall_speedups": "Return march speedups", "levy": "Gold Levy",
 }

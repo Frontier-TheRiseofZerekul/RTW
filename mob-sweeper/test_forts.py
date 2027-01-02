@@ -1,0 +1,98 @@
+"""Replay the decisions permitted by verified home, fort, and movement observations."""
+
+from dataclasses import replace
+import unittest
+
+from control import validate_plan
+from forts import BaseSearch, Fort, FortTarget, ReadyArmy, TransferObservation, choose_transfer, transfer_status
+
+
+HOME, NORTH, EAST = (20, 20), (20, 25), (25, 20)
+BINDING = ("local", "rtw", "display")
+REVISION = "current"
+TIME = 100.0
+
+
+def target(coordinates, name="Warg", level=25):
+    return FortTarget(coordinates, name, level)
+
+
+def survey(base, *targets, complete=True):
+    return BaseSearch(base, targets, complete, TIME, REVISION, BINDING)
+
+
+def fort(base, access="owned", slots=2):
+    return Fort(base, access, slots, TIME, REVISION, BINDING)
+
+
+class FortTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = validate_plan({
+            "selection": {"include": ["Balin", "King Aragorn", "Dáin"], "exclude": ["Faramir"]},
+            "safety": {"target_commanders": {"Mumakil": {"commanders": ["King Aragorn"]}}},
+            "forts": {"enabled": True},
+        })
+        self.armies = [ReadyArmy(name, HOME, stamina) for name, stamina in (
+            ("Balin", 110), ("King Aragorn", 100), ("Dáin", 90), ("Faramir", 140))]
+        self.forts = [fort(NORTH), fort(EAST, access="authorized", slots=1)]
+        self.searches = [survey(NORTH, target((18, 25))), survey(EAST, target((26, 21)), target((24, 21)))]
+
+    def choose(self, home=None, **kwargs):
+        defaults = {"source": home if home is not None else survey(HOME), "forts": self.forts, "surveys": self.searches,
+                    "ready": self.armies, "revision": REVISION, "binding": BINDING, "now": TIME + 1, "max_age": 2}
+        return choose_transfer(self.plan, **(defaults | kwargs))
+
+    def test_home_capacity_uses_distinct_targets_and_proven_complete_scope(self):
+        enough = survey(HOME, target((19, 20)), target((19, 21)), target((19, 22)))
+        self.assertIsNone(self.choose(enough))
+        duplicate = survey(HOME, target((19, 20)), target((19, 20)), target((19, 21)))
+        self.assertEqual(self.choose(duplicate).commander, "Balin")
+        self.assertIsNone(self.choose(survey(HOME, complete=False)))
+        self.assertIsNone(self.choose(replace(duplicate, observed_at=TIME - 5)))
+        self.assertIsNone(self.choose(replace(duplicate, revision="old plan")))
+
+    def test_highest_native_stamina_gets_a_viable_fort_and_other_armies_remain_eligible(self):
+        first = self.choose()
+        self.assertEqual((first.commander, first.origin, first.destination), ("Balin", HOME, EAST))
+        second = self.choose(pending=[first])
+        self.assertEqual((second.commander, second.destination), ("King Aragorn", NORTH))
+        self.assertEqual(self.choose(pending=[first, second]).commander, "Dáin")
+        self.assertIsNone(self.choose(pending=[first, second, self.choose(pending=[first, second])]))
+
+    def test_never_uses_unknown_full_duplicate_or_stale_forts(self):
+        for offers in ([fort(NORTH, access="unknown")], [fort(NORTH, slots=None)], [fort(NORTH, slots=0)],
+                       [replace(fort(NORTH), observed_at=TIME - 5)], [fort(NORTH), fort(NORTH)], []):
+            with self.subTest(offers=offers):
+                self.assertIsNone(self.choose(forts=offers))
+        self.assertIsNone(self.choose(forts=[fort(NORTH)], surveys=[]))
+        self.assertIsNone(self.choose(forts=[fort(NORTH)], surveys=[self.searches[0], self.searches[0]]))
+        self.assertIsNone(self.choose(reserved_tiles={(18, 25), (26, 21), (24, 21)}))
+
+    def test_forts_share_mob_restrictions_and_preference(self):
+        self.plan["forts"]["preferred"] = ["20,25"]
+        self.assertEqual(self.choose().destination, NORTH)
+        self.plan["forts"] = {"enabled": True, "excluded": ["25,20"]}
+        self.assertEqual(self.choose().destination, NORTH)
+        only_mumakil = [survey(NORTH, target((20, 27), "Mûmakil"))]
+        self.assertEqual(self.choose(surveys=only_mumakil).commander, "King Aragorn")
+        self.assertIsNone(self.choose(surveys=only_mumakil, ready=self.armies[::2]))
+
+    def test_transfer_receipt_requires_exact_native_route_and_station_location(self):
+        transfer = self.choose()
+        observed = TransferObservation("Balin", HOME, EAST, "traveling", 60, TIME + 1, BINDING)
+        check = lambda evidence: transfer_status(transfer, evidence, attempted_at=TIME, now=TIME + 1, max_age=2)
+        self.assertEqual(check(observed), "traveling")
+        self.assertEqual(check(replace(observed, state="stationed", remaining_seconds=None)), "stationed")
+        for wrong in (replace(observed, destination=NORTH), replace(observed, commander="Dáin"),
+                      replace(observed, remaining_seconds=0), replace(observed, observed_at=TIME - 1),
+                      replace(observed, binding=("other",)), replace(observed, state="returning")):
+            self.assertIsNone(check(wrong))
+
+    def test_fort_settings_are_opt_in_and_cannot_request_settlement_relocation(self):
+        self.plan.pop("forts")
+        self.assertIsNone(self.choose())
+        for invalid in ({"relocate_settlement": True}, {"enabled": "true"}, {"preferred": ["Fort 1"]},
+                        {"preferred": ["20,25"], "excluded": ["20, 25"]}, {"minimum_fort_targets": 0}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    validate_plan({**self.plan, "forts": invalid})
