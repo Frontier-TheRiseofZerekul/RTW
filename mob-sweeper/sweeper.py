@@ -2924,9 +2924,13 @@ class Sweeper:
             return None
         land = self.r.centered_land_details(frame)
         if land == (None, None):
-            frame = self.wait_for(lambda image: self.search_scene(image) == "map"
-                                  and self.r.world_map_menu_visible(image)
-                                  and self.r.centered_land_details(image) != (None, None), limit=4)
+            def complete_land_card(image):
+                if self.search_scene(image) != "map" or not self.r.world_map_menu_visible(image):
+                    return False
+                card = self.r.centered_land_details(image)
+                return card is not None and card[0] is not None and card[1] is not None
+
+            frame = self.wait_for(complete_land_card, limit=4)
             if frame is None:
                 return None
             land = self.r.centered_land_details(frame)

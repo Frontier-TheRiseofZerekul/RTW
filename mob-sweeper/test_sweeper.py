@@ -1605,7 +1605,7 @@ class SweepTests(unittest.TestCase):
             self.device.frame = frame
             return self.bot.shot()
 
-        frames = iter(("opening land card", "land card", "map"))
+        frames = iter(("opening land card", "card unreadable", "land card", "map"))
 
         def wait(predicate, limit):
             for name in frames:
