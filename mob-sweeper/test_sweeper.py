@@ -567,7 +567,7 @@ class SweepTests(unittest.TestCase):
         second = (40, FIXTURE_HOME, 2, 2)
         candidates = {first: MOB, second: (40, (121, 340), "Marshal")}
         order = {"commander": "Balin", "coordinates": [119, 340],
-                 "attempted_at": TIME - 30, "eta_at": TIME + 60}
+                 "attempted_at": TIME - 30, "eta_at": TIME + 60, "binding": self.bot.binding}
         self.bot.journal["marches"] = [order]
         self.bot.completion_polls[order["attempted_at"]] = TIME + 3
         self.reader.current_sweep_finished = Mock(return_value=False)
@@ -589,7 +589,7 @@ class SweepTests(unittest.TestCase):
         self.bot.open_search.assert_not_called()
 
     def test_search_retry_stays_asleep_between_unmatched_completion_polls(self):
-        order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60}
+        order = {"commander": "Balin", "attempted_at": TIME - 30, "eta_at": TIME + 60, "binding": self.bot.binding}
         self.bot.journal["marches"] = [order]
         self.bot.completion_polls[order["attempted_at"]] = TIME + 3
         self.bot.check_reports = Mock(side_effect=AssertionError("no current sweep completion"))
@@ -2292,6 +2292,100 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(driver.observations, [("heal", None)])
         self.assertEqual(driver.inputs, [])
         self.assertEqual(self.bot.maintenance.next_check("one-visit", self.bot.revision, "heal", None)["at"], treatment_at)
+
+    def test_live_cycle_defers_training_before_a_current_sweep_return(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
+
+        s.write_json("plan.json", {**PLAN, "session_id": "training-return", "training": MAINTENANCE_PLAN["training"]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 80}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = order["eta_at"] - 1
+        driver = RoutingMaintenanceDriver(self, {("training", "upper_left"): TRAINING}, {})
+        driver.one_visit_per_cycle = True
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: ()
+        self.bot.wait_after_search = Mock()
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.bot.check_reports = Mock()
+
+        self.bot.cycle()
+
+        self.assertEqual(driver.observations, [])
+        self.assertEqual(self.bot.next_maintenance_check, order["eta_at"] + s.REPORT_RETURN_WINDOW)
+        self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.journal()["marches"], [order])
+
+    def test_training_overrun_preserves_two_current_returns_without_reopening_old_reports(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF
+
+        s.write_json("plan.json", {**PLAN, "session_id": "training-return", "training": MAINTENANCE_PLAN["training"]})
+        self.bot.reload()
+        self.assertEqual(self.commit(), "pending")
+        first = {**self.journal()["pending"], "eta_at": TIME + 80}
+        second = {**first, "commander": "Balin", "coordinates": [121, 340], "attempted_at": TIME + 1, "eta_at": TIME + 82}
+        self.bot.save_journal(None, [], marches=[first, second])
+        self.now = first["eta_at"] - 1
+        slot = ("training", "upper_left")
+        driver = RoutingMaintenanceDriver(self, {slot: TRAINING}, {slot: TRAINING_PROOF})
+        driver.one_visit_per_cycle = True
+        self.bot.maintenance_driver = driver
+        self.bot.deferred_maintenance_at = Mock(return_value=None)  # Simulate a visit already in progress.
+
+        def return_to_map(check_control):
+            check_control()
+            self.now += 25
+            self.device.frame = "Isildur returning"
+            self.bot.shot()
+            return True
+
+        driver.return_to_sweep = return_to_map
+        self.reader.current_sweep_finished = lambda frame, order: frame == f"{order['commander']} returning"
+        reads = []
+
+        def check_report(order, **kwargs):
+            reads.append(order["commander"])
+            self.assertNotEqual(order["report_checked_at"], None)
+            if order["commander"] == "Isildur":
+                self.device.frame = "Balin returning"
+                self.bot.shot()
+            return True
+
+        self.bot.check_reports = check_report
+        self.bot.cycle()
+        self.assertEqual(self.now, first["eta_at"] + 24)
+        self.assertEqual(reads, ["Isildur"])
+        self.assertEqual(driver.inputs, [slot])
+        self.assertGreaterEqual(self.bot.report_watch_until(second), self.now)
+
+        self.bot.cycle()
+        self.assertEqual(reads, ["Isildur", "Balin"])
+        self.assertEqual(driver.inputs, [slot])
+        restarted = self.make_bot()
+        restarted.check_reports = Mock(side_effect=AssertionError("duplicate report visit"))
+        restarted.shot()
+        self.assertFalse(restarted.check_observed_reports(restarted.journal["marches"], quick=True))
+        restarted.check_reports.assert_not_called()
+
+    def test_late_report_needs_a_current_exact_route_and_new_badge(self):
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 80}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = order["eta_at"] + 24
+        self.device.frame = "map"
+        self.bot.shot()
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.bot.check_reports = Mock()
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.journal()["marches"], [order])
+
+        self.now = order["eta_at"] + s.REPORT_RETURN_WINDOW + s.MAX_MAINTENANCE_VISIT + 1
+        self.bot.shot()
+        self.reader.current_sweep_finished.return_value = True
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.bot.check_reports.assert_not_called()
 
     def test_heal_once_can_verify_one_treatment_without_any_sweep(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, HEAL, HEAL_PROOF

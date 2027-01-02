@@ -89,6 +89,8 @@ ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
 MARCH_SHORTCUT_TIMER_BOX = (71, 300, 186, 789)
 MARCH_SHORTCUT_ROW_TOLERANCE = 8
 MARCH_SHORTCUT_TIMER_TOLERANCE = 3
+REPORT_RETURN_WINDOW = 18
+MAX_MAINTENANCE_VISIT = 32
 TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 INCOMING_MARCH = object()
 
@@ -1403,6 +1405,7 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.completion_polls = {}
+        self.maintenance_return_windows = {}
         self.focused_return_orders = set()
         self.selected_army_frame = None
         self.selected_army_rows = ()
@@ -3920,11 +3923,35 @@ class Sweeper:
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
 
+    def report_watch_until(self, order):
+        eta = order.get("eta_at")
+        if eta is None or order.get("home") is None:
+            return float("inf")
+        return max(eta + REPORT_RETURN_WINDOW, self.maintenance_return_windows.get(order.get("attempted_at"), 0))
+
+    def protect_returns_during_maintenance(self, started_at):
+        """Keep observing returns whose report window overlapped an already-started visit."""
+        now = self.now()
+        for order in self.journal["marches"]:
+            eta, key = order.get("eta_at"), order.get("attempted_at")
+            if (order.get("binding") == self.binding and order.get("home") is not None and key is not None
+                    and order.get("report_checked_at") is None and eta is not None
+                    and started_at <= eta + REPORT_RETURN_WINDOW
+                    and eta <= now <= eta + REPORT_RETURN_WINDOW + MAX_MAINTENANCE_VISIT):
+                self.maintenance_return_windows[key] = min(now + REPORT_RETURN_WINDOW,
+                                                           eta + REPORT_RETURN_WINDOW + MAX_MAINTENANCE_VISIT)
+
+    def deferred_maintenance_at(self, budget):
+        now = self.now()
+        return min((eta + REPORT_RETURN_WINDOW for order in self.journal["marches"]
+                    if order.get("binding") == self.binding and order.get("report_checked_at") is None
+                    and order.get("home") is not None and (eta := order.get("eta_at")) is not None
+                    and -REPORT_RETURN_WINDOW < eta - now <= budget + 2), default=None)
+
     def report_due_at(self, order):
         if order.get("report_checked_at") is not None:
             return float("inf")
-        eta = order.get("eta_at")
-        if eta is not None and order.get("home") is not None and self.now() > eta + 18:
+        if self.now() > self.report_watch_until(order):
             return float("inf")
         key = order.get("attempted_at")
         if key is None:
@@ -3946,7 +3973,7 @@ class Sweeper:
         portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
         before, key = order.get("report_badge_before"), order["attempted_at"]
         if (portrait is None or eta is None or type(before) is not int or key in self.focused_return_orders
-                or not -2 <= self.now() - eta <= 18 or not self.has_fresh_frame()):
+                or not eta - 2 <= self.now() <= self.report_watch_until(order) or not self.has_fresh_frame()):
             return None
         badge = self.r.report_badge(frame)
         if badge is None or badge <= before or self.search_scene(frame) != "map":
@@ -3962,26 +3989,43 @@ class Sweeper:
         except ScreenStalled:
             return None
 
-    def check_due_report(self, order, *, quick):
-        now = self.now()
-        if now < self.report_due_at(order):
-            return False
+    def observed_return(self, frame, order):
+        read_completion = getattr(self.r, "current_sweep_finished", None)
         key = order.get("attempted_at")
         if key is None:
             return False
-        self.completion_polls[key] = now + 3
-        read_completion = getattr(self.r, "current_sweep_finished", None)
-        if not read_completion:
+        eta = order.get("eta_at", key + order.get("march_seconds", 0))
+        return bool(read_completion and order.get("binding") == self.binding
+                    and order.get("report_checked_at") is None and self.last_frame_at >= key
+                    and self.now() <= eta + REPORT_RETURN_WINDOW + MAX_MAINTENANCE_VISIT
+                    and read_completion(frame, order))
+
+    def check_due_report(self, order, *, quick, observe_only=False):
+        now = self.now()
+        key = order.get("attempted_at")
+        if (key is None or order.get("binding") != self.binding or order.get("report_checked_at") is not None
+                or not getattr(self.r, "current_sweep_finished", None)):
             return False
-        frame = self.last_im if self.has_fresh_frame() else self.shot()
-        if not read_completion(frame, order):
+        frame = self.last_im if self.has_fresh_frame() else None
+        if frame is None or not self.observed_return(frame, order):
+            if observe_only or now < self.report_due_at(order):
+                return False
+            self.completion_polls[key] = now + 3
+            if frame is None:
+                frame = self.shot()
+            if self.observed_return(frame, order):
+                return self.open_current_report(order, frame, quick=quick)
             frame = self.focus_due_return(frame, order)
             if frame is None:
                 return False
+        return self.open_current_report(order, frame, quick=quick)
+
+    def open_current_report(self, order, frame, *, quick):
         pending, marches = self.journal["pending"], self.journal["marches"]
-        if order != pending and order not in marches:
+        if not self.is_current_frame(frame) or (order != pending and order not in marches):
             return False
         self.action_allowed()
+        now, key = self.now(), order["attempted_at"]
         checked = {**order, "eta_at": order.get("eta_at", now), "report_checked_at": now}
         active = [checked if current == order else current for current in marches]
         if pending == order:
@@ -3989,6 +4033,7 @@ class Sweeper:
             pending = None
         self.save_journal(pending, self.journal["receipts"], marches=active)
         self.completion_polls.pop(key, None)
+        self.maintenance_return_windows.pop(key, None)
         self.observe_event("progress", verified=True, id=f"return:{key}", reason="matching sweep return and unread report")
         if self.check_reports(checked, quick=quick, initial_frame=frame):
             return True
@@ -3996,12 +4041,13 @@ class Sweeper:
         self.report(f"matching report could not be verified for {order['commander']}; receipt held")
         return False
 
+    def check_observed_reports(self, orders, *, quick):
+        return self.has_fresh_frame() and any(self.check_due_report(order, quick=quick, observe_only=True)
+                                              for order in orders)
+
     def scheduled_work_due(self):
         now = self.now()
-        read_completion = getattr(self.r, "current_sweep_finished", None)
-        if read_completion and self.has_fresh_frame() and any(
-                self.report_due_at(march) <= now and read_completion(self.last_im, march)
-                for march in self.journal["marches"]):
+        if self.has_fresh_frame() and any(self.observed_return(self.last_im, march) for march in self.journal["marches"]):
             return True
         return (not self.maintenance_yield and self.next_maintenance_check is not None
                 and now >= self.next_maintenance_check)
@@ -4023,10 +4069,12 @@ class Sweeper:
                 self._sleep(3)
             return
         if self.maintenance.pending is not None:
-            budget = 32 if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
+            started_at = self.now()
+            budget = MAX_MAINTENANCE_VISIT if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
             with self.watch_screen("maintenance reconciliation", budget):
                 if self.handle_maintenance():
                     return
+            self.protect_returns_during_maintenance(started_at)
         pending = self.journal["pending"]
         if pending is not None:
             self.reconcile_dispatch(pending)
@@ -4040,7 +4088,7 @@ class Sweeper:
         if marches:
             next_order = min(marches, key=self.report_due_at)
             quick = not self.once and self.concurrency() != 1
-            if self.check_due_report(next_order, quick=quick):
+            if self.check_observed_reports(marches, quick=quick) or self.check_due_report(next_order, quick=quick):
                 self.report("battle verified")
                 return
             must_wait = not self.can_inspect_sweeps() or self.once
@@ -4050,9 +4098,18 @@ class Sweeper:
         if limit:
             self.next_maintenance_check = None
         if not limit:
-            budget = 32 if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
-            with self.watch_screen("maintenance", budget):
-                if self.handle_maintenance():
+            budget = MAX_MAINTENANCE_VISIT if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
+            defer_until = self.deferred_maintenance_at(budget) if self.maintenance_driver else None
+            if defer_until is not None and self.maintenance.pending is None:
+                self.next_maintenance_check = defer_until
+            else:
+                started_at = self.now()
+                with self.watch_screen("maintenance", budget):
+                    if self.handle_maintenance():
+                        return
+                self.protect_returns_during_maintenance(started_at)
+                if marches and self.check_observed_reports(marches, quick=quick):
+                    self.report("battle verified")
                     return
         if must_wait or (limit and marches):
             next_check = self.next_report_at()
@@ -4351,7 +4408,7 @@ class Sweeper:
         quick = not self.once and self.concurrency() != 1 and age < pending["march_seconds"] + 120
         related = [march for march in self.journal["marches"] if march["binding"] == self.binding]
         next_order = min([pending, *related], key=self.report_due_at)
-        if self.check_due_report(next_order, quick=quick):
+        if self.check_observed_reports([pending, *related], quick=quick) or self.check_due_report(next_order, quick=quick):
             self.report("battle verified")
             return
         if self.journal["pending"] != pending:
