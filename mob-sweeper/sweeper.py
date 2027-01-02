@@ -6122,10 +6122,14 @@ class Sweeper:
 
     def deferred_maintenance_at(self, budget):
         now = self.now()
-        return min((eta + REPORT_RETURN_WINDOW for order in self.journal["marches"]
-                    if order.get("binding") == self.binding and order.get("report_checked_at") is None
-                    and order.get("home") is not None and (eta := self.sweep_completion_eta(order)) is not None
-                    and -REPORT_RETURN_WINDOW < eta - now <= budget + 2), default=None)
+        deadlines = [eta + REPORT_RETURN_WINDOW for order in self.journal["marches"]
+                     if order.get("binding") == self.binding and order.get("report_checked_at") is None
+                     and order.get("home") is not None and (eta := self.sweep_completion_eta(order)) is not None
+                     and -REPORT_RETURN_WINDOW < eta - now <= budget + 2]
+        fort_eta = self.fort_transfers.next_due() if self.fort_transfer_driver is not None else None
+        if fort_eta is not None and fort_eta - now <= budget + 2:
+            deadlines.append(max(now, fort_eta))
+        return min(deadlines, default=None)
 
     def observe_march_rail_due(self):
         """Schedule known outbound or engaged timers without inspecting individual marches."""

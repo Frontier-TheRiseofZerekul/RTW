@@ -801,6 +801,63 @@ class SweepTests(unittest.TestCase):
         receipt, = driver.observations(frame, [order])
         self.assertEqual((receipt.state, receipt.evidence), ("stationed", "native stationed fort roster"))
 
+    def test_fort_arrival_uses_native_search_and_does_not_delay_incomplete_readback(self):
+        from fort_live import NativeFortTransfer
+
+        driver = NativeFortTransfer(self.bot, Mock(), s.pt)
+        base = (501, 1013)
+        order = {"id": "move-one", "destination": list(base)}
+        self.device.frame = "search"
+        self.reader.land_overview_title = lambda frame: frame == "owned forts"
+        self.reader.owned_fort_catalog = lambda *args: {
+            "visible_forts": [{"base": base, "access": "owned", "name": "300 Iron"}]
+        }
+        self.bot.local_owner, self.bot.local_home = "owner", FIXTURE_HOME
+        self.bot.retain_decision_evidence = Mock()
+        self.bot.annotate_decision_frame = Mock()
+
+        def open_list(frame):
+            self.assertEqual(frame, "search")
+            self.device.frame = "owned forts"
+            return self.bot.shot()
+
+        def focus(overview, destination):
+            self.assertEqual((overview, destination), ("owned forts", base))
+            if finding[0] is None:
+                return None
+            self.device.frame = finding[0]
+            return self.bot.shot()
+
+        finding = [None]
+        self.bot.open_owned_fort_list = Mock(side_effect=open_list)
+        self.bot.focus_owned_fort = Mock(side_effect=focus)
+        self.assertIsNone(driver.focus_arrival(self.bot.shot(), order))
+        self.bot.focus_owned_fort.assert_called_once()
+        self.assertNotIn(order["id"], driver.arrival_checks)
+        self.device.frame, finding[0] = "search", "fort"
+        self.assertEqual(driver.focus_arrival(self.bot.shot(), order), "fort")
+        self.assertEqual(self.bot.focus_owned_fort.call_count, 2)
+        self.bot.retain_decision_evidence.assert_called_once()
+
+    def test_native_fort_eta_preempts_optional_maintenance_window(self):
+        from forts import Fort, FortMoveQuote, Transfer
+
+        self.bot.local_home, self.bot.local_owner = FIXTURE_HOME, "owner"
+        self.bot.plan["forts"] = {"enabled": True}
+        self.bot.fort_transfer_driver = Mock()
+        base, binding = (501, 1013), tuple(self.bot.binding)
+        transfer = Transfer("Isildur", FIXTURE_HOME, base, self.bot.revision, binding)
+        fort = Fort(base, "owned", 2, self.now, self.bot.revision, binding)
+        quote = FortMoveQuote(s.FORT_MOVE_CONFIRM, 250, 20, 150)
+        self.assertIsNotNone(self.bot.fort_transfers.begin(transfer, fort, quote, "session", self.now))
+        self.assertIsNone(self.bot.deferred_maintenance_at(22))
+        self.now += 243
+        self.assertEqual(self.bot.deferred_maintenance_at(22), self.now + 7)
+        self.now += 7
+        self.assertEqual(self.bot.deferred_maintenance_at(22), self.now)
+        self.bot.fort_transfers.expire(self.now)
+        self.assertIsNone(self.bot.deferred_maintenance_at(22))
+
     def test_native_fort_quote_waits_for_the_same_highlight_and_an_enabled_control(self):
         from fort_live import NativeFortTransfer
         from forts import Fort, FortMoveQuote

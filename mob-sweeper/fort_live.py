@@ -104,20 +104,23 @@ class NativeFortTransfer:
         return None
 
     def focus_arrival(self, frame, order):
-        """At the native ETA, re-open the exact owned card once to seek garrison evidence."""
+        """At the native ETA, seek exact garrison proof on the owned destination."""
         bot = self.bot
-        if (not bot.is_current_frame(frame) or bot.search_scene(frame) != "map"
-                or bot.now() < self.arrival_checks.get(order["id"], 0)
-                or not self.reader.world_map_menu_visible(frame)):
+        if not bot.is_current_frame(frame) or bot.now() < self.arrival_checks.get(order["id"], 0):
+            return None
+        scene = bot.search_scene(frame)
+        if not (scene == "map" and self.reader.world_map_menu_visible(frame)
+                or scene == "search" and not self.reader.army_order_footer_visible(frame)
+                or self.reader.land_overview_title(frame)):
             return None
         base = tuple(order["destination"])
-        with bot.watch_screen("verify named fort arrival", 15,
+        with bot.watch_screen("verify named fort arrival", 15, progress_seconds=8,
                               failed_evidence=("fort-transfer-arrival", {"order_id": order["id"]})):
             overview = bot.open_owned_fort_list(frame)
             if not bot.is_current_frame(overview):
                 return None
-            self.arrival_checks[order["id"]] = bot.now() + 300
             bot.observe_scene(overview, "land overview")
+            bot.mark_workflow_progress(("owned fort list for arrival", base))
             catalog = self.reader.owned_fort_catalog(overview, bot.local_owner, bot.local_home)
             names = [row["name"] for row in (catalog or {}).get("visible_forts", ())
                      if row["base"] == base and row["access"] == "owned"]
@@ -127,7 +130,8 @@ class NativeFortTransfer:
             arrival = bot.focus_owned_fort(overview, base)
             if bot.is_current_frame(arrival):
                 bot.annotate_decision_frame(arrival, "fort_arrival_card", order_id=order["id"], base=base)
-                bot.retain_decision_evidence("fort-transfer-arrival", "native destination card at transfer ETA",
+                bot.retain_decision_evidence("fort-transfer-arrival", "native destination view at transfer ETA",
                                              current_only=True, order_id=order["id"], base=base)
+                self.arrival_checks[order["id"]] = bot.now() + 60
                 return arrival
         return None
