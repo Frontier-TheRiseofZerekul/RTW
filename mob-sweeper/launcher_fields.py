@@ -82,7 +82,7 @@ PAGES = {
     "Apothecary": {
         "apothecary": {
             "enabled": ("Request automatic healing", "bool"),
-            "threshold_percent": ("Occupancy threshold (%)", "int"),
+            "threshold_percent": ("Occupancy threshold (%) · 0 treats any wounds", "int"),
             "reserves": ("Healing resource reserves", "counts"),
             "max_resource_spend": ("Healing spend limits", "counts"),
         },

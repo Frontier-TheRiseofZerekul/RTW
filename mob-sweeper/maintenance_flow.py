@@ -100,7 +100,17 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
         preview = observed.get("preview")
         if (batch and isinstance(preview, dict) and type(preview.get("quantity")) is int
                 and count_map(preview.get("spend")) and preview == batch):
-            return {**batch, "queue_id": job["id"], "previous_job_id": job.get("job_id")}
+            details = {**batch, "queue_id": job["id"], "previous_job_id": job.get("job_id")}
+            if observed.get("verified_ui") is True:
+                duration, stock, position = (observed.get(key) for key in
+                                              ("training_duration_seconds", "training_stock_before", "training_position"))
+                if (type(duration) is not int or duration <= 0 or stock != observed["stock"][batch["troop"]]
+                        or not isinstance(position, list) or len(position) != 2
+                        or not all(type(value) in (int, float) and isfinite(value) for value in position)):
+                    return None
+                details.update(verified_ui=True, training_duration_seconds=duration,
+                               training_stock_before=stock, training_position=position)
+            return details
         return None
 
     settings = plan.get("apothecary", {})
@@ -112,8 +122,14 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
             return None
         choice = choose_healing(settings, {**observed, "job_active": True}, {}, totals["speedups"])
         if choice:
-            return {"queue_id": job["id"], "job_id": job["job_id"], "item": observed["item"],
-                    "owned_before": observed["owned_speedups"], "item_seconds": seconds}
+            details = {"queue_id": job["id"], "job_id": job["job_id"], "item": observed["item"],
+                       "owned_before": observed["owned_speedups"], "item_seconds": seconds}
+            if observed.get("verified_ui") is True:
+                remaining, units = observed.get("remaining_seconds"), observed.get("active_units")
+                if type(remaining) is not int or remaining <= seconds or type(units) is not int or units <= 0:
+                    return None
+                details.update(verified_ui=True, remaining_before=remaining, active_units=units)
+            return details
         return None
 
     if kind == "heal" and exact_job(job, "free"):
@@ -128,8 +144,11 @@ def proposal(kind, plan, observed, totals, *, subject=None, roster=None):
             return None
         choice = choose_healing(settings, {**observed, "heal_units": sum(selected.values())}, totals["heal_spend"], 0)
         if choice and choice["action"] == "heal":
-            return {"queue_id": job["id"], "previous_job_id": job.get("job_id"), "selection": selected,
-                    "units": choice["units"], "spend": choice["spend"], "duration_seconds": duration}
+            details = {"queue_id": job["id"], "previous_job_id": job.get("job_id"), "selection": selected,
+                       "units": choice["units"], "spend": choice["spend"], "duration_seconds": duration}
+            if observed.get("verified_ui") is True:
+                details["verified_ui"] = True
+            return details
     return None
 
 
@@ -192,6 +211,20 @@ def confirmation(intent, observed):
     job = observed.get("job")
     if not isinstance(job, dict) or job.get("id") != intent["queue_id"]:
         return None
+    if kind in ("training", "heal") and intent.get("verified_ui") is True:
+        remaining = job.get("remaining_seconds")
+        duration = intent["training_duration_seconds" if kind == "training" else "duration_seconds"]
+        if (observed.get("accepted_quote") is not True or not exact_job(job, "busy")
+                or not name(job.get("job_id")) or job["job_id"] == intent["previous_job_id"]
+                or type(remaining) is not int or not 0 <= remaining <= duration + 5):
+            return None
+        if kind == "training" and (type(job.get("quantity")) is not int
+                                   or (job.get("troop"), job["quantity"]) != (intent["troop"], intent["quantity"])):
+            return None
+        if kind == "heal" and (not count_map(job.get("selection")) or job["selection"] != intent["selection"]):
+            return None
+        return {"job_id": job["job_id"], "remaining_seconds": remaining,
+                "spend_source": "exact accepted draft", "wallet_delta_verified": False}
     if (kind == "training" and name(job.get("job_id")) and type(job.get("quantity")) is int
             and count_map(job.get("spend"))):
         receipt = reconcile_training(intent, {**job, "observed_at": observed["observed_at"]})
@@ -236,10 +269,23 @@ def add_counts(ledger, amounts):
 def valid_intent(value):
     if not isinstance(value, dict) or value.get("kind") not in KINDS:
         return False
-    return (INTENT_FIELDS[value["kind"]] <= value.keys() and name(value.get("session_id"))
+    kind = value["kind"]
+    if not (INTENT_FIELDS[kind] <= value.keys() and name(value.get("session_id"))
             and type(value.get("at")) in (int, float) and isfinite(value["at"])
             and isinstance(value.get("binding"), list) and len(value["binding"]) == 3
-            and name(value.get("revision")))
+            and name(value.get("revision"))):
+        return False
+    if value.get("verified_ui") is True and kind == "training":
+        duration, stock, position = (value.get(key) for key in
+                                      ("training_duration_seconds", "training_stock_before", "training_position"))
+        return (type(duration) is int and duration > 0 and type(stock) is int and stock >= 0
+                and isinstance(position, list) and len(position) == 2
+                and all(type(n) in (int, float) and isfinite(n) for n in position))
+    if value.get("verified_ui") is True and kind == "owned_speedup":
+        remaining, units = value.get("remaining_before"), value.get("active_units")
+        return (type(remaining) is int and type(value["item_seconds"]) is int
+                and remaining > value["item_seconds"] > 0 and type(units) is int and units > 0)
+    return True
 
 
 def valid_session(value):
@@ -325,6 +371,10 @@ class MaintenanceFlow:
             state, at = due_training_slot({**job, "observed_at": observed["observed_at"]}, now, ())
             if state == "wait" and at > now:
                 return at, "verified job active"
+        delay = observed.get("retry_seconds")
+        reason = observed.get("reason")
+        if type(delay) is int and 1 <= delay <= 120 and name(reason):
+            return now + delay, reason
         return now + 15, "preview unreadable or outside plan limits"
 
     def step(self, kind, plan, revision, driver, check_control, *, subject=None, roster=None):
@@ -370,16 +420,16 @@ class MaintenanceFlow:
         if intent["binding"] != self.binding or driver is None or kind not in driver.kinds:
             return "pending maintenance needs its qualified adapter and emulator"
         subject = (normalized(intent["commander"]) if kind in ("refill", "recall_speedup") else intent["queue_id"] if kind == "training" else None)
-        observed = driver.observe(kind, subject)
+        observe_receipt = getattr(driver, "observe_receipt", None)
+        observed = observe_receipt(kind, intent) if observe_receipt else driver.observe(kind, subject)
         proof = confirmation(intent, observed) if fresh(observed, self.now()) else None
         if proof is None:
             return "pending maintenance has no exact receipt"
         session = intent["session_id"]
+        identity = "application_id" if kind in ("owned_speedup", "recall_speedup") else "job_id"
         if kind != "refill" and any(row.get("kind") == kind and row.get("binding") == self.binding
                                     and row.get("queue_id") == intent["queue_id"]
-                                    and (row["proof"] == proof or
-                                         (kind == "recall_speedup" and row["proof"].get("application_id") == proof["application_id"]))
-                                    for row in self.data["receipts"]):
+                                    and row["proof"].get(identity) == proof[identity] for row in self.data["receipts"]):
             return "pending maintenance receipt was already recorded"
         totals = deepcopy(self.totals(session))
         if kind == "refill":
@@ -397,6 +447,9 @@ class MaintenanceFlow:
         receipt = {**intent, "proof": proof, "verified_at": observed["observed_at"]}
         at, _ = self.deferred_check(kind, subject, observed)
         schedule = self.updated_schedule(session, intent["revision"], kind, subject, at, "maintenance verified")
+        if kind == "owned_speedup" and intent.get("verified_ui") is True:
+            treatment_at, reason = self.deferred_check("heal", None, observed)
+            schedule["entries"]["heal"] = {"": {"at": treatment_at, "reason": reason}}
         self.save({"pending": None, "receipts": [*self.data["receipts"], receipt][-100:],
                    "sessions": {**self.data["sessions"], session: {"binding": self.binding, "totals": totals}},
                    "schedule": schedule})

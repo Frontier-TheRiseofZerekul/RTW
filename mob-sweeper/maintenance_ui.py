@@ -1,0 +1,206 @@
+"""Recognition for the maintenance controls visible in the Android client."""
+
+from decimal import Decimal
+import re
+
+import cv2
+import numpy as np
+
+from policy import normalized
+
+
+NUMBER = r"(?:\d+|\d{1,3}(?:,\d{3})+)"
+POSITIONS = ("upper_left", "upper_right", "lower_left", "lower_right")
+APOTHECARY = "apothecary"
+
+
+def count(text):
+    return int(text.replace(",", ""))
+
+
+def balance_floor(text):
+    """A suffix is display precision, not an exact balance."""
+    exact = re.fullmatch(NUMBER, text)
+    if exact:
+        return count(exact[0])
+    match = re.fullmatch(r"([0-9]+)(?:\.([0-9]+))?([kKmMbB])", text)
+    if match is None:
+        return None
+    whole, decimals, suffix = match.groups()
+    scale = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}[suffix.lower()]
+    digits = len(decimals or "")
+    shown = Decimal(whole + ("." + decimals if decimals else "")) * scale
+    return max(0, int(shown - Decimal(scale) / (10 ** digits)))
+
+
+def quote(text):
+    match = re.fullmatch(rf"({NUMBER})\s*/\s*(\S+)", text.strip())
+    if match is not None and (available := balance_floor(match[2])) is not None:
+        return count(match[1]), available
+    return None
+
+
+def unique(rows):
+    return rows[0] if len(rows) == 1 else None
+
+
+def troop_label(text):
+    text = re.sub(r"^(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*(?=[A-ZÀ-Ö])", "", text.strip())
+    return normalized(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
+
+
+def treatment_rows(tokens, *, draft, clipped_bottom=False):
+    """Pair data with the name at the corresponding displayed row, including truncated names."""
+    names = [(name, y) for text, x, y in tokens if 570 <= x <= 765
+             and (name := troop_label(text)) is not None]
+    amounts = []
+    for text, x, y in tokens:
+        if not 850 <= x <= 1140:
+            continue
+        if draft and (match := re.fullmatch(rf"Treat wounded soldiers ({NUMBER})/({NUMBER})", text.strip())):
+            amounts.append(((count(match[1]), count(match[2])), y, 30, 62))
+        if not draft and (match := re.fullmatch(rf"In treatment ({NUMBER})/({NUMBER})", text.strip())):
+            amounts.append(((count(match[1]), count(match[2])), y, 7, 24))
+    paired = {}
+    for (chosen, total), y, minimum, maximum in amounts:
+        label = unique([name for name, name_y in names if minimum <= name_y - y <= maximum])
+        if label is None and clipped_bottom and y >= 565:
+            continue
+        if label is None or label in paired or not 0 <= chosen <= total:
+            return None
+        if not draft:
+            remaining = unique([count(match[1]) for t, x, ty in tokens
+                                if 840 <= x <= 1120 and 21 <= y - ty <= 40
+                                and (match := re.fullmatch(rf"Wounded ({NUMBER})", t.strip()))])
+            if remaining is None:
+                return None
+            paired[label] = (total, remaining)
+        else:
+            paired[label] = (chosen, total)
+    return paired or None
+
+
+def treatment_quote(tokens):
+    return unique([result for text, x, y in tokens if 980 <= x <= 1150 and 627 <= y <= 656
+                   and (result := quote(text)) is not None])
+
+
+def treatment_slider(tokens, troop):
+    labels = [y for text, x, y in tokens if 570 <= x <= 765 and troop_label(text) == troop]
+    if len(labels) != 1:
+        return None
+    return unique([y + 32 for text, x, y in tokens
+                   if 850 <= x <= 1140 and 30 <= labels[0] - y <= 62
+                   and re.fullmatch(rf"Treat wounded soldiers {NUMBER}/{NUMBER}", text.strip())])
+
+
+def gold_slider_thumb(frame, point, left, right, y):
+    """Find the one vertical gold thumb on the expected slider, in screen fractions."""
+    h, w = frame.shape[:2]
+    x0, y0 = point(left - 21, y - 31)
+    x1, y1 = point(right + 21, y + 31)
+    left_px, top_px = max(0, round(x0 * w)), max(0, round(y0 * h))
+    image = frame[top_px:min(h, round(y1 * h)), left_px:min(w, round(x1 * w))]
+    if image.size == 0:
+        return None
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (10, 65, 180), (44, 255, 255))
+    _, _, components, centers = cv2.connectedComponentsWithStats(mask)
+    rail_y = point(left, y)[1]
+    candidates = []
+    for (_, _, width, height, area), (x, center_y) in zip(components[1:], centers[1:]):
+        screen_y = (center_y + top_px) / h
+        if (9 <= width * 1280 / w <= 25 and 28 <= height * 720 / h <= 53
+                and area > width * height * .55 and abs(screen_y - rail_y) * 720 <= 13):
+            candidates.append(((x + left_px) / w, screen_y))
+    return unique(candidates)
+
+
+def training_progress(tokens, total):
+    matches = [parts for text, _, _ in tokens
+               if (parts := re.fullmatch(rf"\+({NUMBER})/({NUMBER})", text.strip()))]
+    return len(matches) == 1 and 0 <= count(matches[0][1]) <= count(matches[0][2]) == total
+
+
+def barracks_scroll_position(frame):
+    """Read the horizontal roster indicator without OCR."""
+    h, w = frame.shape[:2]
+    left = round(w * 180 / 1280)
+    strip = frame[round(h * 684 / 720):round(h * 703 / 720), left:round(w * 1030 / 1280)]
+    if strip.size == 0:
+        return None
+    mask = cv2.inRange(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV), (10, 55, 95), (43, 255, 255))
+    _, _, components, centers = cv2.connectedComponentsWithStats(mask)
+    return unique([(x + left) / w for (_, _, width, height, area), (x, _) in zip(components[1:], centers[1:])
+                   if 68 <= width * 1280 / w <= 90 and 3 <= height * 720 / h <= 10
+                   and area >= width * height * .7])
+
+
+TRAINING_COSTS = {
+    "wood": ((570, 680, 677, 720), (566, 698), 0x687AF0E0E1C1C72C, (79, 100, 109)),
+    "ore": ((795, 920, 677, 720), (783, 698), 0x7878F9F1F39BC7C7, (86, 86, 85)),
+    "grain": ((1030, 1165, 677, 720), (1009, 698), 0x9C18B078D0E08624, (67, 81, 87)),
+    "gold": ((575, 680, 729, 770), (568, 746), 0x70F4F6F2F4FCD4F8, (60, 112, 136)),
+}
+
+
+def cost_icon(frame, x, y, point):
+    h, w = frame.shape[:2]
+    left, top = point(x - 14, y - 14)
+    right, bottom = point(x + 14, y + 14)
+    crop = frame[round(top * h):round(bottom * h), round(left * w):round(right * w)]
+    if crop.size == 0:
+        return None
+    image = cv2.resize(crop, (9, 8), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    bits = np.packbits((gray[:, 1:] > gray[:, :-1]).ravel())
+    return int.from_bytes(bits.tobytes(), "big"), image.mean((0, 1))
+
+
+def training_quote(tokens, frame, point):
+    if not any(text.strip() == "Requires" and 540 <= x <= 635 and 627 <= y <= 665
+               for text, x, y in tokens):
+        return None
+    costs, reserves = {}, {}
+    for resource, (box, center, signature, color) in TRAINING_COSTS.items():
+        left, right, top, bottom = box
+        icon = cost_icon(frame, *center, point)
+        if icon is None or (icon[0] ^ signature).bit_count() > 10 or max(abs(icon[1] - color)) > 23:
+            return None
+        value = unique([result for text, x, y in tokens if left <= x <= right and top <= y <= bottom
+                        and (result := quote(text)) is not None])
+        if value is None or (resource == "gold" and value[0] != 0):
+            return None
+        if value[0]:
+            costs[resource], reserves[resource] = value
+    return (costs, reserves) if costs else None
+
+
+def reserve_near(tokens, position, expected):
+    """Bind a Conscript slider to the named Barracks card's position and exact reserve."""
+    matches = []
+    for text, x, y in tokens:
+        if text.strip() != "Reserves" or abs(x - position[0]) > 100:
+            continue
+        amount = unique([count(value) for value, tx, ty in tokens if 44 <= tx - x <= 155 and abs(ty - y) <= 11
+                         and re.fullmatch(NUMBER, value.strip())])
+        if amount == expected:
+            matches.append((x, y))
+    return unique(matches)
+
+
+def barracks_card(tokens, troop):
+    name = unique([(x, y) for text, x, y in tokens if troop_label(text) == normalized(troop)])
+    if name is None:
+        return None
+    x, y = name
+    amounts = []
+    for text, tx, ty in tokens:
+        if not -45 <= tx - x <= 135 or not 12 <= ty - y <= 46:
+            continue
+        if (match := re.fullmatch(rf"({NUMBER})(?:\s+\+({NUMBER})/({NUMBER}))?", text.strip())) and (
+                match[3] is None or 0 <= count(match[2]) <= count(match[3])):
+            reserve = count(match[1])
+            amounts.append((reserve, count(match[3]) if match[3] else None))
+    value = unique(amounts)
+    return {"position": name, "stock": value[0], "training": value[1]} if value else None

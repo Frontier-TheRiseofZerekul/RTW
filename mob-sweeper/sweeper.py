@@ -965,6 +965,7 @@ class Sweeper:
         self.maintenance = MaintenanceFlow(P("maintenance_receipts.json"), self.binding, clock)
         self.maintenance_driver = maintenance_driver
         self.next_maintenance_check = None
+        self.maintenance_yield = False
         self.finished_once = False
         self.exit_code = 0
         for receipt in self.journal["receipts"]:
@@ -1054,6 +1055,7 @@ class Sweeper:
         self.check_dwell()
         start = self.monotonic()
         self.last_im = recognition_frame(self.d.shot(), self.cfg.get("ocr_width"))
+        self.last_frame_at = self.now()
         self.frame_current = True
         self.capture_seconds += self.monotonic() - start
         self.capture_count += 1
@@ -1118,7 +1120,10 @@ class Sweeper:
                                     and (not self.maintenance_driver or "recall_speedup" not in self.maintenance_driver.kinds)
                                     else None),
                                 "training": {"units_submitted": maintenance_totals.get("trained"),
-                                             "spend": maintenance_totals.get("training_spend")}},
+                                             "spend": maintenance_totals.get("training_spend")},
+                                "spend_basis": "verified draft costs" if self.maintenance_driver and any(
+                                    receipt.get("verified_ui") is True for receipt in maintenance["receipts"]
+                                    if receipt.get("session_id") == session_id) else None},
                 "scheduler": {"phase": self.watch_phase["phase"] if self.watch_phase else None,
                               "oldest_active_eta": min((march["eta_at"] for march in active), default=None),
                               "next_report_check": self.next_report_at(),
@@ -1172,7 +1177,8 @@ class Sweeper:
     def file_times():
         here = os.path.dirname(os.path.abspath(__file__))
         return [os.path.getmtime(os.path.join(here, n)) for n in ("sweeper.py", "emulator.py", "control.py", "policy.py",
-                                                               "maintenance.py", "maintenance_flow.py")]
+                                                               "maintenance.py", "maintenance_flow.py",
+                                                               "maintenance_ui.py", "maintenance_live.py")]
 
     def updated(self):
         return self.file_times() != self.version
@@ -2458,7 +2464,8 @@ class Sweeper:
 
         inspected = False
         started = self.monotonic()
-        for kind, subject in sorted(tasks, key=due):
+        one_visit = getattr(driver, "one_visit_per_cycle", False) is True
+        for kind, subject in sorted(tasks, key=lambda task: (due(task), task[0] != "heal") if one_visit else (due(task),)):
             if due((kind, subject)) > self.now():
                 break
             inspected = True
@@ -2468,7 +2475,7 @@ class Sweeper:
                 self.report(reason)
                 self.next_pending_maintenance = self.now() + 15
                 break
-            if reason == "maintenance verified":
+            if reason == "maintenance verified" or one_visit:
                 break
         if inspected:
             recovered = driver.return_to_sweep(self.action_allowed)
@@ -2477,6 +2484,7 @@ class Sweeper:
                 self.report("maintenance check stopped; sweep screen not verified")
                 self.finished_once, self.exit_code = True, 1
                 return True
+            self.maintenance_yield = one_visit
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
 
@@ -2516,7 +2524,8 @@ class Sweeper:
     def scheduled_work_due(self):
         now = self.now()
         return (any(self.report_due_at(march) <= now for march in self.journal["marches"])
-                or (self.next_maintenance_check is not None and now >= self.next_maintenance_check))
+                or (not self.maintenance_yield and self.next_maintenance_check is not None
+                    and now >= self.next_maintenance_check))
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
@@ -2525,6 +2534,7 @@ class Sweeper:
         return self.nap(seconds)
 
     def cycle(self):
+        self.maintenance_yield = False
         self.reload()
         if self.plan_error or self.plan.get("paused"):
             self.report("invalid plan; paused" if self.plan_error else "paused")
@@ -2534,7 +2544,8 @@ class Sweeper:
                 self._sleep(3)
             return
         if self.maintenance.pending is not None:
-            with self.watch_screen("maintenance reconciliation", 22):
+            budget = 32 if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
+            with self.watch_screen("maintenance reconciliation", budget):
                 if self.handle_maintenance():
                     return
         pending = self.journal["pending"]
@@ -2561,7 +2572,8 @@ class Sweeper:
         if limit:
             self.next_maintenance_check = None
         if not limit:
-            with self.watch_screen("maintenance", 22):
+            budget = 32 if getattr(self.maintenance_driver, "one_visit_per_cycle", False) is True else 22
+            with self.watch_screen("maintenance", budget):
                 if self.handle_maintenance():
                     return
         if must_wait or (limit and marches):
@@ -2610,6 +2622,7 @@ class Sweeper:
             if self.scheduled_work_due():
                 self.report("scheduled work due; yielding target search")
                 return
+            self.maintenance_yield = False
             with self.watch_screen("army selection", 18):
                 outcome = self.try_send(mob)
             if outcome == "pending":
@@ -2630,6 +2643,7 @@ class Sweeper:
             self.mark_idle(True)
             self.report()
         self.save_search()
+        self.maintenance_yield = False
         if self.scheduled_work_due():
             self.report("scheduled work due; yielding target search")
             return
@@ -2902,9 +2916,14 @@ def main(argv=None):
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
     modes.add_argument("--inspect-battle", action="store_true", help="Read the open battle report or casualty chart without tapping")
     parser.add_argument("--allow-commands", action="store_true", help="Enable legacy commands.json inputs in continuous mode")
+    parser.add_argument("--live-maintenance", action="store_true",
+                        help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
     args = parser.parse_args(argv)
     if args.allow_commands and (args.once or args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance or args.inspect_battle):
         parser.error("--allow-commands requires continuous mode")
+    if args.live_maintenance and (args.once or args.check or args.dry_run or args.status or args.watch_status
+                                  or args.inspect_maintenance or args.inspect_battle):
+        parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
             return show_status(args.watch_status)
@@ -2948,7 +2967,12 @@ def main(argv=None):
         with runner_lock(P("runner.lock")):
             print("Connecting to the emulator and loading local text recognition...", flush=True)
             dev = Device(cfg)
-            return Sweeper(dev, Reader(), cfg, once=args.once, commands=args.allow_commands).run()
+            bot = Sweeper(dev, Reader(), cfg, once=args.once, commands=args.allow_commands)
+            if args.live_maintenance:
+                from maintenance_live import GameMaintenance
+
+                bot.maintenance_driver = GameMaintenance(bot, pt, BACK)
+            return bot.run()
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Sweeper stopped: {error}", file=sys.stderr)
         return 1

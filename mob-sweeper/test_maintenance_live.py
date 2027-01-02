@@ -1,0 +1,296 @@
+"""Replay maintenance transitions without an emulator or account."""
+
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import cv2
+
+from control import read_object, validate_plan
+from maintenance_flow import MaintenanceFlow
+from maintenance_live import GameMaintenance
+from maintenance_ui import (
+    balance_floor, barracks_card, barracks_scroll_position, gold_slider_thumb, quote, training_progress,
+    training_quote, treatment_quote, treatment_rows, treatment_slider,
+)
+from sweeper import Reader, pt
+
+
+ROSTER_BOX = (520, 90, 1380, 597)
+HEAL_DRAFT = [("Treat wounded soldiers 1/1", 970, 137), ("III Guard of...", 663, 182),
+              ("Treat wounded soldiers 16/16", 970, 250), ("Herald", 644, 294),
+              ("Treat wounded soldiers 4/4", 970, 361), ("Dúnedain", 661, 405)]
+HEAL_ACTIVE = [("Wounded 0", 973, 124), ("In treatment 1/1", 978, 155), ("III Guard of...", 663, 169),
+               ("Wounded 0", 973, 236), ("In treatment 16/16", 978, 266), ("Herald", 644, 280),
+               ("Wounded 0", 973, 349), ("In treatment 4/4", 978, 379), ("Dúnedain", 661, 393)]
+STOCK = 5482
+COSTS = {"wood": 5400, "ore": 10800, "grain": 12000}
+RESERVES = dict.fromkeys(COSTS, 100_000)
+IDLE = {"visible_slots": dict.fromkeys(("upper_left", "upper_right", "lower_left", "lower_right"), "idle"),
+        "running_slots": {}, "empty_draft": True, "draft": None}
+ACTIVE_SLOT = {"remaining_seconds": 398}
+BINDING = ["fixture", "game", 0]
+ITEM = "Treatment Speed+ (3 hours)"
+
+
+class MaintenanceReplay(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "maintenance_receipts.json"
+        self.clock = 100
+        self.plan = validate_plan({
+            "session_id": "fixture",
+            "apothecary": {"enabled": True, "threshold_percent": 0,
+                           "reserves": {"grain": 1000}, "max_resource_spend": {"grain": 1000},
+                           "speedups": {"enabled": True, "keep_items": 2, "max_items_per_session": 1}},
+            "training": {"enabled": True, "queues": ["upper_left"], "quantities": {"Guardian": 300},
+                         "max_units": 300, "max_spend": COSTS.copy()},
+        })
+        self.flow = self.journal()
+        self.reader = Mock(spec=Reader)
+        self.bot = Mock(r=self.reader, plan=self.plan, maintenance=self.flow, frame_current=True)
+        self.bot.now.side_effect = lambda: self.clock
+        self.bot.last_frame_at = self.clock
+        self.bot.wait_for.side_effect = lambda predicate, limit: self.bot.last_im if predicate(self.bot.last_im) else None
+        self.driver = GameMaintenance(self.bot, lambda x, y: (x, y), (40, 50))
+        self.reader.display_seconds.side_effect = Reader.display_seconds
+
+    def journal(self):
+        return MaintenanceFlow(self.path, BINDING, lambda: self.clock)
+
+    def scene(self, frame):
+        self.bot.last_im = frame
+        self.bot.last_frame_at = self.clock
+
+    def simulate_heal(self, next_frame, occupancy=0.22):
+        self.scene("idle")
+        self.driver.open = Mock(side_effect=lambda _: self.bot.last_im)
+
+        def active(frame):
+            if frame in ("receipt", "wrong receipt"):
+                return {"units": 21, "remaining_seconds": 0}
+            return None
+
+        def draft(frame):
+            if frame == "idle":
+                return {"grain_cost": 0, "duration_seconds": 0}
+            if frame == "draft":
+                return {"grain_cost": 218, "duration_seconds": 54}
+            return None
+
+        def read(frame, *box):
+            if box == ROSTER_BOX:
+                if frame == "idle":
+                    return [(t.replace("1/1", "0/1").replace("16/16", "0/16").replace("4/4", "0/4"), x, y)
+                            for t, x, y in HEAL_DRAFT]
+                if frame == "draft":
+                    return HEAL_DRAFT
+                return HEAL_ACTIVE if frame == "receipt" else HEAL_ACTIVE[:6]
+            if frame == "draft" and box == (570, 605, 1380, 779):
+                return [("218/1.8m", 1085, 644)]
+            return []
+
+        def find(frame, text, box):
+            if (frame, text) == ("idle", "^Select all$"):
+                return (820, 740)
+            if (frame, text) == ("draft", "^Treat$"):
+                return (1130, 740)
+            return None
+
+        def tap(point):
+            if point == (820, 740):
+                self.scene("draft")
+            else:
+                self.assertEqual(point, (1130, 740))
+                pending = read_object(self.path, {})["pending"]
+                self.assertEqual(pending["selection"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+                self.assertEqual(pending["spend"], {"grain": 218})
+                self.scene(next_frame)
+
+        self.reader.active_treatment.side_effect = active
+        self.reader.treatment_draft.side_effect = draft
+        self.reader.panel_capacity.return_value = {"used": occupancy, "capacity": 200}
+        self.reader.read.side_effect = read
+        self.reader.find_text.side_effect = find
+        self.bot.tap.side_effect = tap
+
+    def test_positive_heal_receipt_with_zero_timer(self):
+        self.simulate_heal("receipt")
+        self.assertEqual(self.flow.step("heal", self.plan, "rev", self.driver, lambda: None), "maintenance verified")
+        receipt = self.flow.data["receipts"][0]
+        self.assertEqual(receipt["proof"]["remaining_seconds"], 0)
+        self.assertFalse(receipt["proof"]["wallet_delta_verified"])
+        self.assertEqual(self.flow.totals("fixture")["heal_units"], 21)
+        self.assertEqual(self.flow.next_check("fixture", "rev", "heal", None)["at"], self.clock + 15)
+        self.assertEqual(self.bot.tap.call_count, 2)
+
+    def test_partial_heal_binds_edited_row_and_exact_wound_totals(self):
+        self.simulate_heal("receipt", occupancy=110)
+        initial_read = self.reader.read.side_effect
+        only_herald = [(t.replace("1/1", "0/1").replace("4/4", "0/4"), x, y) for t, x, y in HEAL_DRAFT]
+        self.reader.read.side_effect = lambda frame, *box: (
+            only_herald if frame == "draft" and box == ROSTER_BOX else initial_read(frame, *box))
+        self.bot.swipe.side_effect = lambda *args: self.scene("draft")
+        with patch("maintenance_live.gold_slider_thumb", return_value=(853, 282)):
+            observed = self.driver.observe("heal", None)
+        self.assertEqual(observed["selection"], {"herald": 16})
+        self.assertEqual(observed["wounded"], {"guard of...": 1, "herald": 16, "dunedain": 4})
+        self.bot.swipe.assert_called_once()
+        self.bot.tap.assert_not_called()
+
+    def test_ambiguous_heal_recovers_after_restart_without_resubmitting(self):
+        self.simulate_heal("wrong receipt")
+        reason = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
+        self.assertIn("no exact receipt", reason)
+        restarted = self.journal()
+        self.assertEqual(restarted.totals("fixture")["heal_units"], 0)
+        self.assertIn("no exact receipt", restarted.reconcile(self.driver))
+        self.scene("receipt")
+        self.assertEqual(restarted.reconcile(self.driver), "maintenance verified")
+        self.assertEqual(restarted.totals("fixture")["heal_spend"], {"grain": 218})
+        self.assertEqual(self.bot.tap.call_count, 2)
+
+    def test_training_requires_matching_named_card_and_slot_countdown(self):
+        self.scene("barracks idle")
+        self.driver.open = Mock(return_value="barracks idle")
+
+        def conscript(frame):
+            self.driver.opened = "Conscript"
+            result = "ready" if frame == "barracks idle" else "training"
+            self.scene(result)
+            return result
+
+        def read(frame, *box):
+            if frame in ("barracks idle", "barracks receipt"):
+                amount = "5,482 +0/300" if frame == "barracks receipt" else "5,482"
+                return [("Guardian", 347, 444), (amount, 391, 474)]
+            if frame in ("ready", "training") and box == (95, 100, 1395, 573):
+                return [("Reserves", 393, 456), ("5,482", 519, 455)]
+            if frame == "training":
+                return [("+0/300", 472, 400), ("00:06:38", 425, 422)]
+            return []
+
+        states = {"ready": IDLE, "draft": {**IDLE, "empty_draft": None, "draft": {
+            "position": "upper_left", "quantity": 300, "duration_seconds": 404}},
+            "training": {**IDLE, "running_slots": {"upper_right": ACTIVE_SLOT}}}
+        self.reader.conscript_status.side_effect = states.get
+        self.reader.read.side_effect = read
+        self.driver.open_conscript = Mock(side_effect=conscript)
+        self.driver.title = Mock(side_effect=lambda frame, title: frame == "barracks receipt" and title == "Barracks")
+
+        def select_batch(*args):
+            self.assertEqual(args, ("ready", "upper_left", (393, 456), 300))
+            self.scene("draft")
+            return "draft"
+
+        def tap(_):
+            self.assertEqual(read_object(self.path, {})["pending"]["spend"], COSTS)
+            self.scene("barracks receipt")
+
+        self.driver.select_batch = Mock(side_effect=select_batch)
+        self.bot.tap.side_effect = tap
+        with (patch("maintenance_live.training_quote", return_value=(COSTS, RESERVES)),
+              patch.object(GameMaintenance, "gold_confirm", return_value=True)):
+            reason = self.flow.step("training", self.plan, "rev", self.driver, lambda: None, subject="upper_left")
+        self.assertIn("no exact receipt", reason)
+        self.assertFalse(self.flow.data["receipts"])
+        self.scene("barracks receipt")
+        states["training"]["running_slots"] = {"upper_left": ACTIVE_SLOT}
+        self.assertEqual(self.flow.reconcile(self.driver), "maintenance verified")
+        self.assertEqual(self.flow.totals("fixture")["trained"], {"Guardian": 300})
+        self.assertEqual(self.flow.next_check("fixture", "rev", "training", "upper_left")["at"], 498)
+        self.bot.tap.assert_called_once()
+
+    def test_owned_speedup_requires_exact_item_decrement_and_timer(self):
+        self.scene("active")
+        self.driver.open = Mock(return_value="active")
+        self.reader.active_treatment.return_value = {"units": 16373, "remaining_seconds": 16112}
+        self.reader.panel_capacity.return_value = {"used": 195, "capacity": 200}
+
+        def speedup(_):
+            self.driver.opened = "Treatment Speed+"
+            self.scene("before speedup")
+            return "before speedup"
+
+        state = {"before speedup": (16112, 135), "after speedup": (5293, 135)}
+
+        def inventory(frame):
+            remaining, owned = state[frame]
+            return {"remaining_seconds": remaining, "visible_items": {ITEM: {"seconds": 10800, "owned": owned}}}
+
+        def tap(_):
+            self.assertEqual(read_object(self.path, {})["pending"]["item"], ITEM)
+            self.clock += 19
+            self.scene("after speedup")
+
+        self.reader.read.return_value = [(ITEM, 745, 500), ("Use", 1100, 530)]
+        self.reader.treatment_speed_inventory.side_effect = inventory
+        self.bot.tap.side_effect = tap
+        self.driver.open_speedup = speedup
+        self.assertIn("no exact receipt", self.flow.step("owned_speedup", self.plan, "rev", self.driver, lambda: None))
+        state["after speedup"] = (9000, 134)
+        self.assertIn("no exact receipt", self.flow.reconcile(self.driver))
+        state["after speedup"] = (5293, 134)
+        self.assertEqual(self.flow.reconcile(self.driver), "maintenance verified")
+        self.assertEqual(self.flow.totals("fixture")["speedups"], 1)
+        self.bot.tap.assert_called_once()
+
+    def test_number_formats_do_not_turn_rounded_costs_into_exact_spend(self):
+        self.assertEqual(balance_floor("1.8m"), 1_700_000)
+        self.assertEqual(quote("1,742/1.9m"), (1742, 1_800_000))
+        self.assertIsNone(quote("215.0k/2.0m"))
+        self.assertFalse(training_progress([("+999/300", 0, 0)], 300))
+        self.assertFalse(training_progress([("+0/300", 0, 0), ("+0/301", 0, 0)], 300))
+        self.assertTrue(training_progress([("+0/300", 0, 0)], 300))
+
+
+@unittest.skipUnless(os.getenv("RTW_MAINTENANCE_FIXTURES"), "saved maintenance frames were not supplied")
+class CapturedScreens(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reader = Reader(inference_threads=2)
+
+    def frame(self, name):
+        frame = cv2.imread(str(Path(os.environ["RTW_MAINTENANCE_FIXTURES"]) / (name + ".png")))
+        self.assertIsNotNone(frame, name)
+        return frame
+
+    def test_training_draft_icons_and_active_slot(self):
+        image = self.frame("train_draft")
+        tokens = self.reader.read(image, 510, 631, 1225, 776)
+        self.assertEqual(training_quote(tokens, image, pt)[0], COSTS)
+        self.assertTrue(GameMaintenance.gold_confirm(image))
+        self.assertIsNotNone(gold_slider_thumb(image, pt, 348, 530, 410))
+        exchanged = image.copy()
+        wood, ore = image[596:627, 478:510], image[596:627, 674:706]
+        exchanged[596:627, 478:510] = ore
+        exchanged[596:627, 674:706] = wood
+        self.assertIsNone(training_quote(tokens, exchanged, pt))
+        self.assertEqual(self.reader.conscript_status(image)["draft"]["quantity"], 300)
+        barracks = self.frame("train_after")
+        card = barracks_card(self.reader.read(barracks, 55, 110, 1405, 615), "Guardian")
+        self.assertEqual((card["stock"], card["training"]), (5482, 300))
+        self.assertGreater(barracks_scroll_position(barracks), barracks_scroll_position(self.frame("barracks")))
+        timer = self.frame("train_timer")
+        self.assertEqual(self.reader.conscript_status(timer)["running_slots"], {"upper_left": ACTIVE_SLOT})
+
+    def test_healing_draft_receipt_and_owned_inventory(self):
+        draft = self.frame("qualification_final_heal_draft")
+        tokens = self.reader.read(draft, *ROSTER_BOX)
+        self.assertEqual(sum(chosen for chosen, _ in treatment_rows(tokens, draft=True).values()), 167)
+        y = treatment_slider(tokens, "guardian")
+        self.assertIsNotNone(gold_slider_thumb(draft, pt, 853, 1331, y))
+        self.assertEqual(treatment_quote(self.reader.read(draft, 570, 605, 1380, 779)), (1742, 1_800_000))
+        self.assertEqual(self.reader.active_treatment(self.frame("qualification_final_heal_receipt"))["units"], 167)
+        self.assertEqual(self.reader.active_treatment(self.frame("heal_second_after"))["remaining_seconds"], 0)
+        before = self.reader.treatment_speed_inventory(self.frame("heal_speed"))
+        after = self.reader.treatment_speed_inventory(self.frame("heal_speed_after"))
+        self.assertEqual(before["visible_items"][ITEM]["owned"] - after["visible_items"][ITEM]["owned"], 1)
+        self.assertGreater(before["remaining_seconds"] - after["remaining_seconds"], 10800)
+
+
+if __name__ == "__main__":
+    unittest.main()

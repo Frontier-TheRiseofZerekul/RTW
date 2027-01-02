@@ -137,7 +137,7 @@ def check_policy(plan, check_sweep_rule):
     if apothecary.get("enabled") and not apothecary.get("max_resource_spend"):
         raise ValueError("automatic healing requires explicit resource spend caps")
     if "threshold_percent" in apothecary:
-        integer(apothecary["threshold_percent"], 1, 100, "threshold_percent")
+        integer(apothecary["threshold_percent"], 0, 100, "threshold_percent")
     if apothecary.get("enabled") and "threshold_percent" not in apothecary:
         raise ValueError("automatic healing requires an apothecary fullness threshold")
     speedups = apothecary.get("speedups", {})

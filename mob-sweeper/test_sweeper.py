@@ -608,6 +608,25 @@ class SweepTests(unittest.TestCase):
         restarted.reload()
         self.assertEqual(restarted.maintenance_roster()["verified_auto"], set())
 
+    def test_live_maintenance_yields_to_sweeps_after_one_visit(self):
+        from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING
+
+        plan = {**PLAN, "session_id": "one-visit", "training": MAINTENANCE_PLAN["training"],
+                "apothecary": {**MAINTENANCE_PLAN["apothecary"], "speedups": {"enabled": False}}}
+        s.write_json("plan.json", plan)
+        treatment_at = self.now + 90
+        healing = {"job": {"id": "heal-1", "state": "busy", "job_id": "active", "remaining_seconds": 90}}
+        driver = RoutingMaintenanceDriver(self, {("heal", None): healing, ("training", "consign-1"): TRAINING}, {})
+        driver.one_visit_per_cycle = True
+        self.bot.maintenance_driver = driver
+        self.bot.candidates = lambda _: (MOB,)
+        with patch.object(self.bot, "try_send", return_value="pending") as dispatch:
+            self.bot.cycle()
+        dispatch.assert_called_once_with(MOB)
+        self.assertEqual(driver.observations, [("heal", None)])
+        self.assertEqual(driver.inputs, [])
+        self.assertEqual(self.bot.maintenance.next_check("one-visit", self.bot.revision, "heal", None)["at"], treatment_at)
+
     def test_independent_training_and_healing_timers_resume_while_march_slot_is_full(self):
         from test_maintenance_flow import PLAN as MAINTENANCE_PLAN, TRAINING, TRAINING_PROOF, HEAL, HEAL_PROOF
 
