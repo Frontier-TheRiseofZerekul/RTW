@@ -59,7 +59,11 @@ class DecisionEvidence:
 
     def retain(self, slot, context, *, first_frame, last_frame):
         if slot not in SLOTS:
-            raise ValueError(f"Unknown decision evidence slot: {slot}")
+            with self.lock:
+                self.incomplete += 1
+                self.last_unretained = {"slot": slot, "frame": last_frame, "reason": context.get("reason"),
+                                        "run_id": context.get("run_id"), "error": "unknown evidence slot"}
+            return False
         frames = [(image, {**row, "observations": dict(row["observations"])}) for image, row in self.frames
                   if first_frame <= row["frame"] <= last_frame]
         not_buffered = last_frame - first_frame + 1 - len(frames)

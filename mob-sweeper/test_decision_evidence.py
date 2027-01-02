@@ -32,6 +32,17 @@ class DecisionEvidenceTests(unittest.TestCase):
                                if isinstance(label, ast.Constant) and label.value not in SLOTS)
         self.assertEqual(missing, [])
 
+    def test_unknown_optional_slot_reports_unretained_without_creating_an_archive(self):
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            self.assertFalse(evidence.retain("../unknown", {"reason": "unrecognized diagnostic", "run_id": "run"},
+                                             first_frame=1, last_frame=1))
+            status = evidence.status()
+            self.assertEqual(status["incomplete"], 1)
+            self.assertEqual(status["last_unretained"]["error"], "unknown evidence slot")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_refusal_keeps_native_pixels_and_exact_rows_after_capture_rotation(self):
         with TemporaryDirectory() as directory:
             evidence = DecisionEvidence(directory)
