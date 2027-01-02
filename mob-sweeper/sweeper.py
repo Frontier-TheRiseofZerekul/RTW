@@ -1305,6 +1305,49 @@ class Reader:
         self._march_rail_frame = im, tuple(rows)
         return self._march_rail_frame[1]
 
+    @staticmethod
+    def march_shortcut_status(im, y):
+        """Read the native badge above the aligned timer. Unclear marks remain unknown."""
+        if not isinstance(im, np.ndarray) or im.ndim != 3 or im.shape[0] < 360:
+            return None
+        height, width = im.shape[:2]
+        center = fy(y)
+        left, right = (round(x * width / 640) for x in (24, 36))
+        top, bottom = (round((center + dy / 360) * height) for dy in (-17, -2))
+        if not 0 <= top < bottom <= height or right <= left:
+            return None
+        badge = cv2.resize(im[top:bottom, left:right], (12, 15), interpolation=cv2.INTER_AREA)
+        hue, saturation, light = cv2.split(cv2.cvtColor(badge, cv2.COLOR_BGR2HSV))
+        inner = np.s_[2:11, 3:9]
+        green = (hue >= 62) & (hue <= 100)
+        red = (hue <= 8) | (hue >= 167)
+        gold = (hue >= 10) & (hue <= 25)
+        bright = light >= 175
+        green_sword = np.count_nonzero((green & bright)[inner]) >= 7
+        red_sword = np.count_nonzero((red & bright & (saturation >= 65))[inner]) >= 7
+        flags = gold & (light >= 205)
+        # The crossed flags have two bright ends with darker padding above them.
+        gold_flags = (np.count_nonzero(flags[1:8, 3:5]) >= 3
+                      and np.count_nonzero(flags[1:8, 6:9]) >= 3
+                      and np.mean(light[:2, 3:9]) + 25 < np.mean(light[3:7, 3:9]))
+        states = [state for state, present in (("returning_victory", green_sword),
+                                               ("returning_defeat", red_sword), ("draw", gold_flags)) if present]
+        if len(states) == 1:
+            return states[0]
+        colored = bright & (green | red) | flags
+        if not states and np.count_nonzero(colored[inner]) < 4:
+            return "marching"
+        return None
+
+    def march_rail_activity(self, im):
+        """Read the visible rows from the same frame without opening any marcher."""
+        previous = getattr(self, "_march_rail_activity", None)
+        if previous is None or previous[0] is not im:
+            states = tuple((y, seconds, self.march_shortcut_status(im, y))
+                           for y, seconds, _ in self.march_rail_frame(im))
+            self._march_rail_activity = im, states
+        return self._march_rail_activity[1]
+
     def march_rail_matches(self, im, portraits):
         """Return exclusive portrait bindings, leaving identical and unreadable rows unassigned."""
         rows = self.march_rail_frame(im)
@@ -4569,7 +4612,12 @@ class Sweeper:
         if not orders or self.search_scene(self.last_im) != "map":
             return
         matches = read(self.last_im, {key: order["shortcut_portrait"] for key, order in orders.items()})
-        for key, (_, seconds) in matches.items():
+        activity = getattr(self.r, "march_rail_activity", None)
+        states = {y: state for y, _, state in activity(self.last_im)} if activity is not None else {}
+        for key, (row, seconds) in matches.items():
+            if states.get(row) in ("returning_victory", "returning_defeat"):
+                self.march_rail_due.pop(key, None)
+                continue
             expected = self.sweep_completion_eta(orders[key])
             if expected is None or abs(expected - self.last_frame_at - seconds) > MARCH_SHORTCUT_TIMER_TOLERANCE:
                 continue
@@ -4609,13 +4657,19 @@ class Sweeper:
         if (portrait is None or eta is None or type(before) is not int or key is None
                 or order.get("binding") != self.binding or order.get("report_checked_at") is not None
                 or key in self.focused_return_orders
-                or not eta - 2 <= now <= self.report_watch_until(order) or not self.has_fresh_frame()
+                or now > self.report_watch_until(order) or frame is not self.last_im or not self.has_fresh_frame()
                 or (now < eta and key in self.early_return_focus)):
             return None
         badge = self.r.report_badge(frame)
         if badge is None or badge <= before or self.search_scene(frame) != "map":
             return None
-        return self.r.matching_return_shortcut(frame, portrait)
+        row = self.r.matching_return_shortcut(frame, portrait)
+        if row is not None and now < eta - 2:
+            activity = getattr(self.r, "march_rail_activity", None)
+            if activity is None or not any(y == row and state in ("returning_victory", "returning_defeat")
+                                           for y, _, state in activity(frame)):
+                return None
+        return row
 
     def focus_due_return(self, frame, order):
         """Inspect a known army once and require its exact return route before reading a report."""

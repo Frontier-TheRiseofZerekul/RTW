@@ -3691,6 +3691,27 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.bot.outbound_report_fallback, pending["attempted_at"])
         self.assertEqual(self.device.taps, [s.SEND])
 
+    def test_early_return_detail_requires_exact_portrait_and_fresh_battle_cue(self):
+        self.device.frame = "map"
+        frame = self.bot.shot()
+        self.bot.search_scene = Mock(return_value="map")
+        order = {"commander": "Balin", "binding": self.bot.binding, "attempted_at": TIME - 20,
+                 "eta_at": TIME + 40, "shortcut_portrait": [50] * 75, "report_checked_at": None,
+                 "report_badge_before": 5}
+        self.reader.report_badge = Mock(return_value=5)
+        self.reader.matching_return_shortcut = Mock(return_value=527)
+        self.reader.march_rail_activity = Mock(return_value=((527, 20, "returning_victory"),))
+        self.assertIsNone(self.bot.report_return_shortcut(frame, order))
+        self.reader.report_badge.return_value = 6
+        for unproven in ("draw", "marching", None):
+            self.reader.march_rail_activity.return_value = ((527, 20, unproven),)
+            self.assertIsNone(self.bot.report_return_shortcut(frame, order))
+        self.reader.march_rail_activity.return_value = ((448, 40, "returning_victory"),
+                                                       (527, 20, "returning_defeat"))
+        self.assertIsNone(self.bot.report_return_shortcut("previous map", order))
+        self.assertEqual(self.bot.report_return_shortcut(frame, order), 527)
+        self.assertEqual(self.device.taps, [])
+
     def test_rail_timer_does_not_postpone_unmatched_completion(self):
         self.device.frame = "map"
         self.bot.shot()
@@ -4147,6 +4168,30 @@ class OcrTests(unittest.TestCase):
         reader.read = Mock(return_value=[("00:00:21", 112, 681), ("00:00:21", 112, 684),
                                          ("00:00:31", 112, 763), ("00:00:37", 112, 766)])
         self.assertEqual(reader.march_shortcut_countdowns(None), [(682.5, 21)])
+
+    @unittest.skipUnless(os.getenv("RTW_RAIL_STATUS_FIXTURES"), "saved native rail states were not supplied")
+    def test_native_rail_marks_separate_marching_return_victory_and_next_round(self):
+        root = Path(os.environ["RTW_RAIL_STATUS_FIXTURES"])
+        reader = s.Reader(2)
+        cases = {
+            "shire-limit-qualification-1-resume-1/balin-outbound.jpg": [(94, "marching")],
+            "shire-fresh-completion-1/gandalf-white-return.jpg": [(71, "returning_victory")],
+            "shire-limit-qualification-1-resume-4/dain-return-observation.jpg": [(105, "returning_victory")],
+            "shire-sweep-priority-f20138b/frame-11.jpg": [(80, "draw"), (243, "draw"), (53, "returning_victory")],
+        }
+        for filename, expected in cases.items():
+            with self.subTest(filename=filename):
+                frame = s.cv2.imread(str(root / filename))
+                self.assertIsNotNone(frame)
+                self.assertEqual([(seconds, state) for _, seconds, state in reader.march_rail_activity(frame)], expected)
+
+    def test_synthetic_red_shield_and_occlusion_stay_distinct(self):
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        frame[143:147, 28:32] = (45, 49, 212)
+        self.assertEqual(s.Reader.march_shortcut_status(frame, 368), "returning_defeat")
+        frame[143:147, 28:30] = (195, 220, 80)
+        self.assertIsNone(s.Reader.march_shortcut_status(frame, 368))
+        self.assertIsNone(s.Reader.march_shortcut_status(np.zeros((120, 200, 3), dtype=np.uint8), 368))
 
     def test_march_rail_shares_samples_and_never_falls_back_to_a_known_army(self):
         reader = s.Reader.__new__(s.Reader)
