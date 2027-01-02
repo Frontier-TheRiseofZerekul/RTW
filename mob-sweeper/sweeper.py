@@ -184,6 +184,24 @@ class Reader:
         menu = " ".join(t for t, _, _ in self.read(im, 850, 790, 1300, 819, scene=self.scene_ocr is not None))
         return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
 
+    def report_badge(self, im):
+        """Read a positive single-digit red notification badge. Absence stays unknown."""
+        box = (1405, 486, 1431, 519)
+        x0, y0, x1, y1 = box
+        h, w = im.shape[:2]
+        region = im[round(fy(y0) * h):round(fy(y1) * h), round(fx(x0) * w):round(fx(x1) * w)]
+        if not region.size:
+            return None
+        blue, green, red = np.moveaxis(region.astype(np.int16), -1, 0)
+        if np.mean((red >= 110) & (red - green >= 48) & (red - blue >= 40)) < .5:
+            return None
+        value = self.read_fixed_line(im, box, minimum_score=.88, scale=2)
+        return int(value) if value and re.fullmatch(r"[1-9]", value) else None
+
+    def notification_visible(self, im):
+        tokens = self._read(im, 110, 26, 365, 82, scene=self.scene_ocr is not None)
+        return any(text.strip() == "Notification" for text, _, _ in tokens)
+
     def read_fixed_line(self, im, box, *, minimum_score=.98, scale=1):
         """Recognize a single fixed line at high confidence without text detection."""
         self.use_frame(im)
@@ -1142,6 +1160,8 @@ class ScreenStalled(RuntimeError):
 class Sweeper:
     jpeg_first_order = False
     order_frame_binding = None
+    early_report_badge = False
+    badge_before_send = None
 
     def __init__(self, dev, reader, cfg, clock=time.time, sleep=time.sleep, once=False, commands=False,
                  monotonic=time.monotonic, maintenance_driver=None):
@@ -1166,6 +1186,7 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.report_waits = {}
+        self.pending_badge_probe = None
         self.report_opens = 0
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
@@ -2333,6 +2354,7 @@ class Sweeper:
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
         self.loss_blocked_commanders.clear()
+        self.badge_before_send = None
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
         if occupied(self.journal["marches"], coordinates=mob[1]):
@@ -2345,6 +2367,10 @@ class Sweeper:
         if self.visible_march_at_target(frame):
             self.log("Sweep skipped: a visible march route reaches the verified mob tile")
             return "skip"
+        if self.early_report_badge:
+            badge = self.r.report_badge(frame)
+            if badge is not None:
+                self.badge_before_send = (badge, self.now())
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
@@ -2778,6 +2804,12 @@ class Sweeper:
             # The guard raised before the device input, so the reservation can be withdrawn.
             self.save_journal(None, self.journal["receipts"], prior_sessions)
             raise
+        baseline = self.badge_before_send
+        self.badge_before_send = None
+        self.pending_badge_probe = None
+        if baseline is not None and intent["attempted_at"] - baseline[1] <= 30:
+            self.pending_badge_probe = {"attempted_at": intent["attempted_at"], "count": baseline[0],
+                                        "next_at": self.now() + 15, "opens": 0}
         # Any device timeout or unfamiliar screen leaves the intent pending.
         self.log(f"Dispatch attempted for {commander} at {coordinates}; awaiting battle report")
         return "pending"
@@ -2858,7 +2890,7 @@ class Sweeper:
         return c.size > 0 and float(c.mean(axis=2).max(axis=1).mean()) > 150
 
     # -- battle reports
-    def check_reports(self, pending=None, *, quick=False, review=False):
+    def check_reports(self, pending=None, *, quick=False, review=False, initial_frame=None):
         if pending is None:
             pending = self.journal["pending"]
         if pending is None or pending.get("binding") != self.binding:
@@ -2866,8 +2898,8 @@ class Sweeper:
         started = self.monotonic()
         self.quick_report_open_at = None
         with self.watch_screen("battle report", 14 if quick else 35):
-            result = self.find_report(pending, quick=quick, review=review)
-        if quick:
+            result = self.find_report(pending, quick=quick, review=review, initial_frame=initial_frame)
+        if quick or (initial_frame is not None and not result):
             frame = self.last_im
             needs_exit = self.frame_current and frame is not None and self.r.screen(frame) == "reports"
             if needs_exit:
@@ -2883,8 +2915,8 @@ class Sweeper:
         if self.quick_report_open_at is not None:
             self.report_open_to_exit_ms.append((exit_ready - self.quick_report_open_at) * 1000)
 
-    def find_report(self, pending, *, quick=False, review=False):
-        im = self.shot()
+    def find_report(self, pending, *, quick=False, review=False, initial_frame=None):
+        im = initial_frame if self.is_current_frame(initial_frame) else self.shot()
         screen = self.r.screen(im)
         if screen in ("reports", "search", "map", "armies"):
             self.observe_scene(im, screen)
@@ -2897,10 +2929,17 @@ class Sweeper:
             im = self.leave_known_screen(im)
             screen = "map" if im is not None else "other"
         if screen == "map" and not self.r.panel(im)[0]:
-            self.tap(REPORTS)
+            self.tap(REPORTS, verified_frame=im)
             self.report_opens += 1
-            im = self.wait_for(lambda frame: self.r.screen(frame) == "reports" and self.report_rows(frame),
-                               limit=4 if quick else 6)
+            opened_at = self.monotonic()
+
+            def report_ready(frame):
+                if self.r.notification_visible(frame):
+                    return bool(self.report_rows(frame))
+                return (self.monotonic() - opened_at >= 2.5 and self.r.screen(frame) == "reports"
+                        and bool(self.report_rows(frame)))
+
+            im = self.wait_for(report_ready, limit=4 if quick else 6)
         elif screen != "reports":
             return False
         if im is None:
@@ -3344,6 +3383,33 @@ class Sweeper:
         self.log(f"No matching new report for {order['commander']}; check again in {delay}s")
         return False
 
+    def check_early_report(self, pending, *, quick):
+        probe = self.pending_badge_probe
+        now = self.now()
+        eta = pending["attempted_at"] + pending["march_seconds"]
+        if now >= eta:
+            self.pending_badge_probe = None
+            return False
+        if (probe is None or probe["attempted_at"] != pending["attempted_at"] or probe["opens"] >= 2
+                or now < probe["next_at"]):
+            return False
+        probe["next_at"] = now + 15
+        frame = self.shot()
+        count = self.r.report_badge(frame)
+        if count is None or count == probe["count"] or self.r.screen(frame) != "map":
+            return False
+        changed = count > probe["count"]
+        probe["count"] = count
+        if not changed:
+            return False
+        probe["opens"] += 1
+        self.observe_event("report_badge_increased", at=self.now(), badge=count)
+        if not self.check_reports(pending, quick=quick, initial_frame=frame):
+            return False
+        self.pending_badge_probe = None
+        self.report_waits.pop(pending["attempted_at"], None)
+        return True
+
     def scheduled_work_due(self):
         now = self.now()
         return (any(self.report_due_at(march) <= now for march in self.journal["marches"])
@@ -3582,8 +3648,14 @@ class Sweeper:
         if self.check_due_report(next_order, quick=quick):
             self.report("battle verified")
             return
+        if self.check_early_report(pending, quick=quick):
+            self.report("battle verified")
+            return
         stale = age > pending["march_seconds"] + 120
         next_check = max(0, self.report_due_at(next_order) - self.now())
+        probe = self.pending_badge_probe
+        if probe and probe["attempted_at"] == pending["attempted_at"] and probe["opens"] < 2:
+            next_check = max(0, min(next_check, probe["next_at"] - self.now()))
         self.report("dispatch unverified; further sends blocked" if stale else
                     f"awaiting a matching battle report; next check in {next_check:.0f}s")
         if self.once and stale:
@@ -3898,6 +3970,8 @@ def main(argv=None):
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     parser.add_argument("--jpeg-first-order", action="store_true",
                         help="Supervised --once trial of one native JPEG immediately after an army row tap")
+    parser.add_argument("--early-report-badge", action="store_true",
+                        help="Supervised trial of an early report check after the unread badge increases")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -3908,6 +3982,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.jpeg_first_order and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
         parser.error("--jpeg-first-order requires --once and RTW_SWEEPER_OBSERVER=1")
+    if args.early_report_badge and (not args.once or os.environ.get("RTW_SWEEPER_OBSERVER") != "1"):
+        parser.error("--early-report-badge requires --once and RTW_SWEEPER_OBSERVER=1")
     if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
         parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
     read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
@@ -3981,9 +4057,11 @@ def main(argv=None):
                 or (cfg.get("display_id") is not None and dev.display != cfg["display_id"])
             ):
                 raise ValueError("JPEG qualification could not verify the configured raw device")
-            reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"])
+            reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"],
+                            fast_report_ocr=True)
             bot = Sweeper(dev, reader, cfg, once=args.once, commands=args.allow_commands)
             bot.jpeg_first_order = args.jpeg_first_order
+            bot.early_report_badge = args.early_report_badge
             if args.live_maintenance:
                 from maintenance_live import GameMaintenance
 

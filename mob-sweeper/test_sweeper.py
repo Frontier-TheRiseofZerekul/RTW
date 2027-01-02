@@ -67,6 +67,9 @@ class Reader:
     def world_map_menu_visible(self, frame):
         return False
 
+    def notification_visible(self, frame):
+        return frame == "reports"
+
     def card(self, frame):
         return MOB if frame == "map" else None
 
@@ -1289,7 +1292,7 @@ class SweepTests(unittest.TestCase):
                 with self.subTest(settings=settings):
                     s.write_json("config.json", settings)
                     self.assertEqual(s.main([]), 0)
-                    reader.assert_called_with(inference_threads=threads, shared_order_ocr=enabled)
+                    reader.assert_called_with(inference_threads=threads, shared_order_ocr=enabled, fast_report_ocr=True)
 
     def test_fallback_commander_requires_a_new_highlight_after_unreadable_quote(self):
         s.write_json("plan.json", {**PLAN, "sweep": [*PLAN["sweep"], {"commander": "Balin"}]})
@@ -1932,6 +1935,66 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [s.REPORTS, s.REPORTS])
         self.assertEqual(self.bot.report_due_at(order), self.now + 30)
 
+    def test_early_badge_reuses_checked_frame_and_records_only_matching_receipt(self):
+        self.bot.early_report_badge = True
+        self.bot.badge_before_send = (6, self.now)
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.now += 14
+        self.device.frame = "map"
+        self.reader.report_badge = Mock(return_value=7)
+        self.reader.panel = lambda frame: (None, None)
+        captures = Mock(side_effect=self.device.shot)
+        self.device.shot = captures
+        self.assertFalse(self.bot.check_early_report(pending, quick=False))
+        captures.assert_not_called()
+        self.now += 46
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Isildur", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 57}
+        old_tap = self.device.tap
+
+        def tap(x, y):
+            old_tap(x, y)
+            if (x, y) == s.REPORTS:
+                self.device.frame = "reports"
+
+        self.device.tap = tap
+        self.bot.reconcile_dispatch(pending)
+        self.assertEqual(self.device.taps, [s.SEND, s.REPORTS])
+        self.assertEqual(captures.call_count, 2)
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.journal()["receipts"][0]["reported_at"], TIME + 57)
+        self.assertFalse(self.bot.check_early_report(pending, quick=False))
+        self.assertEqual(len(self.journal()["receipts"]), 1)
+
+    def test_badge_unknown_or_unchanged_never_opens_and_wrong_receipt_keeps_pending(self):
+        self.bot.early_report_badge = True
+        self.bot.badge_before_send = (6, self.now)
+        self.assertEqual(self.commit(), "pending")
+        pending = self.journal()["pending"]
+        self.device.frame = "map"
+        self.reader.report_badge = Mock(side_effect=[None, 6, 7, 7, 8, 9])
+        self.reader.panel = lambda frame: (None, None)
+        self.reader.battle_detail = lambda frame: {
+            "commander": "Balin", "coordinates": [120, 340], "level": 40, "reported_at": TIME + 40}
+        old_tap = self.device.tap
+
+        def tap(x, y):
+            old_tap(x, y)
+            if (x, y) == s.REPORTS:
+                self.device.frame = "reports"
+            elif (x, y) == s.BACK:
+                self.device.frame = "map"
+
+        self.device.tap = tap
+        for cycle in range(6):
+            self.now += 15
+            self.assertFalse(self.bot.check_early_report(pending, quick=False))
+            self.assertEqual(self.journal()["pending"], pending)
+        self.assertEqual(self.device.taps, [s.SEND, s.REPORTS, s.BACK, s.REPORTS, s.BACK])
+        self.assertEqual(self.journal()["receipts"], [])
+        self.assertEqual(self.bot.report_due_at(pending), TIME + 279)
+
     def test_empty_search_does_not_open_old_reports_when_another_army_can_sweep(self):
         s.write_json("plan.json", {**PLAN, "selection": {"include": ["Isildur", "Balin"]}})
         self.bot.journal["receipts"] = [{"commander": "Isildur", "loss_review_pending": True,
@@ -2412,6 +2475,27 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(reads[-3:], [(header, False), (attacker, False), (defender, False)])
         available[attacker] = []
         self.assertIsNone(reader.battle_detail(None))
+
+    @unittest.skipUnless(os.getenv("RTW_Q16_REPORT_FIXTURES"), "saved Q16 map and report frames were not supplied")
+    def test_q16_badge_and_battle_detail_match_retained_frames(self):
+        root = Path(os.environ["RTW_Q16_REPORT_FIXTURES"])
+        reader = s.Reader(inference_threads=2)
+        for index, expected in ((4, 6), (10, 6), (14, None), (15, 7), (16, 7), (17, None), (19, None)):
+            with self.subTest(frame=index):
+                image = s.cv2.imread(str(root / f"frame-{index:02}.jpg"))
+                self.assertIsNotNone(image)
+                self.assertEqual(reader.report_badge(image), expected)
+                self.assertEqual(reader.notification_visible(image), index == 17)
+        for index in (17, 18):
+            image = s.cv2.imread(str(root / f"frame-{index:02}.jpg"))
+            self.assertTrue(reader.notification_visible(image))
+            reader.fast_report_ocr = False
+            legacy = reader.battle_detail(image)
+            reader.invalidate()
+            reader.fast_report_ocr = True
+            self.assertEqual(reader.battle_detail(image), legacy)
+            self.assertEqual(legacy, {"reported_at": 1798867693, "coordinates": [571, 934],
+                                      "commander": "Dáin Ironfoot", "level": 40})
 
     def test_battle_chart_requires_matching_actors_and_separates_losses(self):
         r = s.Reader.__new__(s.Reader)
