@@ -893,10 +893,12 @@ class Launcher:
             self.notice("Resume the paused plan before starting.", True)
             return
         try:
-            draft = self.current_settings() if mode == "--dry-run" else None
-            if mode == "--inspect-maintenance":
-                self.inspect_started = time()
-            self.runner.start(mode, draft=draft)
+            if mode == "--dry-run":
+                self.runner.start(mode, draft=self.current_settings())
+            else:
+                if mode == "--inspect-maintenance":
+                    self.inspect_started = time()
+                self.runner.start(mode)
         except (ValueError, OSError, RuntimeError, TypeError) as error:
             self.notice(str(error), True)
             return
