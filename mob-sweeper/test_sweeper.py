@@ -2143,6 +2143,37 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(restarted.check_due_report(held, quick=True))
         restarted.check_reports.assert_not_called()
 
+    def test_bound_shortcut_does_not_open_reports_without_the_exact_return_route(self):
+        self.assertEqual(self.commit(), "pending")
+        order = {**self.journal()["pending"], "eta_at": TIME + 100,
+                 "report_badge_before": 8, "shortcut_portrait": [0] * 75}
+        self.bot.save_journal(None, [], marches=[order])
+        self.now = TIME + 100
+        self.device.frame = "map"
+        self.reader.report_badge = lambda frame: 10
+        self.reader.matching_return_shortcut = Mock(return_value=445)
+        self.reader.current_sweep_finished = Mock(return_value=False)
+        self.bot.wait_for = lambda predicate, limit: None
+        self.bot.check_reports = Mock(return_value=False)
+
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.now += 3
+        self.assertFalse(self.bot.check_due_report(order, quick=True))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445)])
+        self.bot.check_reports.assert_not_called()
+        self.assertEqual(self.journal()["marches"], [order])
+
+    @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
+    def test_saved_balin_portrait_follows_row_change_and_badge_increments(self):
+        root = Path(os.environ["RTW_RETURN_SHORTCUT_FIXTURES"])
+        reader = s.Reader(2, shared_order_ocr=True)
+        images = [s.cv2.imread(str(root / name)) for name in (
+            "balin-outbound.jpg", "before-balin-arrival.jpg", "balin-return-shortcut.jpg", "badge-ten.jpg")]
+        portrait = reader.outbound_shortcut_portrait(images[0], 94)
+        self.assertIsNotNone(portrait)
+        self.assertEqual([reader.matching_return_shortcut(im, portrait) for im in images[:3]], [366, 445, 366])
+        self.assertEqual([reader.report_badge(im) for im in images], [8, 8, 9, 10])
+
     def test_loss_cap_requires_exact_casualties_before_releasing_either_order(self):
         for pending, edited in ((True, False), (False, False), (False, True)):
             with self.subTest(pending=pending, edited=edited):

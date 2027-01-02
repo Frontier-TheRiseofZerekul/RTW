@@ -66,6 +66,7 @@ PLUS = pt(595, 437)
 SL_LEFT, SL_RIGHT, MINUS, GO = pt(370, 437), pt(575, 437), pt(342, 437), pt(469, 535)
 MOB, SWEEP, SEND, GROUND = pt(1022, 425), pt(1190, 424), pt(1358, 743), pt(760, 640)
 ICONS = [pt(60, 366), pt(60, 445), pt(60, 525)]
+MARCH_SHORTCUT_ROWS = (366, 445, 525, 604, 684)
 INCOMING_MARCH = object()
 
 
@@ -186,18 +187,18 @@ class Reader:
         return len(set(re.findall(r"\b(?:Items|Commander|Mathom|Warband)\b", menu))) >= 2
 
     def report_badge(self, im):
-        """Read a positive single-digit red notification badge. Absence stays unknown."""
-        box = (1405, 486, 1431, 519)
+        """Read a positive red notification badge. Absence stays unknown."""
+        box = (1402, 485, 1438, 518)
         x0, y0, x1, y1 = box
         h, w = im.shape[:2]
         region = im[round(fy(y0) * h):round(fy(y1) * h), round(fx(x0) * w):round(fx(x1) * w)]
         if not region.size:
             return None
         blue, green, red = np.moveaxis(region.astype(np.int16), -1, 0)
-        if np.mean((red >= 110) & (red - green >= 48) & (red - blue >= 40)) < .5:
+        if np.mean((red >= 110) & (red - green >= 48) & (red - blue >= 40)) < .48:
             return None
-        value = self.read_fixed_line(im, box, minimum_score=.88, scale=2)
-        return int(value) if value and re.fullmatch(r"[1-9]", value) else None
+        value = self.read_fixed_line(im, box, minimum_score=.85, scale=3)
+        return int(value) if value and re.fullmatch(r"[1-9][0-9]?", value) else None
 
     def notification_visible(self, im):
         tokens = self._read(im, 110, 26, 365, 82, scene=self.scene_ocr is not None)
@@ -981,10 +982,39 @@ class Reader:
 
     def active_march_shortcuts(self, im, latest_seconds):
         """Locate visible positive countdowns beside the regular army shortcut buttons."""
+        return sorted((y for y, seconds in self.march_shortcut_countdowns(im)
+                       if seconds <= latest_seconds), reverse=True)
+
+    def march_shortcut_countdowns(self, im):
         tokens = self.read(im, 71, 345, 186, 705)
-        positions = [y for text, x, y in tokens if 88 <= x <= 160
-                     and (seconds := self.display_seconds(text)) is not None and 0 < seconds <= latest_seconds]
-        return sorted(positions, reverse=True)
+        return [(y, seconds) for text, x, y in tokens if 88 <= x <= 160
+                and (seconds := self.display_seconds(text)) is not None and seconds > 0]
+
+    @staticmethod
+    def march_shortcut_portrait(im, y):
+        """Sample the portrait interior independently of countdown text and status color."""
+        h, w = im.shape[:2]
+        crop = im[round(fy(y - 26) * h):round(fy(y + 5) * h),
+                  round(fx(48) * w):round(fx(75) * w)]
+        if not crop.size:
+            return None
+        return cv2.resize(crop, (5, 5), interpolation=cv2.INTER_AREA).flatten().tolist()
+
+    def outbound_shortcut_portrait(self, im, remaining):
+        rows = {min(MARCH_SHORTCUT_ROWS, key=lambda row: abs(row - y))
+                for y, seconds in self.march_shortcut_countdowns(im) if abs(seconds - remaining) <= 1}
+        return self.march_shortcut_portrait(im, rows.pop()) if len(rows) == 1 else None
+
+    def matching_return_shortcut(self, im, portrait):
+        signature = np.asarray(portrait, dtype=np.int16)
+        if signature.shape != (75,):
+            return None
+        matches = []
+        for row in MARCH_SHORTCUT_ROWS:
+            live = self.march_shortcut_portrait(im, row)
+            if live and np.mean(np.abs(np.asarray(live, dtype=np.int16) - signature)) <= 14:
+                matches.append(row)
+        return matches[0] if len(matches) == 1 else None
 
     def target_power(self, im):
         values = []
@@ -1256,6 +1286,7 @@ class Sweeper:
         self.previous_input = None
         self.frame_current = False
         self.completion_polls = {}
+        self.focused_return_orders = set()
         self.selected_army_frame = None
         self.selected_army_rows = ()
         self.report_opens = 0
@@ -3500,6 +3531,27 @@ class Sweeper:
     def completion_frame_is_fresh(self):
         return self.is_current_frame(self.last_im) and 0 <= self.now() - self.last_frame_at <= 1.5
 
+    def focus_due_return(self, frame, order):
+        """Inspect a known army once near its arrival, with a new badge and matching portrait."""
+        portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
+        before, key = order.get("report_badge_before"), order["attempted_at"]
+        if (portrait is None or eta is None or type(before) is not int or key in self.focused_return_orders
+                or not -2 <= self.now() - eta <= 18 or not self.completion_frame_is_fresh()):
+            return None
+        badge = self.r.report_badge(frame)
+        if badge is None or badge <= before or self.search_scene(frame) != "map":
+            return None
+        row = self.r.matching_return_shortcut(frame, portrait)
+        if row is None:
+            return None
+        self.focused_return_orders.add(key)
+        try:
+            with self.watch_screen("check current sweep return", 6):
+                self.tap(pt(58, row), verified_frame=frame)
+                return self.wait_for(lambda image: self.r.current_sweep_finished(image, order), limit=3)
+        except ScreenStalled:
+            return None
+
     def check_due_report(self, order, *, quick):
         now = self.now()
         if now < self.report_due_at(order):
@@ -3513,7 +3565,9 @@ class Sweeper:
             return False
         frame = self.last_im if self.completion_frame_is_fresh() else self.shot()
         if not read_completion(frame, order):
-            return False
+            frame = self.focus_due_return(frame, order)
+            if frame is None:
+                return False
         pending, marches = self.journal["pending"], self.journal["marches"]
         if order != pending and order not in marches:
             return False
@@ -3750,7 +3804,13 @@ class Sweeper:
             return False
         self.action_allowed()
         now = self.now()
-        marches = [*self.journal["marches"], {**pending, "eta_at": now + observation["remaining_seconds"]}]
+        march = {**pending, "eta_at": now + observation["remaining_seconds"]}
+        identify = getattr(self.r, "outbound_shortcut_portrait", None)
+        if identify:
+            portrait = identify(self.last_im, observation["remaining_seconds"])
+            if portrait is not None:
+                march["shortcut_portrait"] = portrait
+        marches = [*self.journal["marches"], march]
         session_id = pending.get("session_id")
         sessions = deepcopy(self.journal["sessions"])
         if session_id in sessions:
