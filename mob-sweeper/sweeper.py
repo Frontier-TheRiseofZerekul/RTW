@@ -5520,9 +5520,21 @@ class Sweeper:
             self.mark_workflow_progress(("fort-map", row["base"]))
             panel = self.open_search_panel(frame)
             if self.is_current_frame(panel):
-                level, origin, _, _ = self.r.panel(panel)
+                scope = self.r.panel(panel)
+                level, origin, index, count = scope
+                matches_origin = origin == row["base"] and level is not None
                 survey.update(level=level, origin=origin, state="native fort origin verified"
-                              if origin == row["base"] and level is not None else "native fort origin unverified")
+                              if matches_origin else "native fort origin unverified")
+                if matches_origin:
+                    if index is None and count is None and self.deferred_maintenance_at(4) is None:
+                        result = self.search_once(scope)
+                        if self.is_current_frame(result):
+                            panel = result
+                            _, _, index, count = self.r.panel(result)
+                    verified_count = type(index) is int and type(count) is int and (
+                        index == count == 0 or 1 <= index <= count)
+                    if self.is_current_frame(panel) and verified_count:
+                        survey.update(result_count=count, state="native fort search count verified")
                 self.annotate_decision_frame(panel, "fort_search", **survey)
         self.retain_decision_evidence("fort-survey", survey["state"])
         return True

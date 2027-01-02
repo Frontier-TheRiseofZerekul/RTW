@@ -298,18 +298,19 @@ class SweepTests(unittest.TestCase):
             {"name": "Preferred", "base": destination, "point": (0.64, 0.42), "access": "owned"},
             {"name": "Distant", "base": (350, 490), "point": (0.76, 0.42), "access": "owned"},
         ]})
-        self.reader.panel = lambda frame: (45, destination, None, None)
+        self.reader.panel = lambda frame: (45, destination, 1, 3) if frame == "result" else (45, destination, None, None)
         self.bot.open_search_panel = Mock(side_effect=lambda frame: self.bot.shot())
 
         def tap(x, y):
             self.device.taps.append((x, y))
-            self.device.frame = "owned forts" if len(self.device.taps) == 1 else "map"
+            self.device.frame = {1: "owned forts", 2: "map", 3: "result"}[len(self.device.taps)]
 
         self.device.tap = tap
         self.assertTrue(self.bot.observe_forts_when_idle())
-        self.assertEqual(self.device.taps, [(0.55, 0.08), (0.64, 0.42)])
+        self.assertEqual(self.device.taps, [(0.55, 0.08), (0.64, 0.42), s.GO])
         self.assertEqual(self.bot.fort_catalog["survey"]["origin"], destination)
-        self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort origin verified")
+        self.assertEqual(self.bot.fort_catalog["survey"]["result_count"], 3)
+        self.assertEqual(self.bot.fort_catalog["survey"]["state"], "native fort search count verified")
         self.assertIsNone(self.bot.journal["pending"])
 
     def test_native_recovery_walks_each_verified_parent_to_the_exact_home(self):
