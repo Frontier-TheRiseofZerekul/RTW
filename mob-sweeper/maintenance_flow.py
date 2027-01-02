@@ -597,8 +597,15 @@ def confirmation(intent, observed):
     if kind in ("training", "heal") and intent.get("verified_ui") is True:
         remaining = job.get("remaining_seconds")
         if (observed.get("accepted_quote") is not True or not exact_job(job, "busy")
-                or not name(job.get("job_id")) or job["job_id"] == intent["previous_job_id"]
-                or type(remaining) is not int or remaining < 0):
+                or not name(job.get("job_id")) or job["job_id"] == intent["previous_job_id"]):
+            return None
+        if kind == "training":
+            if type(job.get("quantity")) is not int or (job.get("troop"), job["quantity"]) != (intent["troop"], intent["quantity"]):
+                return None
+            if observed.get("native_training_notice") is True and remaining is None:
+                return {"job_id": job["job_id"], "remaining_seconds": None, "source": "native Barracks acceptance",
+                        "spend_source": "exact accepted draft", "wallet_delta_verified": False}
+        if type(remaining) is not int or remaining < 0:
             return None
         if kind == "heal" and intent.get("native_treatment"):
             displayed = job.get("treatment_display_count")
@@ -607,9 +614,6 @@ def confirmation(intent, observed):
             return {"job_id": job["job_id"], "remaining_seconds": remaining,
                     "treatment_display_count": displayed, "troop_count_verified": intent["units"],
                     "spend_source": "exact accepted draft", "wallet_delta_verified": False}
-        if kind == "training" and (type(job.get("quantity")) is not int
-                                   or (job.get("troop"), job["quantity"]) != (intent["troop"], intent["quantity"])):
-            return None
         if kind == "heal" and (not count_map(job.get("selection")) or job["selection"] != intent["selection"]):
             return None
         return {"job_id": job["job_id"], "remaining_seconds": remaining,
@@ -997,6 +1001,10 @@ class MaintenanceFlow:
         retry_at = observed.get("next_available_at") if kind == "levy" else None
         if type(retry_at) in (int, float) and isfinite(retry_at) and now < retry_at <= now + 7 * 86400:
             return retry_at, reason if name(reason) else "waiting for next verified Gold Levy window"
+        if kind == "training" and observed.get("native_training_notice") is True:
+            check_at = observed.get("next_training_check_at")
+            if type(check_at) in (int, float) and isfinite(check_at):
+                return max(now, check_at), "accepted Barracks draft awaiting a fresh queue check"
         if type(delay) is int and 1 <= delay <= 3600 and name(reason):
             return now + delay, reason
         return now + fallback, "preview unreadable or outside plan limits"
@@ -1118,7 +1126,8 @@ class MaintenanceFlow:
         if kind == "levy":
             return observed.get("next_available_at") == at
         job = observed.get("job")
-        return kind in ("heal", "training") and exact_job(job, "busy") and name(job.get("job_id"))
+        return (kind in ("heal", "training") and exact_job(job, "busy") and name(job.get("job_id"))
+                and type(job.get("remaining_seconds")) is int)
 
     def defer_pending_receipt(self):
         intent = self.pending

@@ -140,6 +140,24 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(trainer.inputs, ["training"])
         self.assertEqual(healer.inputs, ["heal"])
 
+    def test_barracks_acceptance_schedules_one_fresh_queue_check_without_a_countdown(self):
+        preview = {**TRAINING, "verified_ui": True, "training_duration_seconds": 4100,
+                   "training_stock_before": 7, "training_position": [.25, .4]}
+        accepted = {"accepted_quote": True, "native_training_notice": True,
+                    "job": {**TRAINING_PROOF["job"], "remaining_seconds": None},
+                    "next_training_check_at": self.clock + 4100}
+        driver = FixtureDriver(self, "training", preview, accepted)
+        flow = self.journal()
+        result = flow.step("training", PLAN, "revision-a", driver, lambda: None, subject="upper_left")
+        self.assertEqual(result, "maintenance verified")
+        receipt, = flow.data["receipts"]
+        self.assertIsNone(receipt["proof"]["remaining_seconds"])
+        next_check = flow.next_check("test", "revision-a", "training", "upper_left")
+        self.assertEqual(next_check["at"], self.clock + 4100)
+        self.assertFalse(next_check.get("native_deadline", False))
+        self.assertEqual(flow.totals("test")["trained"], {"Militia": 4})
+        self.assertEqual(driver.inputs, ["training"])
+
     def test_unverified_training_holds_only_its_queue_and_allows_heal_after_restart(self):
         driver = FixtureDriver(self, "training", TRAINING, None)
         original = self.journal()

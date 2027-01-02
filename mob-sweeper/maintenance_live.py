@@ -41,6 +41,7 @@ class GameMaintenance:
         self.treatment_frame = None
         self.treatment_pages = {}
         self.recall_intent = None
+        self.training_intent = None
         self.recall_receipt_is_transient = False
         self.refill_read = None
 
@@ -1734,6 +1735,8 @@ class GameMaintenance:
         self.bot.tap(ready[2], mutation=True, verified_frame=ready[3])
         if kind == "recall_speedup":
             self.recall_intent = intent
+        if kind == "training":
+            self.training_intent = (intent["queue_id"], intent["at"], self.bot.previous_input)
         if kind == "refill" and intent.get("native"):
             self.finish_native_refill(intent)
 
@@ -1842,23 +1845,28 @@ class GameMaintenance:
 
     def training_receipt(self, intent):
         frame = self.frame()
-        receipt = self.conscript_receipt(frame, intent)
-        if receipt is not None:
-            self.opened = "Conscript"
-            return receipt
-        if self.opened == "Conscript":
-            if not self.title(frame, "Barracks"):
-                def submitted(image):
-                    nonlocal receipt
-                    receipt = self.conscript_receipt(image, intent)
-                    return receipt is not None or self.title(image, "Barracks")
+        receipt = None
 
-                frame = self.bot.wait_for(submitted, limit=3)
-                if receipt is not None:
-                    return receipt
-                if frame is None:
-                    return None
-            self.opened = "Barracks"
+        def submitted(image):
+            nonlocal receipt
+            if self.title(image, "Barracks"):
+                self.opened = "Barracks"
+                current = self.bot.previous_input
+                same_submit = type(current) is int and self.training_intent == (intent["queue_id"], intent["at"], current)
+                if same_submit and self.bot.is_current_frame(image):
+                    receipt = self.barracks_training_notice(image, intent, title_verified=True)
+                return True
+            receipt = self.conscript_receipt(image, intent)
+            if receipt is not None:
+                self.opened = "Conscript"
+            return receipt is not None
+
+        if not submitted(frame) and self.opened == "Conscript":
+            frame = self.bot.wait_for(submitted, limit=3)
+            if frame is None:
+                return None
+        if receipt is not None:
+            return receipt
         frame = self.open("Barracks") if self.opened != "Barracks" else frame
         if frame is None:
             return None
@@ -1866,6 +1874,26 @@ class GameMaintenance:
         if card is None or card["training"] != intent["quantity"] or card["stock"] != intent["training_stock_before"]:
             return None
         return self.conscript_receipt(self.open_conscript(frame), intent)
+
+    def barracks_training_notice(self, frame, intent, *, title_verified=False):
+        """Read Barracks acceptance using a frame bound to the submitted Conscript draft."""
+        if self.bot.last_frame_at < intent["at"] or intent.get("verified_ui") is not True:
+            return None
+        if not title_verified and not self.title(frame, "Barracks"):
+            return None
+        notice = self.reader.find_text(frame, r"^Conscription begins!$", (565, 392, 901, 441))
+        if notice is None:
+            return None
+        card = barracks_card(self.reader.read(frame, 55, 110, 1405, 615), intent["troop"])
+        if card is None or card["training"] != intent["quantity"]:
+            return None
+        job = self.busy_job(intent["queue_id"], None)
+        job.update(job_id=f"{intent['queue_id']}:{intent['at']:.6f}", troop=intent["troop"], quantity=intent["quantity"])
+        self.bot.annotate_decision_frame(frame, "barracks_acceptance", job=job, reserves=card["stock"])
+        duration = intent.get("training_duration_seconds")
+        check_at = intent["at"] + duration if type(duration) is int and duration > 0 else None
+        return self.observation(job=job, accepted_quote=True, native_training_notice=True,
+                                next_training_check_at=check_at)
 
     def conscript_receipt(self, con, intent):
         state = self.reader.conscript_status(con) if con is not None else None

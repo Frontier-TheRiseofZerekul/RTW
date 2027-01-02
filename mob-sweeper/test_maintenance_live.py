@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from control import InputNotInvoked, read_object, validate_plan
-from maintenance_flow import MaintenanceFlow
+from maintenance_flow import MaintenanceFlow, confirmation
 from maintenance_live import GameMaintenance
 from maintenance_ui import (
     TRAINING_COSTS, balance_floor, barracks_card, barracks_scroll_position, conscript_queue_troop, gold_slider_thumb,
@@ -158,6 +158,43 @@ class SelectedOutfitCapture(unittest.TestCase):
             moving = recognition_frame(cv2.imread(str(opening)), 1920)
             self.assertIsNone(reader.outfit_save_control(moving))
             self.assertIsNone(reader.outfit_quantity_rows(moving))
+
+
+@unittest.skipUnless(os.getenv("RTW_BARRACKS_ACCEPTANCE_CAPTURE"), "saved Barracks acceptance was not supplied")
+class BarracksAcceptanceCapture(unittest.TestCase):
+    def test_native_notice_verifies_the_submitted_named_batch_without_reopening_conscript(self):
+        path = Path(os.environ["RTW_BARRACKS_ACCEPTANCE_CAPTURE"])
+        image = recognition_frame(cv2.imread(str(path)), 640)
+        reader = Reader(inference_threads=2)
+        intent = {"kind": "training", "queue_id": "upper_left", "previous_job_id": None,
+                  "troop": "Guardian", "quantity": 50, "training_stock_before": 2229,
+                  "training_duration_seconds": 65, "verified_ui": True, "at": 1798896378.003874}
+        bot = Mock(r=reader, last_im=image, last_frame_at=1798896387.332, frame_current=True, previous_input=12)
+        driver = GameMaintenance(bot, pt, pt(80, 55))
+        driver.opened = "Conscript"
+        driver.training_intent = (intent["queue_id"], intent["at"], bot.previous_input)
+        driver.open_conscript = Mock(return_value=None)
+        observed = driver.training_receipt(intent)
+        self.assertEqual(driver.opened, "Barracks")
+        self.assertEqual(observed["observed_at"], bot.last_frame_at)
+        self.assertEqual(observed["next_training_check_at"], intent["at"] + 65)
+        proof = confirmation(intent, observed)
+        self.assertEqual(proof["source"], "native Barracks acceptance")
+        self.assertIsNone(proof["remaining_seconds"])
+        self.assertFalse(proof["wallet_delta_verified"])
+        driver.open_conscript.assert_not_called()
+
+        for changed in ({"troop": "Herald"}, {"quantity": 100}, {"at": bot.last_frame_at + 1}):
+            with self.subTest(changed=changed):
+                self.assertIsNone(driver.barracks_training_notice(image, {**intent, **changed}))
+        adjacent = path.with_name("finding-2-frame-1.jpg")
+        if adjacent.exists():
+            no_notice = recognition_frame(cv2.imread(str(adjacent)), 640)
+            self.assertIsNone(driver.barracks_training_notice(no_notice, intent))
+        bot.previous_input += 1
+        self.assertIsNone(driver.training_receipt(intent))
+        driver.open_conscript.assert_called_once_with(image)
+        bot.tap.assert_not_called()
 
 
 class MaintenanceReplay(unittest.TestCase):
