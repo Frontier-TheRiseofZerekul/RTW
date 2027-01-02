@@ -5891,14 +5891,14 @@ class OcrTests(unittest.TestCase):
         reader = s.Reader.__new__(s.Reader)
         reader.read = Mock(return_value=[("Reward", 539, 517), ("15000", 916, 610), ("000", 1048, 611)])
         reader.read_fixed_line = Mock(return_value="5.000")
-        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         with patch.object(s.Reader, "reward_signature", side_effect=[None, None, None, "stone", "grain", None, None]):
             rewards, _ = reader.battle_evidence(frame)
         self.assertEqual(rewards, {"stone": 15000})
 
     def test_report_keeps_conflicting_gem_amounts_unknown(self):
         reader = s.Reader.__new__(s.Reader)
-        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         for label, expected in (("Gems 0", {}), ("Gems 80", {"gems": 80}), ("Gems 000", {"gems": 80})):
             with self.subTest(label=label):
                 reader.read = Mock(return_value=[("Reward", 539, 517), (label, 800, 517), ("80", 788, 610)])
@@ -5944,6 +5944,39 @@ class OcrTests(unittest.TestCase):
                                          ("Gold 1000", 800, 517)])
         with patch.object(s.Reader, "reward_signature", side_effect=[None, None, None, None, None, "gold", "gold"]):
             self.assertEqual(reader.battle_evidence(frame)[0], {})
+
+    def test_medal_is_a_labelled_item_observation_separate_from_reward_currencies(self):
+        reader = s.Reader.__new__(s.Reader)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(reader.reward_signature(0xF0FC7AF9D9A1E9D1, -8.86, 8.07), "mathom_medal")
+        self.assertIsNone(reader.reward_signature(0xF0FC7AF9D9A1E9D1, 38, 71))
+        reader.reward_icons = Mock(return_value=[(3, 788, "mathom_medal")])
+        reader.read = Mock(return_value=[("[Mathom Medal]", 627, 147)])
+        self.assertEqual(reader.open_reward_item_tooltip(frame), {"type": "mathom_medal", "tile": 3, "amount": None})
+        for invalid in ([("Mathom Coin", 627, 147)], [("Mathom Medal 1", 627, 147)],
+                        [("Mathom Medal", 627, 147), ("Mathom Medal", 831, 152)]):
+            with self.subTest(invalid=invalid):
+                reader.read.return_value = invalid
+                self.assertIsNone(reader.open_reward_item_tooltip(frame))
+        reader.read.return_value = [("Mathom Medal", 627, 147)]
+        reader.reward_icons.return_value = [(3, 788, "mathom_medal"), (4, 911, "mathom_medal")]
+        self.assertIsNone(reader.open_reward_item_tooltip(frame))
+        reader.reward_icons.return_value = [(3, 788, "mathom_medal")]
+        reader.read.return_value = [("Reward", 260, 516), ("1", 788, 613), ("Mathom Coin 2", 550, 520),
+                                    ("Ring EXP 200", 700, 520)]
+        self.assertEqual(reader.battle_evidence(frame)[0], {"mathom_coins": 2, "ring_xp": 200})
+
+    def test_thumbnail_tile_needs_a_full_crop_for_plausible_but_clipped_amounts(self):
+        reader = s.Reader.__new__(s.Reader)
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        reader.read = Mock(return_value=[("Reward", 260, 516), ("950", 805, 609), ("103950", 915, 611)])
+        reader.read_fixed_line = Mock(return_value=None)
+        with patch.object(s.Reader, "reward_signature", side_effect=[None, None, "wood", "stone", None, None, None]):
+            self.assertEqual(reader.battle_evidence(frame)[0], {})
+        reader.read.return_value[-1] = ("15000", 915, 611)
+        reader.read_fixed_line = Mock(side_effect=[None, "15,000"])
+        with patch.object(s.Reader, "reward_signature", side_effect=[None, None, "wood", "stone", None, None, None]):
+            self.assertEqual(reader.battle_evidence(frame)[0], {"stone": 15000})
 
     def test_verified_xp_icons_distinguish_commander_and_fellowship(self):
         self.assertEqual(s.Reader.reward_signature(0x426B67C8C8E8E4AD, 31, -4.2), "commander_xp")

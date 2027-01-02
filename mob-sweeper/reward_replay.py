@@ -13,20 +13,29 @@ from policy import OUTCOMES, REWARDS, add_total, normalized, reward_totals
 from sweeper import Reader, Sweeper, battle_report_rows
 
 
-def inspect_saved_report(reader, capture):
+def read_selected_report(reader, capture):
     raw = capture.read_bytes()
     frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         raise ValueError("the capture is not a readable image")
-    battle = reader.battle_detail(frame)
     rows = battle_report_rows(reader.read(frame, 65, 145, 438, 650))
     selected = [result for y, result in rows if Sweeper.report_highlighted(frame, y)]
     headline = [result for _, result in battle_report_rows(reader.read(frame, 770, 209, 1060, 351),
                                                            left_column=False)]
-    if not battle or len(selected) != 1 or headline != selected:
-        raise ValueError("the saved report identity or selected outcome is unreadable")
+    if len(selected) != 1 or headline != selected:
+        raise ValueError("the selected battle outcome is unreadable")
+    return frame, selected[0], hashlib.sha256(raw).hexdigest()
+
+
+def inspect_saved_report(reader, capture):
+    frame, outcome, sha256 = read_selected_report(reader, capture)
+    if reader.open_reward_item_tooltip(frame):
+        raise ValueError("the open reward item tooltip can cover the battle identity")
+    battle = reader.battle_detail(frame)
+    if battle is None:
+        raise ValueError("the saved battle identity is unreadable")
     rewards, _ = reader.battle_evidence(frame)
-    return {**battle, "result": selected[0]}, rewards, hashlib.sha256(raw).hexdigest()
+    return {**battle, "result": outcome}, rewards, sha256
 
 
 def reconcile_reward_receipt(journal, battle, rewards, capture_sha256):
@@ -82,16 +91,26 @@ def reconcile_reward_receipt(journal, battle, rewards, capture_sha256):
 
 def main():
     parser = argparse.ArgumentParser(description="Preview verified rewards from saved battle report images.")
-    parser.add_argument("--journal", required=True, type=Path, help="Dispatch journal snapshot to read.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--journal", type=Path, help="Dispatch journal snapshot to read.")
+    mode.add_argument("--inspect-items", action="store_true", help="Inspect labelled item tooltips without a journal.")
     parser.add_argument("captures", type=Path, nargs="+", help="Saved battle report images.")
     settings = parser.parse_args()
-    current_path = settings.journal
+    current_path = settings.journal or settings.captures[0]
     try:
-        journal = json.loads(current_path.read_text(encoding="utf-8-sig"))
+        journal = json.loads(current_path.read_text(encoding="utf-8-sig")) if settings.journal else None
         reader = Reader(inference_threads=2)
         results = []
+        inspected = set()
         for capture in settings.captures:
             current_path = capture
+            if settings.inspect_items:
+                frame, outcome, sha256 = read_selected_report(reader, capture)
+                if sha256 not in inspected:
+                    results.append({"capture_sha256": sha256, "selected_outcome": outcome,
+                                    "item": reader.open_reward_item_tooltip(frame)})
+                    inspected.add(sha256)
+                continue
             battle, rewards, sha256 = inspect_saved_report(reader, capture)
             journal, added = reconcile_reward_receipt(journal, battle, rewards, sha256)
             results.append({"battle": battle, "capture_sha256": sha256, "verified": rewards, "added": added})

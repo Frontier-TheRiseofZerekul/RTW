@@ -1,9 +1,10 @@
 """Archived reward reconciliation tests without a running game."""
 from copy import deepcopy
 import unittest
+from unittest.mock import Mock, patch
 
 from policy import metrics, record_metrics
-from reward_replay import reconcile_reward_receipt
+from reward_replay import inspect_saved_report, reconcile_reward_receipt
 
 
 class RewardReplayTests(unittest.TestCase):
@@ -40,6 +41,15 @@ class RewardReplayTests(unittest.TestCase):
         self.assertEqual(totals["rewards"]["wood"], {"known_total": 15000, "verified_receipts": 1, "unreadable_receipts": 0})
         self.assertEqual(totals["commanders"]["dain ironfoot"]["commander_xp"],
                          {"known_total": 72114, "verified_receipts": 1, "unreadable_receipts": 0})
+
+    def test_open_item_tooltip_cannot_credit_a_report_with_covered_attacker(self):
+        reader = Mock()
+        reader.open_reward_item_tooltip.return_value = {"type": "mathom_medal", "tile": 3, "amount": None}
+        with patch("reward_replay.read_selected_report", return_value=(object(), "victory", self.capture_hash)):
+            with self.assertRaisesRegex(ValueError, "cover the battle identity"):
+                inspect_saved_report(reader, "medal.png")
+        reader.battle_detail.assert_not_called()
+        reader.battle_evidence.assert_not_called()
 
     def test_replay_refuses_changed_identity_or_existing_amount(self):
         for key, value in (("coordinates", [314, 158]), ("reported_at", 1798887625), ("level", 40),

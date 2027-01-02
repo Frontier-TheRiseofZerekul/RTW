@@ -129,6 +129,8 @@ Optional `scoring` ranks classes of targets using verified reward amounts, obser
 
 Use `python reward_replay.py --journal dispatch-copy.json report.png` to preview reward evidence from a saved Battle Report. The replay matches the commander, location, defender level, exact battle timestamp and outcome to one journal receipt. It prints newly attributable amounts and the capture SHA-256. Repeating a capture in the same preview credits each amount once. The command reads the supplied files and prints its result.
 
+Use `python reward_replay.py --inspect-items report.png` to identify a labelled item on a saved report without a journal. A verified Mathom Medal tooltip and matching icon produce one item observation with an unreadable quantity. The observation carries its capture SHA-256 and adds no currency or EXP to a receipt. Repeated copies of the same capture appear once. An open item tooltip can cover the attacker's name, so the receipt preview requires a clear report for numeric attribution.
+
 ## Troops, training, and healing
 
 The native Auto refill uses the smaller Army button above **Outfit**. In a session it can replenish an existing in-town formation when matching reserves are observed. It accepts a verified partial gain and records the actual troop count increase. Set `refill.enabled` to `false` to disable it. A specified troop mix or legacy Outfit job requires the exact Outfit path. If the reserve floors or a session cap cannot be protected, the runner leaves that army alone and continues with other eligible commanders.

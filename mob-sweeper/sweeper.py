@@ -35,7 +35,7 @@ from maintenance_flow import KINDS, MaintenanceFlow, native_refill_enabled, retu
 from navigation import (LOCAL_BACK_SCENES, LOCAL_TITLES, NavigationView, conscript_discard, has_modal_title, modal_title,
                         recognized_recovery_transition)
 from overnight_telemetry import telemetry_lines
-from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_commands,
+from policy import (LEGACY_DIFFICULTY_MODE, OBSERVATION_VERSION, REWARDS, VERIFIED_DIFFICULTIES, available_commands,
                     comparable_reports, configured_sweep_rules, encounter_allowed, encounter_mode, exclusions, historical_gate,
                     metrics, normalized, occupied, outbound_marches, profitable_targets, record_metrics, reward_rates,
                     reward_totals, roster_status, selection_lists, sweep_target_block, target_commander_allowed,
@@ -1795,11 +1795,10 @@ class Reader:
                 matches.append({"type": keys[title], "amount": gains[0]})
         return matches[0] if len(matches) == 1 else None
 
-    def reward_tiles(self, im, observations):
-        """Keep each qualified tile distinct, including tiles with unresolved amounts."""
+    def reward_icons(self, im):
+        """Yield each qualified report icon with its tile position."""
         height, width = im.shape[:2]
-        amounts = {}
-        for x in (542, 665, 788, 911, 1033, 1156, 1279):
+        for slot, x in enumerate((542, 665, 788, 911, 1033, 1156, 1279), 1):
             icon = im[round(fy(544) * height):round(fy(589) * height),
                       round(fx(x - 27) * width):round(fx(x + 27) * width)]
             if icon.size == 0:
@@ -1810,7 +1809,26 @@ class Reader:
             signature = int.from_bytes(differences.tobytes(), "big")
             blue, green, red = sampled.mean((0, 1))
             kind = self.reward_signature(signature, green - blue, green - red)
-            if kind is None:
+            if kind is not None:
+                yield slot, x, kind
+
+    def open_reward_item_tooltip(self, im):
+        """Identify a labelled item without inferring a quantity from its icon."""
+        medal_slots = [slot for slot, _, kind in self.reward_icons(im) if kind == "mathom_medal"]
+        if len(medal_slots) != 1:
+            return None
+        labels = {"mathom medal", "[mathom medal]"}
+        matches = sum(token.strip().casefold() in labels for token, _, _ in self.read(im, 350, 87, 1415, 480))
+        if matches != 1:
+            return None
+        return {"type": "mathom_medal", "tile": medal_slots[0], "amount": None}
+
+    def reward_tiles(self, im, observations):
+        """Keep each qualified reward tile distinct, including unresolved amounts."""
+        thumbnail = im.shape[1] < 1000
+        amounts = {}
+        for _, x, kind in self.reward_icons(im):
+            if kind not in REWARDS:
                 continue
             if kind in {"commander_xp", "fellowship_xp"} and not any(
                     token.strip().casefold().endswith("xp") and abs(x - tx) <= 42 and 545 <= ty <= 570
@@ -1818,10 +1836,15 @@ class Reader:
                 continue
             candidates = [token.strip() for token, tx, ty in observations if abs(x - tx) <= 42 and 599 <= ty <= 624]
             amount = self.reward_amount(candidates[0]) if len(candidates) == 1 else None
-            if amount is None and len(candidates) <= 1:
+            if amount is not None and thumbnail:
+                # List OCR can drop or insert leading digits at observer thumbnail resolution.
+                complete = self.read_fixed_line(im, (x - 46, 594, x + 46, 625), scale=3)
+                if self.reward_amount(complete) != amount:
+                    amount = None
+            elif amount is None and len(candidates) <= 1:
                 # A full tile crop can recover a legible positive amount. It cannot promote a clipped zero.
                 box = (x - 44, 593, x + 44, 622)
-                narrow = self.read_fixed_line(im, box, scale=3 if width < 1000 else 2)
+                narrow = self.read_fixed_line(im, box, scale=3 if thumbnail else 2)
                 amount = self.reward_amount(narrow) or None
             amounts.setdefault(kind, []).append(amount)
         return amounts
@@ -1837,6 +1860,7 @@ class Reader:
             ("wood", (0xF3B773F8818EB086, 0xF3F773F8818EB086), (16, 26), (3, 12)),
             ("ore", (0xF6D7E3E3C6CC8C8D,), (2, 7), (12, 23)),
             ("gold", (0xF7F7F1D0F4F4F0E8, 0xF7F7F1F0F4F4F0E8), (38, 53), (-14, -2)),
+            ("mathom_medal", (0xF0FC7AF9D9A1E9D1,), (-12, -6), (4, 12)),
         )
         matched = [key for key, bits, blue_bounds, red_bounds in signatures
                    if blue_bounds[0] <= green_blue <= blue_bounds[1]
