@@ -2772,12 +2772,14 @@ class Sweeper:
             self.decision_evidence.record_gate(frame_id, name, matched=matched, interpretation=interpretation, regions=regions)
         return result
 
-    def retain_decision_evidence(self, slot, reason, *, current_only=False, **fields):
+    def retain_decision_evidence(self, slot, reason, *, current_only=False, first_frame=None, **fields):
         if not self.decision_evidence:
             return
         phase = self.watch_phase or {}
         last = self.trace_epoch + self.capture_count
         first = last if current_only else phase.get("first_frame", last)
+        if first_frame is not None:
+            first = first_frame
         source = self.source or {}
         case = {"at": self.now(), "reason": reason, "phase": phase.get("phase"), "run_id": self.run_id,
                 "git_revision": source.get("git_revision"), "source_sha256": source.get("source_sha256"),
@@ -6441,7 +6443,7 @@ class Sweeper:
             survey["move_retry_at"] = now + SEARCH_RETRY_SECONDS
             if self.survey_owned_fort_move(survey):
                 if survey.get("move_observation") == "transfer attempted":
-                    survey["state"] = "native fort Move submitted for reconciliation"
+                    survey["state"] = "native fort Move attempt awaiting receipt"
                 else:
                     survey["state"] = ("native fort Move quote verified" if "move_seconds" in survey
                                        else "native army chooser observed after fort Move")
@@ -6545,11 +6547,10 @@ class Sweeper:
                 if self.deferred_maintenance_at(4) is None and not self.scheduled_work_due():
                     self.observe_fort_move_commander(preview, survey, fort=fort, started_at=started_at)
             current = self.last_im
-            if self.is_current_frame(current):
+            if self.is_current_frame(current) and survey["move_observation"] != "transfer attempted":
                 self.annotate_decision_frame(current, "fort_move_arrival", base=base, scene=survey["move_observation"])
                 reason = ({"commander preview": "selected commander for exact native fort Move",
-                           "army chooser": "native army chooser after verified fort Move",
-                           "transfer attempted": "native fort Move submitted; see transfer receipt"}
+                           "army chooser": "native army chooser after verified fort Move"}
                           .get(survey["move_observation"], "post-Move screen unclassified"))
                 self.retain_decision_evidence("fort-move-preview", reason, base=base)
         if self.is_current_frame(current):
@@ -6628,8 +6629,9 @@ class Sweeper:
         self.annotate_decision_frame(frame, "fort_transfer_quote", keep_for_phase=True, commander=commander,
                                      origin=move.origin, destination=move.destination,
                                      seconds=quote.seconds, stamina_cost=quote.stamina_cost, point=quote.point)
+        preview_frame = self.trace_epoch + self.capture_count
         order_id = self.fort_transfers.begin(move, fort, quote, self.plan.get("session_id"), self.now(),
-                                             frame_id=self.trace_epoch + self.capture_count)
+                                             frame_id=preview_frame)
         if order_id is None:
             return False
         if not self.has_fresh_frame():
@@ -6642,18 +6644,23 @@ class Sweeper:
             raise
         except (OSError, RuntimeError, TimeoutExpired) as error:
             self.log(f"{commander}: native fort Move response unverified ({error})")
-            self.retain_decision_evidence("fort-transfer", "Move submission unverified", order_id=order_id)
+            self.retain_decision_evidence("fort-transfer", "Move submission unverified",
+                                          first_frame=preview_frame, order_id=order_id)
             return True
 
-        post = self.shot()
-        if self.is_current_frame(post):
-            self.annotate_decision_frame(post, "fort_transfer_post_input", keep_for_phase=True, order_id=order_id)
-            self.observe_fort_transfer_receipts(post)
-        self.retain_decision_evidence("fort-transfer", "first native frame after dedicated Move",
-                                      order_id=order_id)
+        post = None
+        try:
+            post = self.shot()
+            if self.is_current_frame(post):
+                self.annotate_decision_frame(post, "fort_transfer_post_input", order_id=order_id)
+                self.observe_fort_transfer_receipts(post, retain=False)
+        finally:
+            reason = ("first native frame after dedicated Move" if self.is_current_frame(post)
+                      else "First native readback after Move unavailable")
+            self.retain_decision_evidence("fort-transfer", reason, first_frame=preview_frame, order_id=order_id)
         return True
 
-    def observe_fort_transfer_receipts(self, frame):
+    def observe_fort_transfer_receipts(self, frame, *, retain=True):
         active = self.fort_transfers.active()
         if not active:
             return
@@ -6671,19 +6678,20 @@ class Sweeper:
                     if (isinstance(proof, TransferObservation) and proof.observed_at == observed_at
                             and proof.binding == tuple(self.binding)):
                         by_commander.setdefault(normalized(proof.commander), []).append(proof)
+                receipts, conflicts = [], {}
                 for proof, *duplicates in by_commander.values():
                     if any(other != proof for other in duplicates):
-                        self.retain_decision_evidence("fort-transfer-conflict", "conflicting native transfer receipts",
-                                                      current_only=True, commander=proof.commander,
-                                                      states=[item.state for item in (proof, *duplicates)])
-                        continue
-                    if self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id):
-                        self.annotate_decision_frame(frame, "fort_transfer_receipt", keep_for_phase=True,
-                                                     commander=proof.commander, state=proof.state,
-                                                     origin=proof.origin, destination=proof.destination,
-                                                     remaining_seconds=proof.remaining_seconds, evidence=proof.evidence)
-                        self.retain_decision_evidence("fort-transfer-receipt", "matched native fort transfer",
-                                                      current_only=True, commander=proof.commander, state=proof.state)
+                        conflicts[proof.commander] = [item.state for item in (proof, *duplicates)]
+                    elif self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id):
+                        receipts.append({"commander": proof.commander, "state": proof.state, "origin": proof.origin,
+                                         "destination": proof.destination, "remaining_seconds": proof.remaining_seconds,
+                                         "evidence": proof.evidence})
+                if receipts or conflicts:
+                    self.annotate_decision_frame(frame, "fort_transfer_readback", receipts=receipts, conflicts=conflicts)
+                    if retain:
+                        slot, reason = (("fort-transfer-receipt", "matched native fort transfer") if receipts else
+                                        ("fort-transfer-conflict", "conflicting native transfer receipts"))
+                        self.retain_decision_evidence(slot, reason, current_only=True)
         self.fort_transfers.expire(self.now())
 
     def nap_until_work(self, seconds):

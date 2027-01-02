@@ -161,6 +161,27 @@ class DecisionEvidenceTests(unittest.TestCase):
                 self.assertEqual([row["frame"] for row in manifest["frames"]], [1, 3])
                 self.assertEqual(manifest["inputs"], [{"frame": 1, "input_id": "move"}])
 
+    def test_fort_transfer_archive_keeps_the_exact_quote_input_and_first_readback(self):
+        with TemporaryDirectory() as directory:
+            evidence = DecisionEvidence(directory)
+            self.addCleanup(evidence.close)
+            native = np.full((20, 20, 3), 12, dtype=np.uint8)
+            evidence.capture(1, native, native.shape, at=1, phase="fort Move", after_input=None)
+            evidence.capture(2, native, native.shape, at=2, phase="fort Move", after_input=None)
+            evidence.annotate(2, "fort_transfer_quote", {"commander": "Isildur", "destination": [501, 1013]},
+                              keep_for_phase=True)
+            evidence.record_input(2, input_id="move", mutation=True)
+            evidence.capture(3, native, native.shape, at=3, phase="fort Move", after_input="move")
+            evidence.annotate(3, "fort_transfer_post_input", {"order_id": "order"})
+            self.assertTrue(evidence.retain("fort-transfer", {"reason": "first native frame after dedicated Move"},
+                                            first_frame=1, last_frame=3))
+            evidence.close()
+            with ZipFile(Path(directory) / "fort-transfer.zip") as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual([row["frame"] for row in manifest["frames"]], [2, 3])
+            self.assertEqual(manifest["inputs"], [{"frame": 2, "input_id": "move", "mutation": True}])
+            self.assertEqual(manifest["frames"][1]["observations"]["fort_transfer_post_input"], {"order_id": "order"})
+
     def test_fort_focus_survives_the_frame_budget_until_search_observation(self):
         native = np.zeros((64, 64, 3), dtype=np.uint8)
         budget = native.nbytes * 2
