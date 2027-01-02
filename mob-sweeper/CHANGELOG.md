@@ -21,7 +21,9 @@
 - Treats mob search levels as upper bounds and validates each mob's actual level. A verified empty scope suppresses equal and smaller searches at that origin for the retry window.
 - Checks reports when a verified march or an unresolved order is due. An unmatched check backs off for 15, 30, 60, then 90 seconds. Empty searches do not open old reports. The runner reviews deferred casualties when they are blocking the configured roster.
 - Measures full report checks separately from the time between recognizing the report screen and issuing the exit input.
-- Passed 117 local tests and headless plan validation.
+- Starts sweeping only after confirming the home search origin. A changed settlement starts with fresh search and travel observations while keeping dispatch receipts and session totals.
+- Benchmarked experimental OCR against saved order and report frames. Order recognition went from 1.88 to 1.13 seconds median, and report recognition from 1.61 to 1.31 seconds median. The benchmarked readers remain optional.
+- Passed 120 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 

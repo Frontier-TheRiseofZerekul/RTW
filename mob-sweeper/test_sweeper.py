@@ -133,6 +133,7 @@ class SweepTests(unittest.TestCase):
         bot = s.Sweeper(self.device, self.reader, s.CONFIG, clock=lambda: self.now,
                         sleep=lambda seconds: None, once=once, monotonic=lambda: self.now)
         bot.reload()
+        bot.home_coordinates = (1059, 1217)
         bot.highlighted = lambda frame, y: y == 130
         bot.report_highlighted = lambda frame, y: y == 180
         bot.last_snapshot = float("inf")
@@ -947,17 +948,60 @@ class SweepTests(unittest.TestCase):
         self.bot.reload()
         self.bot.restore_search()
         self.bot.empty["home", 40] = self.now
+        self.bot.empty_search_scopes[((1059, 1217), 40)] = self.now
         self.bot.travel_observations["isildur", 120, 340] = (279, self.now)
         self.bot.save_search()
         other = self.make_bot()
         other.restore_search()
         self.assertIn(("home", 40), other.empty)
+        self.assertTrue(other.same_scope_was_empty((1059, 1217), 35))
         self.assertIn(("isildur", 120, 340), other.travel_observations)
         self.now += 600
         other = self.make_bot()
         other.restore_search()
         self.assertEqual(other.empty, {})
         self.assertEqual(other.travel_observations, {})
+
+    def test_fresh_home_origin_invalidates_stale_search_data_without_resetting_dispatch(self):
+        s.write_json("plan.json", {**PLAN, "session_id": "move"})
+        self.bot.reload()
+        self.bot.restore_search()
+        self.assertEqual(self.commit(), "pending")
+        durable_journal = self.journal()
+        self.bot.empty_search_scopes[((1059, 1217), 40)] = self.now
+        self.bot.travel_observations["isildur", 120, 340] = (90, self.now)
+        self.bot.save_search()
+
+        restarted = self.make_bot()
+        restarted.home_coordinates = None
+        restarted.restore_search()
+        self.assertEqual(restarted.travel_observations, {})
+
+        restarted.home_coordinates = (1059, 1217)
+        restarted.restore_search()
+        self.assertTrue(restarted.same_scope_was_empty((1059, 1217), 40))
+        self.assertIn(("isildur", 120, 340), restarted.travel_observations)
+        restarted.go_anchor = lambda anchor: anchor == "home"
+        self.reader.panel = lambda frame: frame
+
+        def open_shire_search(upper_bound):
+            restarted.last_im = (40, (564, 938), None, None)
+            return 40
+
+        restarted.open_search = open_shire_search
+        self.assertEqual(restarted.open_home_search(40), 40)
+        self.assertFalse(restarted.empty_search_scopes)
+        self.assertFalse(restarted.travel_observations)
+        self.assertEqual(self.journal(), durable_journal)
+
+    def test_new_dispatch_waits_for_a_verified_home_origin(self):
+        self.bot.home_coordinates = None
+        self.bot.open_home_search = lambda upper_bound: None
+        self.bot.candidates = lambda rules: self.fail("A fresh search needs a verified home")
+        self.bot.nap_until_work = lambda seconds: None
+        self.bot.cycle()
+        self.assertEqual(self.bot.state, "home search origin could not be verified")
+        self.assertEqual(self.device.taps, [])
 
     def test_runner_lock_is_exclusive_across_processes(self):
         lock = s.P("runner.lock")

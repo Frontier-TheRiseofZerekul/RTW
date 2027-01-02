@@ -931,6 +931,7 @@ class Sweeper:
         self.report_checks_without_match = 0
         self.outbound_report_fallback = None
         self.next_loss_review = 0
+        self.loss_blocked_commanders = set()
         self.next_pending_maintenance = 0
         self.report_dwell_ms = deque(maxlen=256)
         self.report_open_to_exit_ms = deque(maxlen=256)
@@ -941,6 +942,7 @@ class Sweeper:
         self.maintenance_dwell_ms = deque(maxlen=256)
         self.travel_observations = {}
         self.cache_key = None
+        self.home_coordinates = None
         self.search_result = None
         self.search_probe_reason = ""
         self.search_targets = OrderedDict()
@@ -1376,6 +1378,22 @@ class Sweeper:
         adjusted = self.wait_for(lambda frame: self.r.screen(frame) == "search" and self.r.panel(frame)[0] is not None)
         return self.r.panel(adjusted)[0] if adjusted is not None else None
 
+    def open_home_search(self, upper_bound):
+        """Read the search origin after the Castle shortcut has opened our own settlement."""
+        if not self.go_anchor("home"):
+            return None
+        level = self.open_search(upper_bound)
+        if level is None:
+            return None
+        _, origin, _, _ = self.r.panel(self.last_im)
+        if origin is None:
+            return None
+        if origin != self.home_coordinates:
+            self.home_coordinates = origin
+            self.anchor, self.top_seen = None, 0
+            self.restore_search()
+        return level
+
     def probe(self, a, top):
         """Search once at a verified upper bound. No smaller query can add results."""
         self.search_result = None
@@ -1392,6 +1410,8 @@ class Sweeper:
                 lv = self.open_search(top)
             else:
                 return None
+        elif a == "home":
+            lv = self.open_home_search(top)
         else:
             if not self.go_anchor(a):
                 return None
@@ -1657,7 +1677,8 @@ class Sweeper:
 
     def restore_search(self):
         session_id = self.plan.get("session_id")
-        key = [session_id, self.binding]
+        home = list(self.home_coordinates) if self.home_coordinates is not None else None
+        key = [session_id, self.binding, home]
         if key == self.cache_key:
             return
         self.cache_key = key
@@ -1666,7 +1687,7 @@ class Sweeper:
         self.travel_observations.clear()
         self.search_targets.clear()
         cache = read_object(P("search_cache.json"), {})
-        if session_id and cache.get("key") == key:
+        if session_id and home is not None and cache.get("key") == key:
             for anchor, level, seen in cache.get("empty", []):
                 if self.now() - seen < self.cfg["empty_spot_retry_minutes"] * 60:
                     self.empty[anchor, level] = seen
@@ -1678,7 +1699,7 @@ class Sweeper:
                     self.travel_observations[name, x, y] = seconds, seen
 
     def save_search(self):
-        if not self.plan.get("session_id"):
+        if not self.plan.get("session_id") or self.home_coordinates is None:
             return
         observed = sorted(self.empty.items(), key=lambda entry: entry[1])[-128:]
         travel = sorted(self.travel_observations.items(), key=lambda entry: entry[1][1])[-128:]
@@ -1774,6 +1795,7 @@ class Sweeper:
     def try_send(self, mob):
         """Mob card is open. Returns sent, range (out of reach), busy (nobody free), skip (not for
         whoever is free), far or error."""
+        self.loss_blocked_commanders.clear()
         if not available_commands(self.concurrency(), self.journal["marches"], self.journal["pending"]):
             return "pending"
         if occupied(self.journal["marches"], coordinates=mob[1]):
@@ -1812,6 +1834,8 @@ class Sweeper:
                 checked.add(name)
                 rule, why = self.check_row(row, mob)
                 if rule is None:
+                    if why == "previous battle losses awaiting verification":
+                        self.loss_blocked_commanders.add(name)
                     if name in included:
                         self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
@@ -1867,6 +1891,8 @@ class Sweeper:
             self.leave_known_screen(im)
             if blocked:
                 return "unreadable"
+            if self.loss_blocked_commanders and not out_of_range and not far and not unsuited:
+                return "needs_loss_review"
             return "range" if out_of_range else "far" if far else "skip" if unsuited else "busy"
         name, secs, who, _ = best
         # select it again and confirm the highlighted army is the intended one before sending
@@ -2156,11 +2182,12 @@ class Sweeper:
         self.save_journal(self.journal["pending"], receipts, sessions)
         return True
 
-    def review_deferred_losses(self):
+    def review_deferred_losses(self, commanders=None):
         if self.now() < self.next_loss_review:
             return False
         target = next((battle for battle in reversed(self.journal["receipts"])
-                       if battle.get("loss_review_pending") and battle["binding"] == self.binding), None)
+                       if battle.get("loss_review_pending") and battle["binding"] == self.binding
+                       and (commanders is None or normalized(battle["commander"]) in commanders)), None)
         if target is None:
             return False
         self.next_loss_review = self.now() + 30
@@ -2470,11 +2497,11 @@ class Sweeper:
         if now < due:
             return False
         key = order["attempted_at"]
+        _, misses = self.report_waits.get(key, (0, 0))
         self.log(f"Checking the due battle report for {order['commander']}")
-        if self.check_reports(order, quick=quick):
+        if self.check_reports(order, quick=quick and misses < 2):
             self.report_waits.pop(key, None)
             return True
-        _, misses = self.report_waits.get(key, (0, 0))
         delay = (15, 30, 60, 90)[min(misses, 3)]
         eta = order.get("eta_at", order["attempted_at"] + order["march_seconds"])
         if now > eta + 120:
@@ -2570,6 +2597,12 @@ class Sweeper:
         if not self.once and not marches and self.loss_review_blocks_roster() and self.review_deferred_losses():
             self.report("deferred battle losses verified")
             return
+        if self.home_coordinates is None:
+            with self.watch_screen("home search origin", 14):
+                if self.open_home_search(max(rule["max_level"] for rule in rules)) is None:
+                    self.report("home search origin could not be verified")
+                    self.nap_until_work(15)
+                    return
         self.report("looking for a mob")
         for mob in self.candidates(rules):
             if self.scheduled_work_due():
@@ -2587,8 +2620,8 @@ class Sweeper:
                 return
             if self.stop_now():
                 return
-            if outcome == "busy" and not self.once:
-                if not self.loss_review_blocks_roster() or not self.review_deferred_losses():
+            if outcome in ("busy", "needs_loss_review") and not self.once:
+                if outcome != "needs_loss_review" or not self.review_deferred_losses(self.loss_blocked_commanders):
                     self.hold(mob)
                 return
             self.used[mob[1]] = self.now() + {"range": 7200, "far": 3600, "skip": 120}.get(outcome, 60)
