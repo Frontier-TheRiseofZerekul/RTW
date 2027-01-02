@@ -94,6 +94,28 @@ class MaintenanceReplay(unittest.TestCase):
         self.assertTrue(self.driver.resume_from_conscript_exit("exit"))
         self.bot.tap.assert_not_called()
 
+    def test_open_conscript_draft_only_uses_back_and_exact_discard_controls(self):
+        modal = [("Tip", 728, 243), ("There are units about to be conscripted, exit", 722, 386),
+                 ("anyway?", 729, 420), ("Cancel", 595, 573), ("OK", 861, 573)]
+        labels = {("draft", "^Conscript$"): (280, 57), ("barracks", "^Barracks$"): (280, 57),
+                  ("city", "^Main Hall$"): (750, 226)}
+        self.scene("draft")
+        self.reader.read.side_effect = lambda frame, *_: modal if frame == "exit" else []
+        self.reader.find_text.side_effect = lambda frame, label, _: labels.get((frame, label))
+        actions = {("draft", self.driver.back): "exit", ("exit", (861, 573)): "barracks",
+                   ("barracks", self.driver.back): "city", ("city", self.driver.back): "map"}
+        self.bot.tap.side_effect = lambda point, *, verified_frame: self.scene(actions[(verified_frame, point)])
+        self.bot.wait_for_search_surface.side_effect = lambda: self.bot.last_im if self.bot.last_im == "map" else None
+        self.bot.maintenance = Mock(pending={"kind": "training"})
+        self.assertFalse(self.driver.resume_from_conscript_exit("draft"))
+        self.bot.tap.assert_not_called()
+
+        self.bot.maintenance = self.flow
+        self.assertTrue(self.driver.resume_from_conscript_exit("draft"))
+        self.assertEqual([call.kwargs["verified_frame"] for call in self.bot.tap.call_args_list],
+                         ["draft", "exit", "barracks", "city"])
+        self.assertEqual(self.bot.last_im, "map")
+
     def test_scoped_treatment_quote_rejects_an_ambiguous_digit_separator(self):
         reader = Reader.__new__(Reader)
         reader.read = Mock(return_value=[("Treat", 1156, 744), ("2.292/2.1m", 1080, 643),

@@ -268,8 +268,10 @@ class GameMaintenance:
         return self.bot.wait_for(lambda im: self.title(im, "Barracks"), limit=5)
 
     def resume_from_conscript_exit(self, frame):
-        if self.conscript_exit_button(frame) is None:
+        if not self.title(frame, "Conscript") and self.conscript_exit_button(frame) is None:
             return True
+        if self.bot.maintenance.pending is not None:
+            return False
         self.opened = "Conscript"
         return self.return_to_sweep(self.bot.action_allowed)
 

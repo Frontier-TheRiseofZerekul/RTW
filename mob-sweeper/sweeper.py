@@ -2062,6 +2062,20 @@ class Sweeper:
                     return ready
                 break
             else:
+                driver = self.maintenance_driver
+                resume = getattr(driver, "resume_from_conscript_exit", None)
+                if (resume is not None and self.is_current_frame(im)
+                        and self.journal["pending"] is None and self.maintenance.pending is None):
+                    with self.watch_screen("recover open Conscript draft", 24):
+                        restored = resume(im)
+                        frame = self.last_im
+                        if (restored and frame is not im and self.is_current_frame(frame)
+                                and self.search_scene(frame) == "map" and not self.r.army_order_footer_visible(frame)):
+                            self.observe_scene(frame, "map")
+                            self.stuck = 0
+                            return frame
+                        if frame is not im:
+                            break
                 txt = self.r.read(im)
                 allt = " ".join(t for t, _, _ in txt).lower()
                 if re.search(r"network|connection|disconnected|reconnect", allt):
