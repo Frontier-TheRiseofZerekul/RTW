@@ -45,7 +45,7 @@ def unique(rows):
 
 
 def troop_label(text):
-    text = re.sub(r"^(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*(?=[A-ZÀ-Ö])", "", text.strip())
+    text = re.sub(r"^(?:IL\s+|(?:IV|III|II|I|[ⅠⅡⅢⅣ])\s*)(?=[A-ZÀ-Ö])", "", text.strip())
     return troop_key(text) if re.fullmatch(r"[\w'’ -]+(?:\.{3}|…)?", text) and any(c.isalpha() for c in text) else None
 
 

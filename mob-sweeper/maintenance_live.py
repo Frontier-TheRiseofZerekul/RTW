@@ -242,7 +242,9 @@ class GameMaintenance:
 
     def scan_treatment(self, frame, *, draft, complete, desired=None):
         seen = {}
-        for page in range(5):
+        visited_pages = set()
+        toward_bottom = True
+        for page in range(6):
             rows = self.read_treatment_rows(frame, draft=draft)
             if not rows:
                 return None
@@ -257,14 +259,23 @@ class GameMaintenance:
             seen.update(rows)
             if complete(seen):
                 return frame, seen
-            if page == 4 or not self.title(frame, "Apothecary"):
+            if page == 5 or not self.title(frame, "Apothecary"):
                 return None
-            keys = rows.keys()
-            self.bot.swipe((.54, .64), (.54, .36), 350)
-            frame = self.bot.wait_for(lambda im: (changed := self.read_treatment_rows(im, draft=draft))
-                                      and keys != changed.keys(), limit=3)
-            if frame is None:
-                return None
+            signature = tuple(rows)
+            if signature in visited_pages:
+                if not toward_bottom:
+                    return None
+                # The client can start partway down the list or bounce at the
+                # bottom. Inspect the earlier rows once before declaring a gap.
+                toward_bottom = False
+                visited_pages.clear()
+            visited_pages.add(signature)
+            start, end = (.64, .36) if toward_bottom else (.36, .64)
+            self.bot.swipe((.54, start), (.54, end), 350)
+            changed = self.bot.wait_for(
+                lambda im: (observed := self.read_treatment_rows(im, draft=draft))
+                and tuple(observed) != signature, limit=2.5)
+            frame = changed if changed is not None else self.frame()
         return None
 
     def open_speedup(self, frame):

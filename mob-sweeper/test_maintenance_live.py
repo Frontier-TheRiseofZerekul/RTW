@@ -186,6 +186,30 @@ class MaintenanceReplay(unittest.TestCase):
         self.bot.tap.assert_called_once_with((820, 740))
         self.bot.swipe.assert_called_once()
 
+    def test_heal_scan_reverses_once_at_repeated_bottom_and_does_not_double_count_knight(self):
+        self.scene("middle")
+        self.driver.title = Mock(return_value=True)
+        guard = [("Treat wounded soldiers 2/2", 971, 136), ("III Guard of...", 668, 181)]
+        shared = [("Treat wounded soldiers 48/48", 985, 247), ("III Guardian", 659, 293),
+                  ("Treat wounded soldiers 49/49", 985, 359), ("III Herald", 644, 404)]
+        end = [("Treat wounded soldiers 2/2", 971, 471), ("III Dúnedain", 660, 516)]
+        knight = [("Treat wounded soldiers 9/9", 971, 543), ("IL Knight", 643, 583)]
+        earlier = [("Treat wounded soldiers 9/9", 972, 100), ("Militia", 650, 146)]
+        self.reader.read.side_effect = lambda frame, *box: {
+            "middle": guard + shared + end,
+            "bottom": shared + end + knight,
+            "bounce": guard + shared + end + knight,
+            "earlier": earlier + guard[1:] + shared + end,
+        }[frame]
+        screens = iter(("bottom", "bounce", "bottom", "earlier"))
+        self.bot.swipe.side_effect = lambda *_: self.scene(next(screens))
+        result = self.driver.scan_treatment("middle", draft=True,
+                                             complete=lambda rows: sum(total for _, total in rows.values()) == 119)
+        self.assertIsNotNone(result)
+        self.assertEqual(result[1]["knight"], (9, 9))
+        self.assertNotIn("l knight", result[1])
+        self.assertEqual(self.bot.swipe.call_args.args, ((.54, .36), (.54, .64), 350))
+
     def test_zero_occupancy_defers_even_when_empty_message_is_covered(self):
         self.simulate_heal("receipt", occupancy=0)
         reason = self.flow.step("heal", self.plan, "rev", self.driver, lambda: None)
