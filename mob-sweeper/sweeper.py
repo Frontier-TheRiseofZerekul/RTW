@@ -3576,7 +3576,7 @@ class Sweeper:
         def in_scope(point):
             return point is not None and (point[0] - home[0]) ** 2 + (point[1] - home[1]) ** 2 <= radius ** 2
 
-        if not in_scope(origin) and self.accept_fort_sweep_panel(frame):
+        if self.accept_fort_sweep_panel(frame):
             self.home_coordinates = home
             return panel
         if reanchor and actual_level is not None and origin is not None and not in_scope(origin):
@@ -3866,7 +3866,7 @@ class Sweeper:
             self.sweep_fort_base = base
             self.anchor, self.top_seen, self.workflow_search_result = None, 0, None
 
-    def ready_fort_sweep_bases(self):
+    def ready_fort_sweep_bases(self, *, include_deferred=False):
         settings = self.plan.get("forts", {})
         if self.local_home is None or not settings.get("enabled"):
             return []
@@ -3877,7 +3877,7 @@ class Sweeper:
                  if not roster_status(self.plan, reserved, name)
                  and not occupied(self.journal["marches"], commander=name)
                  and tuple(order["destination"]) not in excluded
-                 and self.monotonic() >= self.fort_search_retry.get(tuple(order["destination"]), 0)}
+                 and (include_deferred or self.monotonic() >= self.fort_search_retry.get(tuple(order["destination"]), 0))}
         return [base for base in preferred if base in bases] + sorted(bases - set(preferred))
 
     def accept_fort_sweep_panel(self, frame, *, bases=None):
@@ -3888,6 +3888,8 @@ class Sweeper:
         level, origin, _, _ = self.r.panel(frame)
         if level is None or origin not in (self.ready_fort_sweep_bases() if bases is None else bases):
             return False
+        if self.sweep_fort_base != origin:
+            self.annotate_decision_frame(frame, "stationed_fort_search", base=origin, level=level)
         self.set_sweep_fort_base(origin)
         return True
 
@@ -3916,15 +3918,16 @@ class Sweeper:
             frame = self.last_im if self.has_fresh_frame() else self.shot()
             if self.accept_fort_sweep_panel(frame, bases=bases):
                 return
-            base = bases[0]
-            try:
-                with self.watch_screen("resume stationed fort search", 18):
-                    if self.open_stationed_fort_search(base, upper, frame):
-                        return
-            except ScreenStalled as error:
-                self.log(str(error))
-            self.fort_search_retry[base] = self.monotonic() + SEARCH_RETRY_SECONDS
-            self.log(f"Fort {base}: exact native search could not be opened; trying other bases")
+            if self.maintenance.pending is None:
+                base = bases[0]
+                try:
+                    with self.watch_screen("resume stationed fort search", 18):
+                        if self.open_stationed_fort_search(base, upper, frame):
+                            return
+                except ScreenStalled as error:
+                    self.log(str(error))
+                self.fort_search_retry[base] = self.monotonic() + SEARCH_RETRY_SECONDS
+                self.log(f"Fort {base}: exact native search could not be opened; trying other bases")
         self.set_sweep_fort_base(None)
 
     def sweep_order_matches_base(self, order, settlement):
@@ -5696,7 +5699,9 @@ class Sweeper:
             if name in seen or order["binding"] != self.binding:
                 continue
             seen.add(name)
+            station = self.fort_transfers.station(name)
             if (name in outbound or order.get("session_id") != session
+                    or (station is not None and order.get("fort_station_id") != station["id"])
                     or roster_status(self.plan, reserved, name)):
                 continue
             returned = order.get("reported_at", order.get("report_checked_at"))
@@ -6286,10 +6291,14 @@ class Sweeper:
         return self.has_fresh_frame() and any(
             self.check_due_report(order, quick=quick, observe_only=True, focus_due=focus_due) for order in orders)
 
+    def fort_receipt_due(self):
+        due = self.fort_transfers.next_due()
+        return due is not None and due <= self.now()
+
     def scheduled_work_due(self):
-        return self.has_fresh_frame() and any(
+        return self.fort_receipt_due() or (self.has_fresh_frame() and any(
             self.observed_return(self.last_im, march) or self.report_return_shortcut(self.last_im, march) is not None
-            for march in self.journal["marches"])
+            for march in self.journal["marches"]))
 
     def idle_maintenance(self, *, only=None):
         """Use a verified pause in sweeping without taking over a fresh report window."""
@@ -6812,6 +6821,8 @@ class Sweeper:
                     if any(other != proof for other in duplicates):
                         conflicts[proof.commander] = [item.state for item in (proof, *duplicates)]
                     elif self.fort_transfers.observe(proof, self.now(), 1.5, frame_id=frame_id):
+                        if proof.state == "stationed":
+                            self.fort_search_retry.pop(proof.destination, None)
                         receipts.append({"commander": proof.commander, "state": proof.state, "origin": proof.origin,
                                          "destination": proof.destination, "remaining_seconds": proof.remaining_seconds,
                                          "evidence": proof.evidence})
@@ -6828,7 +6839,10 @@ class Sweeper:
                if value is not None]
         if due:
             seconds = min(seconds, max(0, min(due) - self.now()))
-        seconds = min(seconds, max(0, self.workflow_check_at() - self.monotonic()))
+        now = self.monotonic()
+        retry_at = min((self.fort_search_retry[base] for base in self.ready_fort_sweep_bases(include_deferred=True)
+                        if self.fort_search_retry.get(base, 0) > now), default=float("inf"))
+        seconds = min(seconds, retry_at - now, max(0, self.workflow_check_at() - now))
         return self.nap(seconds)
 
     def workflow_check_at(self):
@@ -6945,7 +6959,8 @@ class Sweeper:
                 self.report("battle verified")
                 return
             must_wait = not self.can_inspect_sweeps() or self.once
-        self.observe_fort_transfer_receipts(self.last_im)
+        frame = self.shot() if self.fort_receipt_due() and not self.has_fresh_frame() else self.last_im
+        self.observe_fort_transfer_receipts(frame)
         if self.observe_unqualified_recall_offer():
             return
         recall = self.plan.get("recall_speedups", {})
@@ -7171,7 +7186,7 @@ class Sweeper:
         while (remaining := retry_at - self.monotonic()) > 0:
             if self.nap_until_work(remaining):
                 return
-            if self.monotonic() >= retry_at:
+            if self.monotonic() >= retry_at or self.fort_receipt_due() or self.ready_fort_sweep_bases():
                 return
             now = self.now()
             if self.next_maintenance_check is not None and now >= self.next_maintenance_check:
@@ -7197,7 +7212,16 @@ class Sweeper:
                    if normalized(observation["commander"]) == normalized(pending["commander"])
                    and observation["coordinates"] == pending["coordinates"]
                    and 0 < observation["remaining_seconds"] <= pending["march_seconds"] + 10]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) != 1:
+            return None
+        if not pending.get("fort_station_id"):
+            return matches[0]
+        read_route = getattr(self.r, "focused_march_route", None)
+        route = read_route(im) if read_route else None
+        if (not route or normalized(route["commander"]) != normalized(pending["commander"])
+                or route["source"] != pending["home"] or route["destination"] != pending["coordinates"]):
+            return None
+        return {**matches[0], "verified_departure_base": route["source"]}
 
     def confirm_active_march(self, pending):
         """Release a pending slot only after the exact movement is positively identified."""
@@ -7344,6 +7368,12 @@ class Sweeper:
         self.action_allowed()
         now = self.now()
         march = {**pending, "eta_at": now + observation["remaining_seconds"]}
+        if pending.get("fort_station_id"):
+            march.update(verified_departure_base=observation["verified_departure_base"],
+                         departure_frame_id=self.trace_epoch + self.capture_count)
+            self.annotate_decision_frame(frame, "fort_sweep_departure", keep_for_phase=True,
+                                         commander=pending["commander"], base=march["verified_departure_base"],
+                                         destination=pending["coordinates"], fort_station_id=pending["fort_station_id"])
         read_badge = getattr(self.r, "report_badge", None)
         if march.get("report_badge_before") is None and read_badge:
             badge = read_badge(frame)
@@ -7835,6 +7865,11 @@ class Sweeper:
         self.local_home = home
         upper = max(rule["max_level"] for rule in self.rules())
         try:
+            if self.ready_fort_sweep_bases():
+                self.choose_sweep_base(upper)
+                if self.sweep_fort_base is not None:
+                    self.home_coordinates = home
+                    return self.run_continuous()
             with self.watch_screen("local Mobs search startup", 16):
                 opened = self.open_local_search(upper, home=home, owner=owner, reanchor=True)
         except (ScreenStalled, WorkflowRecheck) as error:

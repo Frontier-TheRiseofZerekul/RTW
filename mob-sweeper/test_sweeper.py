@@ -767,6 +767,81 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(s.occupied(self.journal()["marches"], coordinates=target))
         self.assertEqual(self.device.taps, [])
 
+    def test_due_fort_arrival_yields_an_empty_search_for_one_fresh_receipt(self):
+        self.setup_fort_sweep()
+        arrival = self.station_for_sweep(arrival=False)
+        self.now += 87
+        self.bot.last_game_input = self.now
+        self.bot.refresh_stalled_workflow = Mock(return_value=False)
+        naps = 0
+        nap = self.bot.nap_until_work
+
+        def advance(seconds):
+            nonlocal naps
+            naps += 1
+            self.assertEqual(naps, 1, "a due fort must yield to the scheduler")
+            return nap(seconds)
+
+        self.bot.nap_until_work = advance
+        self.bot.wait_after_search(20)
+        self.assertEqual(self.now, TIME + 90)
+        self.assertEqual(self.bot.fort_transfers.active()[0]["id"], arrival)
+        self.assertTrue(self.bot.scheduled_work_due())
+
+    def test_fort_outbound_confirmation_requires_the_native_route_from_the_garrison(self):
+        self.setup_fort_sweep()
+        station = self.station_for_sweep()
+        fort = (501, 1013)
+        self.now += 1
+        order = {"commander": "Isildur", "attempted_at": self.now - 1, "home": list(fort),
+                 "settlement": list(FIXTURE_HOME), "fort_station_id": station, "coordinates": [506, 1014],
+                 "binding": self.bot.binding, "session_id": "fort", "march_seconds": 60}
+        self.bot.save_journal(order, [], marches=[])
+        self.device.frame = "map"
+        frame = self.bot.shot()
+        self.reader.observed_sweeping_marches = Mock(return_value=(
+            {"commander": "Isildur", "coordinates": [506, 1014], "remaining_seconds": 59},))
+        self.reader.focused_march_route = Mock()
+        for source in (None, list(FIXTURE_HOME), [502, 1013]):
+            with self.subTest(source=source):
+                self.reader.focused_march_route.return_value = ({"commander": "Isildur", "source": source,
+                                                                 "destination": [506, 1014]} if source else None)
+                self.assertFalse(self.bot.confirm_active_march(order))
+                self.assertEqual(self.journal()["pending"], order)
+        self.reader.focused_march_route.return_value = {
+            "commander": "Isildur", "source": list(fort), "destination": [506, 1014]}
+        self.assertTrue(self.bot.confirm_active_march(order))
+        self.assertIsNone(self.journal()["pending"])
+        self.assertEqual(self.journal()["marches"][0]["verified_departure_base"], list(fort))
+        self.assertEqual(self.device.taps, [])
+        self.assertTrue(self.bot.is_current_frame(frame))
+
+    def test_blank_march_rail_cannot_accept_arrival_or_reissue_the_same_fort_move(self):
+        from forts import Fort, FortMoveQuote, Transfer, TransferObservation
+
+        self.setup_fort_sweep()
+        fort = (501, 1013)
+        station = self.station_for_sweep()
+        self.bot = self.make_bot()
+        ledger = self.bot.fort_transfers
+        binding, revision = tuple(self.bot.binding), self.bot.revision
+        self.device.frame = "map"
+        self.reader.march_rail = Mock(return_value=())
+        self.bot.shot()
+        self.now += 1
+        attempted = Transfer("Isildur", FIXTURE_HOME, fort, revision, binding)
+        self.assertIsNone(ledger.begin(attempted, Fort(fort, "owned", 1, self.now, revision, binding),
+                                       FortMoveQuote(s.FORT_MOVE_CONFIRM, 90, 20, 150), "fort", self.now))
+        self.assertEqual(ledger.station("Isildur")["id"], station)
+        other = self.station_for_sweep("Balin", base=(502, 1014), arrival=False)
+        self.now += 1
+        blank_rail = TransferObservation("Balin", FIXTURE_HOME, (502, 1014), "stationed",
+                                         None, self.now, binding, "empty march rail")
+        self.assertFalse(ledger.observe(blank_rail, self.now, 2))
+        self.assertIsNone(ledger.station("Balin"))
+        self.assertEqual(ledger.active()[0]["id"], other)
+        self.assertEqual(self.device.taps, [])
+
     def test_final_fort_move_refuses_stale_or_wrong_identity_and_keeps_ambiguous_submission_local(self):
         from dataclasses import replace
         from forts import Fort, FortMoveOrigin, FortMoveQuote
