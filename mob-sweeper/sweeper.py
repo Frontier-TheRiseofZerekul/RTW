@@ -338,6 +338,12 @@ class Reader:
             return ("mob", candidate[1]) if candidate is not None else ("unresolved", None)
         return "neutral", None
 
+    def centered_settlement_owner(self, im, owner):
+        """Match the exact settlement label over the center of the world map."""
+        labels = self.read(im, 620, 154, 1000, 230)
+        expected = owner.strip().casefold()
+        return bool(expected) and sum(text.strip().casefold() == expected for text, _, _ in labels) == 1
+
     def find_text(self, im, pattern, box=(18, 23, 1438, 819)):
         """Position of the first text matching the pattern, or None."""
         for t, x, y in self.read(im, *box):
@@ -1089,6 +1095,7 @@ class Sweeper:
         self.cache_key = None
         self.home_coordinates = None
         self.home_search_issue = None
+        self.local_search_issue = None
         self.search_result = None
         self.search_probe_reason = ""
         self.search_probe_empty = False
@@ -1605,7 +1612,7 @@ class Sweeper:
     def selected_settlement(self, frame):
         return self.r.screen(frame) == "map" and self.r.map_selection(frame)[0] == "settlement"
 
-    def open_search(self, requested=None, *, frame=None, expected_origin=None):
+    def open_search_panel(self, frame=None):
         def mob_tab(im):
             return self.r.find_text(im, r"^Mobs$", (70, 23, 315, 200))
 
@@ -1621,12 +1628,45 @@ class Sweeper:
             if self.wait_for(mob_tab, limit=3) is None:
                 return None
         self.tap(MOBS)
-        im = self.wait_for_screen("search")
+        return self.wait_for_screen("search")
+
+    def open_search(self, requested=None, *, frame=None, expected_origin=None):
+        im = self.open_search_panel(frame)
         if im is None:
             return None
         if expected_origin is not None and self.r.panel(im)[1] != expected_origin:
             return None
         return self.set_search_level(im, requested)
+
+    def open_local_search(self, level, *, home, origins, owner, known_land=()):
+        """Admit a visible local search without using its origin as a settlement identity."""
+        self.local_search_issue = None
+        frame = self.last_im if self.frame_current else self.shot()
+        scene = self.search_scene(frame)
+        if scene == "map":
+            selection, coordinates = self.r.map_selection(frame)
+            approved_map = ((selection == "settlement" and coordinates == home)
+                            or (selection == "land" and coordinates in known_land)
+                            or (selection == "neutral" and self.r.centered_settlement_owner(frame, owner)))
+            if not approved_map:
+                self.local_search_issue = f"local search startup could not verify the settlement or known land ({selection})"
+                return None
+            frame = self.open_search_panel(frame)
+        elif scene != "search":
+            self.local_search_issue = f"local search startup could not verify the world map or Mobs panel ({scene})"
+            return None
+        if not self.is_current_frame(frame):
+            self.local_search_issue = "local search startup could not verify a fresh Mobs panel"
+            return None
+        panel = self.r.panel(frame)
+        if panel[0] != level or panel[1] not in origins:
+            self.local_search_issue = f"native search shows level {panel[0]} at {panel[1]}, outside the approved local scope"
+            return None
+        if self.home_coordinates != home:
+            self.home_coordinates = home
+            self.anchor, self.top_seen = None, 0
+            self.restore_search()
+        return panel
 
     def set_search_level(self, im, requested):
         level = self.r.panel(im)[0]

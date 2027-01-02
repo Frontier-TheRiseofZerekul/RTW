@@ -559,6 +559,56 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertNotIn("pending", self.journal())
 
+    def test_local_start_keeps_a_verified_open_panel_and_separate_home(self):
+        origins = (FIXTURE_HOME, (320, 485), (326, 491))
+        for origin in origins:
+            with self.subTest(origin=origin):
+                self.bot.home_coordinates = None
+                panel = (40, origin, 2, 4)
+                self.device.frame = panel
+                self.reader.screen = lambda frame: "search"
+                self.reader.panel = lambda frame: frame
+                self.bot.shot()
+                self.bot.open_search_panel = Mock()
+                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, origins=origins,
+                                                           owner="owner"), panel)
+                self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME)
+                self.bot.open_search_panel.assert_not_called()
+                self.assertEqual(self.device.taps, [])
+
+    def test_local_start_opens_search_only_from_verified_map_states(self):
+        land = (320, 485)
+        panel = (40, land, None, None)
+        origins = (FIXTURE_HOME, land)
+        cases = (("neutral", None, True, panel, True), ("land", land, False, panel, True),
+                 ("settlement", FIXTURE_HOME, False, panel, True), ("neutral", None, False, panel, False),
+                 ("land", (322, 485), False, panel, False), ("unresolved", None, False, panel, False),
+                 ("neutral", None, True, (40, (322, 485), None, None), False),
+                 ("neutral", None, True, (35, land, None, None), False))
+        for kind, coordinates, owned, returned, allowed in cases:
+            with self.subTest(kind=kind, coordinates=coordinates, owned=owned, returned=returned):
+                self.bot.home_coordinates = None
+                self.device.taps.clear()
+                self.device.frame = "map"
+                self.reader.screen = lambda frame: "map"
+                self.reader.panel = lambda frame: frame
+                self.reader.map_selection = lambda frame: (kind, coordinates)
+                self.reader.centered_settlement_owner = Mock(return_value=owned)
+                self.bot.shot()
+
+                def open_native(frame):
+                    self.bot.tap(s.SEARCH, verified_frame=frame)
+                    self.device.frame = returned
+                    return self.bot.shot()
+
+                self.bot.open_search_panel = Mock(side_effect=open_native)
+                self.assertEqual(self.bot.open_local_search(40, home=FIXTURE_HOME, origins=origins,
+                                                           owner="owner", known_land=(land,)),
+                                 returned if allowed else None)
+                verified_map = owned or coordinates == FIXTURE_HOME or coordinates == land
+                self.assertEqual(self.device.taps, [s.SEARCH] if verified_map else [])
+                self.assertEqual(self.bot.home_coordinates, FIXTURE_HOME if allowed else None)
+
     def test_open_search_reuses_the_verified_frame_that_reaches_requested_level(self):
         self.reader.find_text = lambda frame, pattern, box: (210, 80)
         self.reader.panel = lambda frame: (
@@ -1630,6 +1680,14 @@ class SweepTests(unittest.TestCase):
 
 
 class OcrTests(unittest.TestCase):
+    def test_centered_settlement_owner_requires_one_exact_visible_label(self):
+        reader = object.__new__(s.Reader)
+        reader.read = Mock(return_value=[("MyTown", 800, 198)])
+        self.assertTrue(reader.centered_settlement_owner(None, "mytown"))
+        self.assertFalse(reader.centered_settlement_owner(None, "town"))
+        reader.read.return_value.append(("MyTown", 790, 210))
+        self.assertFalse(reader.centered_settlement_owner(None, "mytown"))
+
     @unittest.skipUnless(os.getenv("RTW_SHIRE_SWEEP_FIXTURES"), "saved Shire sweep frames were not supplied")
     def test_saved_shire_search_and_both_faded_order_quotes(self):
         root = Path(os.environ["RTW_SHIRE_SWEEP_FIXTURES"])
