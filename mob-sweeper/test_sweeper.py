@@ -1048,6 +1048,45 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.device.taps, [])
         self.assertEqual(self.bot.visible_march_skips, 1)
 
+    def test_shifted_card_matches_occupied_draw_coordinate_and_goes_to_the_next_mob(self):
+        origin, occupied = (573, 922), (572, 921)
+        first, second = (45, origin, 1, 2), (45, origin, 2, 2)
+        self.device.frame = first
+        self.reader.panel = lambda frame: frame
+        self.reader.card = lambda frame: MOB if frame == second else None
+        self.reader.search_focus_ready = lambda frame: True
+        self.reader.shifted_mob_coordinates = lambda frame: occupied if frame == "left-card" else None
+        self.bot.journal["marches"] = [{"binding": self.bot.binding, "commander": "Isildur",
+                                          "coordinates": list(occupied), "engaged_until": self.now + 215}]
+        tap = self.device.tap
+
+        def restore(scope):
+            self.assertEqual(scope, second)
+            self.device.frame = second
+            self.bot.shot()
+            return second
+
+        def update_after_tap(*point):
+            tap(*point)
+            self.device.frame = "left-card" if self.device.frame == first else second
+
+        def wait_for(predicate, limit):
+            frame = self.bot.shot()
+            return frame if predicate(frame) else None
+
+        self.bot.restore_search_index = restore
+        self.device.tap = update_after_tap
+        self.bot.wait_for = wait_for
+        self.assertEqual(list(self.bot.search_candidates("current", first, set())), [MOB])
+        self.assertEqual(self.bot.search_targets.get(first, (None,))[0], occupied)
+        self.assertEqual(self.device.taps, [s.MOB, s.MOB])
+        self.assertEqual(self.bot.occupied_search_skips, 1)
+        self.assertNotIn(first, self.bot.unreadable_search_targets)
+        self.device.frame = first
+        self.bot.shot()
+        self.assertEqual(list(self.bot.search_candidates("current", first, set())), [MOB])
+        self.assertEqual(self.device.taps, [s.MOB, s.MOB, s.MOB])
+
     def test_route_requires_a_spaced_endpoint_rather_than_a_crossing_or_border(self):
         origin = (640, 360)
         point = (origin[0] / 1280, origin[1] / 720)

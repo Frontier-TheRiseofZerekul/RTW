@@ -640,6 +640,18 @@ class Reader:
         name = " ".join(t for t, _, y in txt if 185 < y < 222)
         return int(m.group(1)), (int(c.group(1)), int(c.group(2))), name
 
+    def shifted_mob_coordinates(self, im):
+        """Read the left-shifted mob details next to an open march panel."""
+        tokens = self.read(im, 69, 132, 384, 699)
+        army_rows = [text for text, _, y in tokens if 360 <= y <= 435
+                     and re.fullmatch(r"Number of armies\s+\d+/\d+", text.strip(), re.IGNORECASE)]
+        if len(army_rows) != 1 or not any(355 <= y <= 420 and re.search(r"\bLv\.?\s+\d+\b", text)
+                                        for text, _, y in tokens):
+            return None
+        points = [tuple(map(int, match.groups())) for text, _, y in tokens if 620 <= y <= 685
+                  and (match := re.fullmatch(r"\((\d{1,4})\s*,\s*(\d{1,4})\)", text.strip()))]
+        return points[0] if len(points) == 1 else None
+
     def map_selection(self, im):
         """Identify the selected map object from its labelled actions and detail card."""
         actions = {text.strip() for text, _, _ in self.read(im, 815, 315, 1330, 519)}
@@ -3388,11 +3400,21 @@ class Sweeper:
                 return (None, matches[0], "")
         self.tap(MOB, verified_frame=frame)
         card = None
+        active_destinations = {tuple(march["coordinates"]) for march in tracked}
+        read_shifted = getattr(self.r, "shifted_mob_coordinates", None)
 
         def card_ready(image):
             nonlocal card
             card = self.r.card(image)
-            return card is not None and 1 <= card[0] <= level
+            if card is not None:
+                return 1 <= card[0] <= level
+            if active_destinations and read_shifted is not None:
+                coordinates = read_shifted(image)
+                if coordinates in active_destinations:
+                    self.log(f"Search skipped result {index}/{count}: a tracked army already reserved {coordinates}")
+                    card = (None, coordinates, "")
+                    return True
+            return False
 
         ready = card_ready
         if getattr(self.r, "shared_order_ocr", False):
