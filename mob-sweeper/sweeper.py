@@ -3507,9 +3507,13 @@ class Sweeper:
 
     def scheduled_work_due(self):
         now = self.now()
-        return (any(self.report_due_at(march) <= now for march in self.journal["marches"])
-                or (not self.maintenance_yield and self.next_maintenance_check is not None
-                    and now >= self.next_maintenance_check))
+        read_completion = getattr(self.r, "current_sweep_finished", None)
+        if read_completion and self.is_current_frame(self.last_im) and any(
+                self.report_due_at(march) <= now and read_completion(self.last_im, march)
+                for march in self.journal["marches"]):
+            return True
+        return (not self.maintenance_yield and self.next_maintenance_check is not None
+                and now >= self.next_maintenance_check)
 
     def nap_until_work(self, seconds):
         due = [value for value in (self.next_maintenance_check, self.next_report_at()) if value is not None]
@@ -3933,9 +3937,17 @@ class Sweeper:
     def run_local(self, owner, home):
         self.reload()
         self.action_allowed()
-        if not self.rules() or self.journal["pending"] or self.journal["marches"] or self.maintenance.pending:
-            self.report("local sweep start requires configured commanders and no unresolved actions")
+        if not self.rules() or self.maintenance.pending:
+            self.report("local sweep start requires configured commanders and no unresolved maintenance")
             return 1
+        orders = [order for order in [self.journal["pending"], *self.journal["marches"]] if order]
+        if orders:
+            if any(order["binding"] != self.binding or order.get("session_id") != self.plan.get("session_id")
+                   or order.get("home") != list(home) for order in orders):
+                self.report("existing sweeps do not belong to this settlement and session")
+                return 1
+            self.local_home = self.home_coordinates = home
+            return self.run_continuous()
         upper = max(rule["max_level"] for rule in self.rules())
         with self.watch_screen("local Mobs search startup", 16):
             if self.open_local_search(upper, home=home, owner=owner) is None:
