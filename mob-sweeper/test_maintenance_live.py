@@ -682,6 +682,13 @@ class CapturedGuardianCalibration(unittest.TestCase):
         tokens = actual.read(second_quote, 510, 631, 1225, 776)
         self.assertEqual(training_quote(tokens, second_quote, pt, read_line=actual.read_fixed_line)[0],
                          {"wood": 900, "ore": 1800, "grain": 2000})
+        malformed_ore = [("1.800/2.1m" if 795 <= x <= 920 and 677 <= y <= 720 else text, x, y)
+                         for text, x, y in tokens]
+        self.assertEqual(training_quote(malformed_ore, second_quote, pt, read_line=Mock(return_value="1,800/2.1m"))[0],
+                         {"wood": 900, "ore": 1800, "grain": 2000})
+        self.assertIsNone(training_quote(malformed_ore, second_quote, pt, read_line=Mock(return_value="1,800/21m")))
+        self.assertIsNone(training_quote([*tokens, ("1.801/2.1m", 861, 698)], second_quote, pt,
+                                         read_line=actual.read_fixed_line))
         wrong_icons = second_quote.copy()
         wood = second_quote[298:314, 239:255]
         ore = second_quote[298:314, 337:353]

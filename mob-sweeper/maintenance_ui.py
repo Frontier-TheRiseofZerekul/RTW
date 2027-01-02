@@ -198,7 +198,7 @@ TRAINING_COMPACT_ICONS = {
     "grain": (0x3DF8B8F171C0D48A, (69, 83, 85)),
     "gold": (0xF8E8F4F4F4F4FCF8, (69, 118, 141)),
 }
-TRAINING_QUOTE_SEPARATORS = str.maketrans("", "", " ,.")
+TRAINING_COST_SEPARATORS = str.maketrans("", "", " ,.")
 
 
 def conscript_queue_troop(frame, slot):
@@ -251,15 +251,21 @@ def training_quote(tokens, frame, point, *, read_line=None):
                 or (icon[0] ^ compact_signature).bit_count() <= 6 and max(abs(icon[1] - compact_color)) <= 12):
             return None
         text_in_slot = [text for text, x, y in tokens if left <= x <= right and top <= y <= bottom and "/" in text]
-        values = [result for text in text_in_slot if (result := quote(text)) is not None]
-        value = unique(values)
-        if not values and read_line is not None:
+        if len(text_in_slot) > 1:
+            return None
+        wide = text_in_slot[0] if text_in_slot else ""
+        value = quote(wide)
+        if value is None and read_line is not None:
             # The wide crop can turn a thousands comma into a period. Read that resource's line directly.
             fixed_box = (center[0] + 7, top + 3, right + 20, bottom - 7)
             fixed = read_line(frame, fixed_box, scale=2, minimum_score=.94) or ""
-            if not text_in_slot or (len(text_in_slot) == 1 and text_in_slot[0].translate(TRAINING_QUOTE_SEPARATORS)
-                                    == fixed.translate(TRAINING_QUOTE_SEPARATORS)):
-                value = quote(fixed)
+            if wide:
+                wide_cost, _, wide_balance = wide.partition("/")
+                fixed_cost, _, fixed_balance = fixed.partition("/")
+                if (wide_cost.translate(TRAINING_COST_SEPARATORS) != fixed_cost.translate(TRAINING_COST_SEPARATORS)
+                        or balance_floor(wide_balance.strip()) != balance_floor(fixed_balance.strip())):
+                    return None
+            value = quote(fixed)
         if value is None or (resource == "gold" and value[0] != 0):
             return None
         if value[0]:

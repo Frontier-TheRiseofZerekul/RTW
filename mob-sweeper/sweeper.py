@@ -1102,8 +1102,6 @@ class Reader:
         return {"commander": route["commander"], "coordinates": route["destination"]} if route else None
 
     def focused_march_route(self, im):
-        if self.screen(im) != "map":
-            return None
         card = self.read(im, 1010, 114, 1390, 328)
         names = [self.commander_label(text) for text, x, y in card
                  if 1030 <= x <= 1235 and 136 <= y <= 167
@@ -1115,7 +1113,7 @@ class Reader:
         if len(names) != 1 or len(places) != 2:
             return None
         (x1, y1, source), (x2, y2, destination) = sorted(places)
-        if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination:
+        if x1 > 1190 or x2 < 1230 or abs(y1 - y2) > 8 or source == destination or self.screen(im) != "map":
             return None
         return {"commander": names[0], "source": source, "destination": destination}
 
@@ -1476,6 +1474,7 @@ class Sweeper:
         self.frame_current = False
         self.completion_polls = {}
         self.maintenance_return_windows = {}
+        self.early_return_focus = set()
         self.focused_return_orders = set()
         self.selected_army_frame = None
         self.selected_army_rows = ()
@@ -4042,10 +4041,12 @@ class Sweeper:
         """Locate a current return candidate without moving focus or opening reports."""
         portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
         before, key = order.get("report_badge_before"), order.get("attempted_at")
+        now = self.now()
         if (portrait is None or eta is None or type(before) is not int or key is None
                 or order.get("binding") != self.binding or order.get("report_checked_at") is not None
                 or key in self.focused_return_orders
-                or not eta - 2 <= self.now() <= self.report_watch_until(order) or not self.has_fresh_frame()):
+                or not eta - 2 <= now <= self.report_watch_until(order) or not self.has_fresh_frame()
+                or (now < eta and key in self.early_return_focus)):
             return None
         badge = self.r.report_badge(frame)
         if badge is None or badge <= before or self.search_scene(frame) != "map":
@@ -4057,7 +4058,8 @@ class Sweeper:
         row = self.report_return_shortcut(frame, order)
         if row is None:
             return None
-        self.focused_return_orders.add(order["attempted_at"])
+        focused = self.early_return_focus if self.now() < order["eta_at"] else self.focused_return_orders
+        focused.add(order["attempted_at"])
         try:
             with self.watch_screen("check current sweep return", 6):
                 self.tap(pt(58, row), verified_frame=frame)

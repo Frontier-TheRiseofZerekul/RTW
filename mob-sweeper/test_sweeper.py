@@ -3013,6 +3013,47 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.journal()["pending"], pending)
         self.assertEqual(self.device.taps, [s.SEND])
 
+    def test_early_badge_from_another_battle_allows_one_post_eta_return_check(self):
+        self.assertEqual(self.commit(), "pending")
+        first = {**self.journal()["pending"], "eta_at": TIME + 100,
+                 "report_badge_before": 11, "shortcut_portrait": [0] * 75}
+        second = {**first, "commander": "Balin", "coordinates": [121, 340], "attempted_at": TIME + 1,
+                  "eta_at": TIME + 104, "shortcut_portrait": [100] * 75}
+        self.bot.save_journal(None, [], marches=[first, second])
+        self.reader.report_badge = lambda frame: 12
+        self.reader.matching_return_shortcut = lambda frame, portrait: 445 if portrait == first["shortcut_portrait"] else 525
+        self.reader.current_sweep_finished = lambda frame, order: frame == "first return" and order == first
+        self.bot.check_reports = Mock(return_value=True)
+        original_tap = self.device.tap
+
+        def tap(x, y):
+            original_tap(x, y)
+            if (x, y) == s.pt(58, 445) and self.now >= first["eta_at"]:
+                self.device.frame = "first return"
+
+        self.device.tap = tap
+        self.bot.wait_for = lambda predicate, limit: frame if predicate(frame := self.bot.shot()) else None
+
+        def observe(at):
+            self.now = at
+            self.device.frame = "map"
+            self.bot.shot()
+            return self.bot.check_observed_reports(self.journal()["marches"], quick=True, focus_due=True)
+
+        self.assertFalse(observe(first["eta_at"] - 1))
+        self.assertFalse(observe(first["eta_at"] - .5))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445)])
+        self.bot.check_reports.assert_not_called()
+        self.assertTrue(observe(first["eta_at"] + 2))
+        self.bot.check_reports.assert_called_once()
+        self.assertEqual(self.bot.check_reports.call_args.args[0]["commander"], first["commander"])
+        self.assertFalse(observe(second["eta_at"] - 1))
+        self.assertFalse(observe(second["eta_at"] + 1))
+        self.assertFalse(observe(second["eta_at"] + 2))
+        self.assertFalse(observe(second["eta_at"] + 60))
+        self.assertEqual(self.device.taps, [s.SEND, s.pt(58, 445), s.pt(58, 445), s.pt(58, 525), s.pt(58, 525)])
+        self.bot.check_reports.assert_called_once()
+
     @unittest.skipUnless(os.getenv("RTW_RETURN_SHORTCUT_FIXTURES"), "saved march frames were not supplied")
     def test_saved_balin_portrait_follows_row_change_and_badge_increments(self):
         root = Path(os.environ["RTW_RETURN_SHORTCUT_FIXTURES"])
