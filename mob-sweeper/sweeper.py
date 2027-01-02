@@ -364,9 +364,13 @@ class Reader:
 
     def centered_settlement_owner(self, im, owner):
         """Match the exact settlement label over the center of the world map."""
+        return self.centered_settlement_label(im, owner) is not None
+
+    def centered_settlement_label(self, im, owner):
         labels = self.read(im, 620, 154, 1000, 230)
         expected = owner.strip().casefold()
-        return bool(expected) and sum(text.strip().casefold() == expected for text, _, _ in labels) == 1
+        points = [(x, y) for text, x, y in labels if expected and text.strip().casefold() == expected]
+        return points[0] if len(points) == 1 else None
 
     def find_text(self, im, pattern, box=(18, 23, 1438, 819)):
         """Position of the first text matching the pattern, or None."""
@@ -1734,7 +1738,7 @@ class Sweeper:
             a += [f"{s}{ring}" for s in ("east", "west", "north", "south")]
         return a
 
-    def go_anchor(self, a, *, frame=None):
+    def go_anchor(self, a, *, frame=None, owner=None, expected_home=None):
         im = (frame if frame is not None and self.frame_current and frame is self.last_im
               and self.r.screen(frame) == "map" else self.to_map())
         if im is None:
@@ -1746,12 +1750,24 @@ class Sweeper:
 
             self.tap(ICONS[int(a[4]) - 1])
             return self.wait_for(has_army_card, limit=3) is not None
-        if self.r.map_selection(im)[0] != "settlement":
-            if not self.r.castle_icon(im):
+        selection, coordinates = self.r.map_selection(im)
+        if selection != "settlement":
+            if self.r.castle_icon(im):
+                point = CASTLE
+            elif selection == "neutral" and owner and expected_home and self.r.world_map_menu_visible(im):
+                label = self.r.centered_settlement_label(im, owner)
+                if label is None:
+                    return False
+                point = pt(label[0], label[1] + 210)
+            else:
                 return False
-            self.tap(CASTLE, verified_frame=im)
-            if self.wait_for(self.selected_settlement, limit=4) is None:
+            self.tap(point, verified_frame=im)
+            im = self.wait_for(self.selected_settlement, limit=4)
+            if im is None:
                 return False
+            coordinates = self.r.map_selection(im)[1]
+        if expected_home is not None and coordinates != expected_home:
+            return False
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
             for _ in range(2 * int(a[-1])):
@@ -4084,6 +4100,8 @@ def main(argv=None):
     parser.add_argument("--early-report-badge", action="store_true",
                         help="Supervised trial of an early report check after the unread badge increases")
     parser.add_argument("--plan-file", help="Use a separate plan for an observed heal or casualty recovery")
+    parser.add_argument("--heal-home", nargs=3, metavar=("OWNER", "X", "Y"),
+                        help="Verify this settlement when entering it for --heal-once")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
     modes.add_argument("--watch-status", action="store_true", help="Refresh local status without connecting to the emulator")
     modes.add_argument("--inspect-maintenance", action="store_true", help="Read an open Barracks, Conscript, Apothecary, Treatment Speed+, or Outfit screen without tapping")
@@ -4098,6 +4116,12 @@ def main(argv=None):
         parser.error("--early-report-badge requires --once and RTW_SWEEPER_OBSERVER=1")
     if args.heal_once and os.environ.get("RTW_SWEEPER_OBSERVER") != "1":
         parser.error("--heal-once requires RTW_SWEEPER_OBSERVER=1")
+    heal_home = None
+    if args.heal_home:
+        owner, x, y = args.heal_home
+        if not args.heal_once or not owner.strip() or not all(re.fullmatch(r"[0-9]{1,4}", v) for v in (x, y)):
+            parser.error("--heal-home requires --heal-once and an owner with map coordinates")
+        heal_home = (owner, (int(x), int(y)))
     recovery_targets = []
     if args.recover_casualties:
         if (os.environ.get("RTW_SWEEPER_OBSERVER") != "1" or not args.plan_file
@@ -4199,7 +4223,7 @@ def main(argv=None):
             if args.live_maintenance or args.heal_once:
                 from maintenance_live import GameMaintenance
 
-                bot.maintenance_driver = GameMaintenance(bot, pt, BACK)
+                bot.maintenance_driver = GameMaintenance(bot, pt, BACK, home=heal_home)
             if recovery_targets:
                 return bot.run(lambda: bot.recover_casualties(recovery_targets))
             return bot.run(bot.heal_once if args.heal_once else None)

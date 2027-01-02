@@ -608,6 +608,31 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(self.bot.go_anchor("home", frame=self.bot.shot()))
         self.assertEqual(self.device.taps, [s.CASTLE, s.CASTLE])
 
+    def test_centered_maintenance_home_requires_exact_label_and_selected_coordinates(self):
+        self.reader.screen = lambda frame, **_: "map"
+        self.reader.world_map_menu_visible = lambda frame: True
+        self.reader.castle_icon = lambda frame: False
+        self.reader.centered_settlement_label = lambda frame, owner: (746, 195) if owner == "Home" else None
+        self.reader.map_selection = lambda frame: ("settlement", frame) if isinstance(frame, tuple) else ("neutral", None)
+
+        for owner, destination, eligible in (("Other", FIXTURE_HOME, False),
+                                             ("Home", (570, 933), False),
+                                             ("Home", FIXTURE_HOME, True)):
+            with self.subTest(owner=owner, destination=destination):
+                self.device.frame = "map"
+                self.device.taps.clear()
+                frame = self.bot.shot()
+
+                def wait_for_selection(predicate, limit):
+                    self.device.frame = destination
+                    selected = self.bot.shot()
+                    return selected if predicate(selected) else None
+
+                self.bot.wait_for = wait_for_selection
+                self.assertEqual(self.bot.go_anchor("home", frame=frame, owner=owner,
+                                                    expected_home=FIXTURE_HOME), eligible)
+                self.assertEqual(self.device.taps, [s.pt(746, 405)] if owner == "Home" else [])
+
     def test_home_search_uses_native_search_and_validates_origin_from_land_or_neutral_map(self):
         for state, origin, expected in (
             ("land", FIXTURE_HOME, 40),

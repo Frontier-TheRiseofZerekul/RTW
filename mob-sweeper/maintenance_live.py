@@ -20,11 +20,12 @@ class GameMaintenance:
     one_visit_per_cycle = True
     unreadable_retry_seconds = 120
 
-    def __init__(self, bot, point, back):
+    def __init__(self, bot, point, back, *, home=None):
         self.bot, self.point, self.back = bot, point, back
         self.reader = bot.r
         self.prepared = None
         self.opened = None
+        self.home = home
 
     def text(self, frame, label, box):
         return self.reader.find_text(frame, "^" + label + "$", box)
@@ -55,12 +56,13 @@ class GameMaintenance:
                 return frame
         box = (750, 155, 1160, 250) if label == "Apothecary" else (105, 750, 360, 819)
         if not self.settlement(frame):
-            if not self.bot.go_anchor("home", frame=frame):
+            home = {"owner": self.home[0], "expected_home": self.home[1]} if self.home else {}
+            if not self.bot.go_anchor("home", frame=frame, **home):
                 return None
             enter = self.text(self.bot.last_im, "Enter", (850, 340, 1300, 420))
             if not enter:
                 return None
-            self.bot.tap(self.point(*enter))
+            self.bot.tap(self.point(*enter), verified_frame=self.bot.last_im)
             frame = self.bot.wait_for(lambda im: self.text(im, label, box), limit=5)
             if frame is None:
                 return None
