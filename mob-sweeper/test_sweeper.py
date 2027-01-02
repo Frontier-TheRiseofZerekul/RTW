@@ -206,6 +206,45 @@ class SweepTests(unittest.TestCase):
         self.bot.retain_decision_evidence.assert_called_once_with(
             "training-refused", reason, kind="training", subject="upper_left", pending=None)
 
+    def test_unknown_navigation_uses_only_verified_back_and_stops_at_the_map(self):
+        self.device.frame = "outer"
+        back = (0.04, 0.04)
+        self.reader.visible_back_control = lambda frame: back if frame in ("outer", "middle", "inner") else None
+        self.reader.recovery_header = lambda frame: np.full((24, 96), {
+            "outer": 0, "middle": 70, "inner": 140,
+        }[frame], dtype=np.uint8)
+        next_scene = {"outer": "middle", "middle": "inner", "inner": "map"}
+
+        def tap(x, y):
+            self.assertEqual((x, y), back)
+            self.device.taps.append((x, y))
+            self.device.frame = next_scene[self.device.frame]
+
+        self.device.tap = tap
+        self.assertEqual(self.bot.to_map(), "map")
+        self.assertEqual(self.device.taps, [back, back, back])
+
+    def test_unknown_navigation_does_not_retry_a_loop_or_an_unavailable_back_button(self):
+        self.device.frame = "outer"
+        back = (0.04, 0.04)
+        self.reader.visible_back_control = lambda frame: back if frame in ("outer", "middle") else None
+        self.reader.recovery_header = lambda frame: np.full(
+            (24, 96), 70 if frame == "middle" else 0, dtype=np.uint8)
+
+        def tap(x, y):
+            self.device.taps.append((x, y))
+            self.device.frame = "middle" if self.device.frame == "outer" else "outer"
+
+        self.device.tap = tap
+        self.assertIsNone(self.bot.recover_with_visible_back(self.bot.shot()))
+        self.assertEqual(self.device.taps, [back, back])
+        self.device.frame = "foreign"
+        self.assertIsNone(self.bot.recover_with_visible_back(self.bot.shot()))
+        self.bot.journal["pending"] = {"commander": "Isildur"}
+        self.device.frame = "outer"
+        self.assertIsNone(self.bot.recover_with_visible_back(self.bot.shot()))
+        self.assertEqual(self.device.taps, [back, back])
+
     def test_preview_or_unknown_ack_does_not_count_as_sent(self):
         self.assertEqual(self.commit(), "pending")
         self.assertEqual(self.device.taps, [s.SEND])

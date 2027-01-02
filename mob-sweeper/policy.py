@@ -125,7 +125,7 @@ def check_policy(plan, check_sweep_rule):
     if caps:
         text(plan.get("session_id"), "session_id is required with session caps")
     for key in ("max_stamina", "max_runtime_minutes"):
-        if key in caps:
+        if caps.get(key) is not None:
             integer(caps[key], 0, 1_000_000_000, key)
     stop_on_outcomes = caps.get("stop_on_outcomes", [])
     if not isinstance(stop_on_outcomes, list) or any(outcome not in OUTCOMES for outcome in stop_on_outcomes):

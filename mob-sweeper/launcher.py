@@ -378,6 +378,8 @@ class Form(ttk.Frame):
                 if kind == "commander_limit":
                     widget = ttk.Combobox(self, values=(LIMIT_DEFAULT, LIMIT_UNLIMITED),
                                           textvariable=variable, state="normal")
+                elif kind == "session_limit":
+                    widget = ttk.Combobox(self, values=(LIMIT_UNLIMITED,), textvariable=variable, state="normal")
                 elif choices_for_value is not None:
                     state = "readonly" if kind in ("choice", "known_difficulty", "outcome", "verified_troop", "ratio_basis") else "normal"
                     widget = ttk.Combobox(self, values=["", *choices_for_value], textvariable=variable, state=state)
@@ -467,6 +469,8 @@ class Form(ttk.Frame):
                 variable.set(RATIO_LABELS.get(value, "" if value is None else str(value)))
             elif kind == "commander_limit" and value is None:
                 variable.set(LIMIT_UNLIMITED if key in values else LIMIT_DEFAULT)
+            elif kind == "session_limit" and value is None:
+                variable.set(LIMIT_UNLIMITED)
             else:
                 variable.set("" if value is None else value)
         self.loading = False
@@ -488,6 +492,13 @@ class Form(ttk.Frame):
                 continue
             if kind == "ratio_basis":
                 value = next((basis for basis, label in RATIO_LABELS.items() if label == value), value)
+            if kind == "session_limit":
+                value = value.strip()
+                if value.casefold() == LIMIT_UNLIMITED.casefold():
+                    if key in self.original:
+                        values[key] = None
+                    continue
+                kind = "int"
             if kind == "commander_limit":
                 value = value.strip()
                 if not value or value.casefold() == LIMIT_DEFAULT.casefold():

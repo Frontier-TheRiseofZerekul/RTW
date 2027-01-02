@@ -95,12 +95,48 @@ TROOP_COUNT_MAX_OFFSET, ARMY_READER_BOTTOM = 147, 800
 SWEEP_HEADING_BOX = (880, 35, 1040, 84)
 MOB_CARD_HEADING_BOX = (558, 139, 830, 169)
 INCOMING_MARCH = object()
+BACK_ICON_GOLD_ROWS = (
+    (4, 24), (4, 28), (6, 29), (7, 14), (9, 13), (10, 13), (11, 13), (13, 14),
+)
+BACK_ICON_HOOK_ROWS = (
+    (20, 30), (23, 30), (25, 31), (26, 31), (27, 31), (27, 31), (28, 31),
+    (28, 30), (27, 30), (27, 29), (26, 28), (26, 27),
+)
 
 
 class Reader:
     shared_order_ocr = False
     fast_report_ocr = False
     scene_ocr = None
+
+    @staticmethod
+    def visible_back_control(im):
+        """Recognize the gold hooked Back icon in the game navigation header."""
+        if not isinstance(im, np.ndarray) or im.ndim != 3:
+            return None
+        height, width = im.shape[:2]
+        left, top = round(.015 * width), round(.012 * height)
+        right, bottom = round(.074 * width), round(.075 * height)
+        crop = im[top:bottom, left:right]
+        if not crop.size:
+            return None
+        colors = cv2.cvtColor(cv2.resize(crop, (36, 24), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+        gold = cv2.inRange(colors, (10, 45, 145), (46, 255, 255)) > 0
+        expected = np.zeros_like(gold)
+        for first_row, strokes in ((3, BACK_ICON_GOLD_ROWS), (6, BACK_ICON_HOOK_ROWS)):
+            for y, (start, end) in enumerate(strokes, first_row):
+                expected[y, start:end] = True
+        if np.count_nonzero(gold & expected) < .72 * np.count_nonzero(gold | expected):
+            return None
+        return (left + right) / (2 * width), (top + bottom) / (2 * height)
+
+    @staticmethod
+    def recovery_header(im):
+        """Use the title area away from the Back icon and changing map content."""
+        height, width = im.shape[:2]
+        crop = im[round(.015 * height):round(.14 * height), round(.087 * width):round(.46 * width)]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, (96, 24), interpolation=cv2.INTER_AREA)
 
     def __init__(self, inference_threads=None, fast_scene=True, shared_order_ocr=False, fast_report_ocr=False):
         logging.disable(logging.WARNING)
@@ -1123,9 +1159,38 @@ class Reader:
     @staticmethod
     def commander_label(text):
         label = re.sub(r"^\d{1,2}\s*(?=[^\W\d_])", "", text.strip())
-        if normalized(label) in {"dain lronfoot", "dain iranfoot", "dein iranfoot"}:
+        key = normalized(label)
+        if re.fullmatch(r"aragorn [il]{2}[,.]? king of men", key):
+            return "Aragorn II, King of Men"
+        if key in {"dain lronfoot", "dain iranfoot", "dein iranfoot"}:
             return "Dáin Ironfoot"
         return label
+
+    def army_fight_seconds(self, im, row):
+        """Read the countdown next to the red crossed-swords icon on this army row."""
+        if not isinstance(im, np.ndarray) or not 100 <= row["y"] <= 645:
+            return None
+        y = row["y"] + 140
+        height, width = im.shape[:2]
+        icon = im[int(fy(y - 16) * height):int(fy(y + 16) * height),
+                  int(fx(47) * width):int(fx(91) * width)]
+        if not icon.size:
+            return None
+        red = cv2.inRange(cv2.cvtColor(icon, cv2.COLOR_BGR2HSV), (0, 105, 95), (13, 255, 255))
+        if np.count_nonzero(red) < .18 * red.size:
+            return None
+        tokens = self.read(im, 84, y - 13, 175, y + 13)
+        times = []
+        for text, _, _ in tokens:
+            match = re.fullmatch(r"(?:[×x]\s*[1]?\s*)?0[0D]:([0-5]\d)[:.]([0-5]\d)", text.strip())
+            if match:
+                times.append(60 * int(match[1]) + int(match[2]))
+        return times[0] if len(times) == 1 and 0 < times[0] <= 300 else None
+
+    def tracked_names_at_search_focus(self, im):
+        """Read army-label text immediately above the native target focus."""
+        return {normalized(self.commander_label(text)) for text, x, y in self.read(im, 965, 300, 1085, 396)
+                if abs(x - 1022) <= 38 and 300 <= y <= 388}
 
     def focused_march(self, im):
         """Identify the displayed movement card without relying on a countdown."""
@@ -1550,6 +1615,7 @@ class Sweeper:
         self.search_observed_results = False
         self.search_remaining = None
         self.search_targets = OrderedDict()
+        self.unreadable_search_targets = OrderedDict()
         self.empty_search_scopes = {}
         self.occupied_search_skips = 0
         self.reused_search_skips = 0
@@ -2046,6 +2112,52 @@ class Sweeper:
 
         return self.wait_for(settled, limit=limit)
 
+    def recover_with_visible_back(self, frame):
+        read_back = getattr(self.r, "visible_back_control", None)
+        if (read_back is None or self.journal["pending"] is not None or self.maintenance.pending is not None
+                or not self.is_current_frame(frame)):
+            return None
+        point = read_back(frame)
+        if point is None:
+            return None
+        visited = [self.r.recovery_header(frame)]
+        with self.watch_screen("recover with verified Back", 7,
+                               failed_evidence=("navigation-refused", {})):
+            for _ in range(12):
+                self.tap(point, verified_frame=frame)
+                settled = None
+
+                def progressed(current):
+                    nonlocal settled
+                    if self.r.army_order_footer_visible(current):
+                        return False
+                    scene = self.search_scene(current)
+                    if scene in ("map", "search", "armies", "reports", "other search"):
+                        settled = (scene, None, None)
+                        return True
+                    back = read_back(current)
+                    if back is None:
+                        return False
+                    header = self.r.recovery_header(current)
+                    if np.count_nonzero(cv2.absdiff(header, visited[-1]) > 20) <= 35:
+                        return False
+                    settled = (None, back, header)
+                    return True
+
+                frame = self.wait_for(progressed, limit=5)
+                if not self.is_current_frame(frame) or settled is None:
+                    break
+                scene, point, header = settled
+                if scene is not None:
+                    self.observe_scene(frame, scene)
+                    return frame
+                if any(np.count_nonzero(cv2.absdiff(header, prior) > 20) <= 35 for prior in visited[:-1]):
+                    break
+                visited.append(header)
+                self.watch_phase["deadline"] = self.monotonic() + 7
+            self.retain_decision_evidence("navigation-refused", "verified Back did not reach a new usable screen")
+        return None
+
     def to_map(self):
         for n in range(8):
             current = n == 0 and self.frame_current and self.now() - self.last_frame_at <= 1.5
@@ -2076,6 +2188,18 @@ class Sweeper:
                             return frame
                         if frame is not im:
                             break
+                restored = self.recover_with_visible_back(im)
+                if restored is not None:
+                    if self.search_scene(restored) == "map":
+                        self.stuck = 0
+                        return restored
+                    ready = self.leave_known_screen(restored)
+                    if ready is not None:
+                        self.stuck = 0
+                        return ready
+                    break
+                if self.last_im is not im:
+                    break
                 txt = self.r.read(im)
                 allt = " ".join(t for t, _, _ in txt).lower()
                 if re.search(r"network|connection|disconnected|reconnect", allt):
@@ -2570,6 +2694,16 @@ class Sweeper:
             return None
         if self.visible_march_at_target(frame):
             return INCOMING_MARCH
+        engaged = [march for march in self.journal["marches"]
+                   if march.get("engaged_until", 0) > self.now()]
+        names_at_focus = getattr(self.r, "tracked_names_at_search_focus", None)
+        if engaged and names_at_focus:
+            visible = names_at_focus(frame)
+            matches = [tuple(march["coordinates"]) for march in engaged
+                       if normalized(march["commander"]) in visible]
+            if len(matches) == 1:
+                self.log(f"Search skipped result {index}/{count}: tracked army still fighting at {matches[0]}")
+                return (None, matches[0], "")
         self.tap(MOB, verified_frame=frame)
         card = None
 
@@ -2609,6 +2743,8 @@ class Sweeper:
             previous = self.search_targets.get(observed)
             if previous and self.now() - previous[1] <= 90 and self.search_target_blocked(previous[0]):
                 self.reused_search_skips += 1
+            elif self.now() - self.unreadable_search_targets.get(observed, -float("inf")) <= 45:
+                unreadable_cards = True
             else:
                 with self.watch_screen("search result focus", 15):
                     before_focus = self.previous_input
@@ -2619,6 +2755,11 @@ class Sweeper:
                         candidate = self.open_search_candidate(observed)
                 if candidate is None:
                     unreadable_cards = True
+                    if self.previous_input != before_focus:
+                        self.unreadable_search_targets[observed] = self.now()
+                        self.unreadable_search_targets.move_to_end(observed)
+                        if len(self.unreadable_search_targets) > 128:
+                            self.unreadable_search_targets.popitem(last=False)
             if candidate is INCOMING_MARCH:
                 self.log(f"Search skipped result {index}/{count}: visible march route reaches its tile")
             elif candidate is not None:
@@ -2632,7 +2773,8 @@ class Sweeper:
                 seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
-                if fresh and self.low <= candidate[0] <= level and not self.search_target_blocked(coordinates):
+                if (fresh and candidate[0] is not None and self.low <= candidate[0] <= level
+                        and not self.search_target_blocked(coordinates)):
                     self.anchor = anchor
                     yield candidate
             if self.scheduled_work_due():
@@ -2681,6 +2823,35 @@ class Sweeper:
             self.visible_march_skips += 1
             return True
         return False
+
+    def observe_fighting_armies(self, frame, rows):
+        read_timer = getattr(self.r, "army_fight_seconds", None)
+        if read_timer is None or not self.is_current_frame(frame):
+            return
+        now = self.now()
+        marches = self.journal["marches"]
+        by_name = {normalized(row["name"]): row for row in rows}
+        changed = False
+        updated = []
+        for order in marches:
+            busy_until = order.get("engaged_until", 0)
+            eta = order.get("eta_at")
+            row = by_name.get(normalized(order["commander"]))
+            if (row is not None and order["binding"] == self.binding
+                    and order.get("session_id") == self.plan.get("session_id")
+                    and order.get("report_checked_at") is None and eta is not None
+                    and eta <= now and busy_until <= now <= max(eta, busy_until) + 300
+                    and (seconds := read_timer(frame, row)) is not None):
+                order = {**order, "engaged_until": now + seconds, "engaged_observed_at": now}
+                key = order["attempted_at"]
+                self.early_return_focus.discard(key)
+                self.focused_return_orders.discard(key)
+                self.completion_polls.pop(key, None)
+                self.log(f"{order['commander']} still fighting at {tuple(order['coordinates'])}; next round in {seconds}s")
+                changed = True
+            updated.append(order)
+        if changed:
+            self.save_journal(self.journal["pending"], self.journal["receipts"], marches=updated)
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
@@ -2841,11 +3012,12 @@ class Sweeper:
 
     def cap_reason(self, cost=0):
         caps, session = self.plan.get("caps", {}), self.session()
-        if self.now() - session.get("started_at", self.now()) >= caps.get("max_runtime_minutes", float("inf")) * 60:
+        duration = caps.get("max_runtime_minutes")
+        if duration is not None and self.now() - session.get("started_at", self.now()) >= duration * 60:
             return "session runtime cap"
         stamina = session.get("reserved_stamina", 0)
-        ceiling = caps.get("max_stamina", float("inf"))
-        if stamina >= ceiling or stamina + cost > ceiling:
+        ceiling = caps.get("max_stamina")
+        if ceiling is not None and (stamina >= ceiling or stamina + cost > ceiling):
             return "session stamina cap"
         outcomes = session.get("totals", {}).get("outcomes", {})
         if any(outcomes.get(outcome, 0) for outcome in caps.get("stop_on_outcomes", [])):
@@ -2892,6 +3064,8 @@ class Sweeper:
         if len(matches) != 1:
             return None
         old = matches[0]
+        if old.get("engaged_until", 0) > self.now():
+            return None
         original = self.journal["sessions"].get(old.get("session_id"), {})
         eta, travel = old.get("eta_at"), old.get("march_seconds")
         if old.get("session_id") == session_id:
@@ -3010,6 +3184,7 @@ class Sweeper:
         x, y = mob[1]
         while True:
             rows = self.visible_army_rows(im)
+            self.observe_fighting_armies(im, rows)
             signature = tuple((normalized(row["name"]), row.get("troop_count") is not None) for row in rows)
             clipped_counts = set()
             if signature in seen_pages:
@@ -4274,8 +4449,13 @@ class Sweeper:
         except ScreenStalled:
             return False
 
-    def report_watch_until(self, order):
+    @staticmethod
+    def sweep_completion_eta(order):
         eta = order.get("eta_at")
+        return max(eta, order.get("engaged_until", 0)) if eta is not None else None
+
+    def report_watch_until(self, order):
+        eta = self.sweep_completion_eta(order)
         if eta is None or order.get("home") is None:
             return float("inf")
         return max(eta + REPORT_RETURN_WINDOW, self.maintenance_return_windows.get(order.get("attempted_at"), 0))
@@ -4306,7 +4486,9 @@ class Sweeper:
             return float("inf")
         key = order.get("attempted_at")
         if key is None:
-            return order.get("eta_at", float("inf"))
+            return self.sweep_completion_eta(order) or float("inf")
+        if order.get("engaged_until", 0):
+            return max(order["engaged_until"] - 2, self.completion_polls.get(key, 0))
         return self.completion_polls.get(key, key + 5)
 
     def next_report_at(self):
@@ -4321,7 +4503,7 @@ class Sweeper:
 
     def report_return_shortcut(self, frame, order):
         """Locate a current return candidate without moving focus or opening reports."""
-        portrait, eta = order.get("shortcut_portrait"), order.get("eta_at")
+        portrait, eta = order.get("shortcut_portrait"), self.sweep_completion_eta(order)
         before, key = order.get("report_badge_before"), order.get("attempted_at")
         now = self.now()
         if (portrait is None or eta is None or type(before) is not int or key is None
@@ -4340,7 +4522,7 @@ class Sweeper:
         row = self.report_return_shortcut(frame, order)
         if row is None:
             return None
-        focused = self.early_return_focus if self.now() < order["eta_at"] else self.focused_return_orders
+        focused = self.early_return_focus if self.now() < self.sweep_completion_eta(order) else self.focused_return_orders
         focused.add(order["attempted_at"])
         try:
             with self.watch_screen("check current sweep return", 6):
@@ -4354,7 +4536,7 @@ class Sweeper:
         key = order.get("attempted_at")
         if key is None:
             return False
-        eta = order.get("eta_at", key + order.get("march_seconds", 0))
+        eta = self.sweep_completion_eta(order) or key + order.get("march_seconds", 0)
         return bool(read_completion and order.get("binding") == self.binding
                     and order.get("report_checked_at") is None and self.last_frame_at >= key
                     and self.now() <= eta + REPORT_RETURN_WINDOW + MAX_MAINTENANCE_VISIT
@@ -4946,18 +5128,14 @@ class Sweeper:
             self.report("maintenance survey needs an observer and no unresolved mutation")
             return 1
         driver = self.maintenance_driver
-        with self.watch_screen(f"observe {kind}", 32 if kind == "heal" else 16):
+        with self.watch_screen(f"observe {kind}", 32 if kind in ("heal", "map") else 16):
             if kind == "map":
-                frame = self.shot()
-                if not driver.resume_from_conscript_exit(frame):
-                    self.report("map recovery stopped; Conscript exit could not be verified")
-                    return 1
-                frame = self.last_im
+                frame = self.to_map()
                 if (self.is_current_frame(frame) and self.search_scene(frame) == "map"
                         and self.r.world_map_menu_visible(frame) and not self.r.army_order_footer_visible(frame)):
                     self.report("world map verified; no maintenance or sweep submitted")
                     return 0
-                self.report("map recovery stopped; no verified world map or exact Conscript exit")
+                self.report("map recovery stopped; world map could not be verified")
                 return 1
             if kind == "heal":
                 observation = driver.survey_heal()
@@ -5161,12 +5339,11 @@ class Sweeper:
                 self.report("existing sweeps belong to a different settlement or have an unresolved dispatch")
                 return 1
             if not pending_maintenance and any(order.get("session_id") != session_id for order in orders):
-                with self.watch_screen("verify settlement before a new session", 15):
-                    resumed = any(receipt.get("session_id") == session_id and receipt.get("home") == list(home)
-                                  and receipt["binding"] == self.binding for receipt in self.journal["receipts"])
-                    frame = self.shot() if resumed else None
-                    at_own_settlement = resumed and self.r.centered_settlement_owner(frame, owner)
-                    if at_own_settlement:
+                resumed = any(receipt.get("session_id") == session_id and receipt.get("home") == list(home)
+                              and receipt["binding"] == self.binding for receipt in self.journal["receipts"])
+                frame = self.shot() if resumed else None
+                if resumed and self.r.centered_settlement_owner(frame, owner):
+                    with self.watch_screen("verify settlement before a new session", 15):
                         scene = self.search_scene(frame)
                         kind, point = self.r.map_selection(frame) if scene == "map" else (None, None)
                         radius = self.plan.get("local_search_radius", 0)
@@ -5176,9 +5353,12 @@ class Sweeper:
                         if self.open_local_search(upper, home=home, owner=owner, known_land=nearby_land) is None:
                             self.report(self.local_search_issue)
                             return 1
-                    elif not self.go_anchor("home", owner=owner, expected_home=home):
-                        self.report("could not verify the settlement for a fresh sweep session")
-                        return 1
+                else:
+                    frame = self.to_map()
+                    with self.watch_screen("verify settlement before a new session", 15):
+                        if frame is None or not self.go_anchor("home", owner=owner, expected_home=home, frame=frame):
+                            self.report("could not verify the settlement for a fresh sweep session")
+                            return 1
             self.local_home = self.home_coordinates = home
             return self.run_continuous()
         if pending_maintenance:
@@ -5398,7 +5578,7 @@ def main(argv=None):
                        help="Read the Apothecary Select All quote and roster without submitting a treatment")
     modes.add_argument("--survey-levy", action="store_true", help="Observe Gold Levy without claiming it")
     modes.add_argument("--return-to-map", action="store_true",
-                       help="Leave an exact unsubmitted Conscript draft and stop once the world map is verified")
+                       help="Use verified navigation and stop after reaching the world map")
     modes.add_argument("--recover-expired-dispatch", action="store_true",
                        help="Observe the pending army in town after a full round trip, preserving its unknown outcome")
     modes.add_argument("--survey-recall", metavar="COMMANDER",
