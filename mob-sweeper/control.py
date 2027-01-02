@@ -41,11 +41,13 @@ def atomic_json(path, data):
 
 
 @contextlib.contextmanager
-def runner_lock(path):
+def runner_lock(path, *, existing=False):
     # Keep the lock file in place. The OS releases the byte lock when the process dies.
-    with open(path, "a+b") as lock:
+    with open(path, "r+b" if existing else "a+b") as lock:
         lock.seek(0, os.SEEK_END)
         if not lock.tell():
+            if existing:
+                raise ValueError("The existing runner.lock has not been initialized")
             lock.write(b"\0")
             lock.flush()
         lock.seek(0)
@@ -58,7 +60,9 @@ def runner_lock(path):
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise RuntimeError("A sweeper already owns this folder's runner lock") from error
-        yield
+        if existing and not os.path.samestat(os.fstat(lock.fileno()), os.stat(path, follow_symlinks=False)):
+            raise ValueError("The existing runner.lock changed while it was being acquired")
+        yield lock
 
 
 def fields(value, allowed, label):

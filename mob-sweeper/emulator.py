@@ -98,6 +98,7 @@ class Device:
     def __init__(self, cfg, log=print):
         self.package, self.display, self.capture_id = None, 0, None
         self.w = self.h = 0
+        self.input_generation = 0
         port = cfg.get("adb_server_port")
         if port is not None and (type(port) is not int or not 1 <= port <= 65535):
             raise ValueError("adb_server_port must be an integer from 1 to 65535")
@@ -261,6 +262,7 @@ class Device:
         self.checked_input(f"input {d}swipe {int(a[0]*self.w)} {int(a[1]*self.h)} {int(b[0]*self.w)} {int(b[1]*self.h)} {ms}")
 
     def checked_input(self, command):
+        self.input_generation += 1
         result = self.run("-s", self.serial, "shell", command)
         if result.returncode or result.stderr.strip():
             error = result.stderr.decode(errors="replace").strip()

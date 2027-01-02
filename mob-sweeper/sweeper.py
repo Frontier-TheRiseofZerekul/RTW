@@ -3496,6 +3496,110 @@ def check(dev, r, ocr_width=None):
           "Connected, but the game map was not recognised. Open the game on the world map and run this again.")
 
 
+def capture_map_evidence(reader, frame, scene):
+    if scene == "search":
+        panel = reader.panel(frame)
+        if panel[0] is None or panel[1] is None:
+            raise ValueError("The Mobs search level or origin was not readable")
+        return scene, panel
+    if scene != "map":
+        raise ValueError("The capture checkpoint requires the open world map or Mobs search")
+    toolbar = sorted({text for text, _, _ in reader.read(
+        frame, 850, 790, 1300, 819, scene=reader.scene_ocr is not None
+    ) if text in {"Commander", "Items", "Mathom", "Warband"}})
+    if len(toolbar) < 2:
+        raise ValueError("The world map toolbar could not be verified")
+    selection = reader.map_selection(frame)
+    if selection[0] == "unresolved":
+        raise ValueError("The selected world map object could not be verified")
+    return scene, toolbar, selection
+
+
+def window_capture_checkpoint(cfg, arguments, verify_runner):
+    from capture_transport import check_capture_endpoint, live_screenshot_routes
+    from window_capture import WindowViewport, qualify_window_capture
+    import subprocess
+
+    helper = P(".tmp/window-capture/window_capture.exe")
+    path = P(".tmp/window-capture-checkpoint.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    result = {"run_id": str(time.time_ns()), "state": "running", "phase": "before_navigation",
+              "runtime_capture": cfg.get("capture_mode", "png"), "background": "unverified"}
+    atomic_json(path, result)
+    code = 1
+    try:
+        verify_runner()
+        pin = WindowViewport.from_args(arguments)
+        if not os.path.isfile(helper):
+            raise ValueError("Build the native helper with native/build_window_capture.ps1 first")
+        check_capture_endpoint(cfg.get("adb_serial"), cfg.get("adb_server_port"))
+        if cfg.get("capture_mode") != "raw":
+            raise ValueError("The window capture checkpoint requires the existing raw capture configuration")
+        adb_path = cfg.get("adb_path", "")
+        if not os.path.isabs(adb_path) or not os.path.isfile(adb_path) or not cfg.get("package"):
+            raise ValueError("The raw configuration must pin an existing ADB executable and the RTW package")
+        dev = Device(cfg)
+        if (dev.serial != cfg["adb_serial"] or dev.package != cfg["package"]
+                or dev.server != ["-P", str(cfg["adb_server_port"])] or not os.path.samefile(dev.adb, adb_path)
+                or (cfg.get("display_id") is not None and dev.display != cfg["display_id"])):
+            raise ValueError("The connected device does not match the canonical raw configuration")
+        reader = Reader(inference_threads=cfg["ocr_threads"] or None, shared_order_ocr=cfg["shared_order_ocr"])
+        raw_route, decode_raw = live_screenshot_routes(dev)["raw"]
+        size = dev.h, dev.w
+        result["native_resolution"] = [dev.w, dev.h]
+        result["pinned_hwnd"] = hex(pin.hwnd)
+        result["pinned_pid"] = pin.pid
+        result["pinned_process_name"] = os.path.basename(pin.process_image)
+        result["pinned_window_size"] = [pin.window_width, pin.window_height]
+        result["pinned_viewport"] = [pin.x, pin.y, pin.width, pin.height]
+
+        def raw_snapshot():
+            image = decode_raw(raw_route(5))
+            if image is None or image.shape[:2] != size:
+                raise ValueError("The raw reference did not match the pinned Android geometry")
+            return image
+
+        def observe(image):
+            reader.invalidate()
+            frame = recognition_frame(image, cfg.get("ocr_width"))
+            return capture_map_evidence(reader, frame, reader.screen(frame))
+
+        result.update(qualify_window_capture(dev, pin, helper, observe, Sweeper.sample_summary,
+                                             raw_capture=raw_snapshot, verify_runner=verify_runner))
+        result["state"] = "completed"
+        code = 0
+    except KeyboardInterrupt:
+        result["state"] = "interrupted"
+        code = 130
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, SystemExit) as error:
+        result["state"] = "blocked"
+        result["reason"] = str(error)
+        if "minimized" in str(error):
+            result["minimized"] = True
+    atomic_json(path, result)
+    print(json.dumps(result, indent=2))
+    return code
+
+
+def run_canonical_window_checkpoint(root, arguments):
+    from window_capture import canonical_runner_files, runner_config_signature
+
+    lock_path, config_path = canonical_runner_files(root, HERE)
+    with runner_lock(lock_path, existing=True) as lock:
+        signature = runner_config_signature(config_path)
+        settings = config_path.read_bytes()
+
+        def verify_runner():
+            if not os.path.samestat(os.fstat(lock.fileno()), os.stat(lock_path, follow_symlinks=False)):
+                raise ValueError("The canonical runner.lock changed during the checkpoint")
+            if runner_config_signature(config_path) != signature or config_path.read_bytes() != settings:
+                raise ValueError("The canonical raw config.json changed during the checkpoint")
+
+        cfg = {**CONFIG, **validate_config(json.loads(settings.decode("utf-8-sig")))}
+        verify_runner()
+        return window_capture_checkpoint(cfg, arguments, verify_runner)
+
+
 def show_status(watch=False):
     previous = None
     while True:
@@ -3542,6 +3646,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the local RTW mob sweeper.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Read the current Android screen without tapping")
+    modes.add_argument("--window-capture-checkpoint", nargs=9,
+                       metavar=("HWND", "PID", "IMAGE", "WINDOW_W", "WINDOW_H", "X", "Y", "W", "H"),
+                       help="Compare a pinned Windows window to the open raw world map or Mobs search without input")
+    parser.add_argument("--window-runner-root", help="Absolute canonical RTW1 mob-sweeper directory for the window checkpoint")
     modes.add_argument("--dry-run", action="store_true", help="Validate the local plan without connecting to Android")
     modes.add_argument("--once", action="store_true", help="Attempt at most one sweep and verify its battle report")
     modes.add_argument("--status", action="store_true", help="Read local status without connecting to the emulator")
@@ -3552,10 +3660,13 @@ def main(argv=None):
     parser.add_argument("--live-maintenance", action="store_true",
                         help="Enable the experimental Apothecary and Barracks adapters in continuous mode")
     args = parser.parse_args(argv)
-    if args.allow_commands and (args.once or args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance or args.inspect_battle):
+    if bool(args.window_runner_root) != bool(args.window_capture_checkpoint):
+        parser.error("--window-capture-checkpoint and --window-runner-root must be supplied together")
+    read_only = (args.check or args.dry_run or args.status or args.watch_status or args.inspect_maintenance
+                 or args.inspect_battle or args.window_capture_checkpoint)
+    if args.allow_commands and (args.once or read_only):
         parser.error("--allow-commands requires continuous mode")
-    if args.live_maintenance and (args.once or args.check or args.dry_run or args.status or args.watch_status
-                                  or args.inspect_maintenance or args.inspect_battle):
+    if args.live_maintenance and (args.once or read_only):
         parser.error("--live-maintenance requires continuous mode")
     try:
         if args.status or args.watch_status:
@@ -3565,6 +3676,8 @@ def main(argv=None):
             print(json.dumps({**plan, "paused": plan.get("paused", False),
                               "sweep": plan.get("sweep", [])}, indent=2))
             return 0
+        if args.window_capture_checkpoint:
+            return run_canonical_window_checkpoint(args.window_runner_root, args.window_capture_checkpoint)
         cfg = load_config()
         if args.inspect_battle:
             dev = Device(cfg)
