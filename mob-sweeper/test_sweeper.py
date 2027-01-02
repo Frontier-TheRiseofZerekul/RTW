@@ -260,7 +260,7 @@ class SweepTests(unittest.TestCase):
     def test_candidate_budget_wraps_once_and_skips_occupied_target(self):
         start = (40, (1059, 1217), 3, 3)
         coordinates = {1: (110, 220), 2: (120, 240), 3: (130, 260)}
-        self.bot.journal["marches"] = [{"commander": "Other", "coordinates": list(coordinates[1])}]
+        self.bot.journal["marches"] = [{"commander": "Other", "coordinates": list(coordinates[1]), "eta_at": self.now + 60}]
         stage = {"search": start}
         self.reader.card = lambda frame: (40, coordinates[frame[2]], "Marshal")
         self.reader.panel = lambda frame: frame
@@ -280,6 +280,76 @@ class SweepTests(unittest.TestCase):
         self.assertEqual([row[1] for row in results], [coordinates[3], coordinates[2]])
         self.assertEqual(searches, [3, 1])
         self.assertEqual(self.device.taps, [s.MOB] * 3)
+
+    def test_search_handoff_waits_for_focus_in_the_exact_result_scope(self):
+        scope = (40, (1059, 1217), 2, 4)
+        other_scope = (40, (1059, 1217), 3, 4)
+        self.reader.panel = lambda frame: frame[0]
+        self.reader.search_focus_ready = lambda frame: frame[1]
+        self.reader.card = lambda frame: frame[2]
+        self.bot.shot = lambda: (scope, False, None)
+        frames = iter([[(other_scope, True, None), (scope, True, None)],
+                       [(scope, False, (35, (2, 3), "Wrong")), (scope, False, MOB)]])
+
+        def ready(predicate, limit):
+            return next((frame for frame in next(frames) if predicate(frame)), None)
+
+        self.bot.wait_for = ready
+        self.assertEqual(self.bot.open_search_candidate(scope), MOB)
+        self.assertEqual(self.device.taps, [s.MOB])
+
+    def test_missing_card_refocuses_same_index_once_before_advancing(self):
+        observed = (40, (1059, 1217), 1, 1)
+        attempted, restored = [], []
+
+        def open_candidate(current):
+            attempted.append(current)
+            return MOB if len(attempted) == 2 else None
+
+        def restore(current):
+            restored.append(current)
+            return current
+
+        self.bot.open_search_candidate = open_candidate
+        self.bot.restore_search_index = restore
+        self.assertEqual(list(self.bot.search_candidates("home", observed, set())), [MOB])
+        self.assertEqual(attempted, [observed, observed])
+        self.assertEqual(restored, [observed])
+
+    def test_card_reopen_reads_changed_origin_and_skips_previous_mob_without_pan(self):
+        first = (40, (1059, 1217), 1, 3)
+        new_origin = (1065, 1200)
+        new_scope = (40, new_origin, None, None)
+        second = (40, (121, 340), "Fallen")
+        requested = []
+        self.reader.panel = lambda frame: frame
+        self.reader.screen = lambda frame: "search"
+        self.bot.shot = lambda: new_scope
+
+        def restore(scope):
+            requested.append(scope)
+            return scope if scope[1] == new_origin else None
+
+        self.bot.restore_search_index = restore
+        self.bot.search_once = lambda before: (40, new_origin, 1, 2)
+        self.bot.open_search_candidate = lambda scope: second if scope == (40, new_origin, 2, 2) else MOB
+        self.assertEqual(list(self.bot.search_candidates("current", first, set())), [MOB, second])
+        self.assertEqual(requested, [(40, first[1], 2, 3), (40, new_origin, 2, 2)])
+        self.assertEqual(self.bot.map_pans, 0)
+
+    def test_current_search_candidate_is_yielded_before_moving_to_a_higher_prior_anchor(self):
+        self.bot.top_seen = 45
+        checked = []
+
+        def probe(anchor, highest):
+            checked.append(anchor)
+            self.bot.search_result = (40, (1059, 1217), 1, 3)
+            return 40, 3
+
+        self.bot.probe = probe
+        self.bot.search_candidates = lambda anchor, first, visited: iter([MOB])
+        self.assertEqual(next(self.bot.find(45)), MOB)
+        self.assertEqual(checked, ["current"])
 
     def test_repeated_coordinates_end_scope_instead_of_looping(self):
         origin = (1059, 1217)
@@ -626,6 +696,26 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(restarted.session()["totals"]["rewards"]["gems"]["known_total"], 72)
         restarted.cycle()
         self.assertEqual(restarted.state, "session stamina cap")
+        self.assertEqual(self.device.taps, [s.SEND])
+
+    def test_session_cap_keeps_verified_march_open_until_the_report_is_due(self):
+        plan = {**PLAN, "session_id": "caps", "caps": {"max_stamina": 20},
+                "selection": {"include": ["Isildur"], "max_concurrent": 2}}
+        s.write_json("plan.json", plan)
+        self.bot.reload()
+        self.bot.start_session()
+        self.assertEqual(self.commit(), "pending")
+        self.reader.observed_sweeping_marches = lambda frame: [
+            {"commander": "Isildur", "coordinates": [120, 340], "remaining_seconds": 82}]
+        self.bot.reconcile_dispatch(self.journal()["pending"])
+        self.bot.nap_until_work = lambda seconds: None
+        self.bot.cycle()
+        self.assertFalse(self.bot.finished_once)
+        self.assertTrue(self.bot.state.startswith("session stamina cap; next report check"))
+        self.now += 82
+        self.assertTrue(self.bot.check_reports(self.bot.journal["marches"][0]))
+        self.bot.cycle()
+        self.assertEqual(self.bot.state, "session stamina cap")
         self.assertEqual(self.device.taps, [s.SEND])
 
     def test_proven_march_releases_other_slots_but_not_same_commander_or_target(self):

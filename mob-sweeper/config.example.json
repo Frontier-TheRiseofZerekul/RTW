@@ -1,6 +1,6 @@
 {
-  "search_from_stationed_armies": true,
-  "search_rings": 2,
+  "search_from_stationed_armies": false,
+  "search_rings": 0,
   "spots_to_compare": 3,
   "empty_spot_retry_minutes": 8,
   "report_check_minutes": 10,

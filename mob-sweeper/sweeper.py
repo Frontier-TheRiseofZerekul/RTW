@@ -30,8 +30,8 @@ from policy import (OBSERVATION_VERSION, VERIFIED_DIFFICULTIES, available_comman
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = lambda n: os.path.join(HERE, n)
 CONFIG = {
-    "search_from_stationed_armies": True,
-    "search_rings": 2,           # how far to look around the city: 0 to 3
+    "search_from_stationed_armies": False,
+    "search_rings": 0,           # opt in to directional fallback after native search
     "spots_to_compare": 3,       # spots to check for a better level before settling
     "empty_spot_retry_minutes": 8,
     "report_check_minutes": 10,
@@ -202,6 +202,21 @@ class Reader:
             elif 360 < y < 405 and re.fullmatch(r"\d{1,2}", t.strip()):
                 lv = int(t)
         return lv, start, i, n
+
+    @staticmethod
+    def search_focus_ready(im):
+        """Recognize the centered gold search marker before opening the world-map tile."""
+        h, w = im.shape[:2]
+        area = im[round(fy(286) * h):round(fy(386) * h), round(fx(981) * w):round(fx(1063) * w)]
+        if not area.size:
+            return False
+        sample = cv2.resize(area, (82, 100), interpolation=cv2.INTER_AREA)
+        mask = cv2.inRange(cv2.cvtColor(sample, cv2.COLOR_BGR2HSV), (12, 90, 244), (38, 255, 255))
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(mask)
+        markers = [(x, y) for (_, _, width, height, size), (x, y) in zip(boxes[1:], centers[1:])
+                   if 14 <= width <= 49 and 18 <= height <= 56 and 90 <= size <= 950
+                   and 24 <= x <= 58 and 22 <= y <= 64]
+        return len(markers) == 1
 
     def card(self, im):
         """Mob card: (level, coordinates, name), or None if it is not a mob."""
@@ -821,6 +836,7 @@ class Sweeper:
         self.cache_key = None
         self.search_result = None
         self.search_cursors = {}
+        self.map_pans = 0
         self.watch_phase = None
         self.last_watchdog = None
         self.journal = read_object(P("dispatch.json"), {"pending": None, "receipts": []})
@@ -1006,7 +1022,7 @@ class Sweeper:
                 "outfit_results": self.st["outfit"].get(str(self.plan.get("plan_id")), {}),
                 "armies_last_scan": self.st["armies"], "reserves_last_scan": self.st["reserves"],
                 "scanned": self.st.get("scanned"), "emulator": getattr(self.d, "serial", None),
-                "timings": {"captures": self.capture_count,
+                "timings": {"captures": self.capture_count, "manual_map_pans": self.map_pans,
                             "quick_report_dwell": self.sample_summary(self.report_dwell_ms),
                             "army_order_dwell": self.sample_summary(self.army_dwell_ms),
                             "submitted_order_sample_count": len(self.order_captures),
@@ -1174,7 +1190,7 @@ class Sweeper:
 
     # -- finding mobs
     def anchors(self):
-        a = ["home"]
+        a = ["current", "home"]
         if self.cfg["search_from_stationed_armies"]:
             a += ["army1", "army2", "army3"]
         for ring in range(1, int(self.cfg["search_rings"]) + 1):
@@ -1192,23 +1208,17 @@ class Sweeper:
 
             self.tap(ICONS[int(a[4]) - 1])
             return self.wait_for(has_army_card, limit=3) is not None
-        for _ in range(2):
-            if self.r.castle_icon(im):
-                self.tap(CASTLE)
-                home_ready = self.wait_for(lambda frame: self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420)),
-                                           limit=3)
-                if home_ready is None:
-                    return False
-                break
-            self.swipe(pt(700, 500), pt(1000, 350))
-            im = self.wait_for(self.r.castle_icon, limit=2.5)
-            if im is None:
-                return False
-        else:
+        if not self.r.castle_icon(im):
+            return False
+        self.tap(CASTLE)
+        home_ready = self.wait_for(lambda frame: self.r.find_text(frame, r"^Enter$", (850, 340, 1300, 420)),
+                                   limit=3)
+        if home_ready is None:
             return False
         if a != "home":
             x, y = {"east": (-325, -130), "west": (325, 130), "north": (-325, 130), "south": (325, -130)}[a[:-1]]
             for _ in range(2 * int(a[-1])):
+                self.map_pans += 1
                 self.swipe(pt(800 - x, 430 - y), pt(800 + x, 430 + y))
                 self.wait(1.2)
         return True
@@ -1252,10 +1262,23 @@ class Sweeper:
         """Search around one spot from the highest level down. Returns (level, number of mobs) or None.
         Leaves the search panel open on the first result."""
         retry = self.cfg["empty_spot_retry_minutes"] * 60
-        if not self.go_anchor(a):
-            return None
-        lv = self.open_search(top)
         self.search_result = None
+        if a == "current":
+            frame = self.last_im if self.frame_current else self.shot()
+            scene = self.r.screen(frame)
+            if scene == "search":
+                lv, origin, index, count = self.r.panel(frame)
+                if origin is not None and index and count and lv is not None and self.low <= lv <= top:
+                    self.search_result = (lv, origin, index, count)
+                    return lv, count
+            elif scene == "map" or self.leave_known_screen(frame) is not None:
+                lv = self.open_search(top)
+            else:
+                return None
+        else:
+            if not self.go_anchor(a):
+                return None
+            lv = self.open_search(top)
         for _ in range(15):
             while lv is not None and (lv > top or self.now() - self.empty.get((a, lv), -1e9) < retry):
                 new = self.step_down(lv)
@@ -1301,6 +1324,48 @@ class Sweeper:
 
         return self.wait_for(resolved, limit=3)
 
+    def restore_search_index(self, scope):
+        level, origin, index, budget = scope
+        view = self.last_im if self.frame_current else self.shot()
+        screen = self.r.screen(view)
+        if screen != "search":
+            if screen != "map" or self.open_search(level) != level:
+                return None
+            view = self.last_im
+        panel = self.r.panel(view)
+        if panel[:2] != (level, origin):
+            return None
+        if panel[3] not in (None, budget):
+            return None
+        if panel[2] is None:
+            view = self.search_once(panel)
+            if view is None:
+                return None
+            panel = self.r.panel(view)
+        if panel[3] != budget or not panel[2]:
+            return None
+        for _ in range((index - panel[2]) % budget):
+            view = self.search_once(panel, same_count=True)
+            if view is None or (panel := self.r.panel(view))[3] != budget:
+                return None
+        return panel if panel == scope else None
+
+    def open_search_candidate(self, scope):
+        level, _, _, _ = scope
+        marker_ready = getattr(self.r, "search_focus_ready", None)
+
+        def focused(frame):
+            return self.r.panel(frame) == scope and (marker_ready is None or marker_ready(frame))
+
+        if marker_ready is not None:
+            frame = self.last_im if self.frame_current else self.shot()
+            if not focused(frame) and self.wait_for(focused, limit=3) is None:
+                return None
+        self.tap(MOB)
+        frame = self.wait_for(lambda image: (card := self.r.card(image)) is not None and card[0] == level,
+                              limit=3)
+        return self.r.card(frame) if frame is not None else None
+
     def search_candidates(self, anchor, first, visited):
         level, origin, start, budget = first
         if not start or not budget or start > budget:
@@ -1309,62 +1374,52 @@ class Sweeper:
         cursor, prior_count, stamp = self.search_cursors.get(key, (start, budget, 0))
         if prior_count != budget or self.now() - stamp > 120:
             cursor = start
-        observed = first
-        for _ in range((cursor - start) % budget):
-            frame = self.search_once(observed, same_count=True)
-            if frame is None or (observed := self.r.panel(frame))[3] != budget:
+        observed = first if cursor == start else self.restore_search_index((level, origin, cursor, budget))
+        if observed is None:
+            return
+        seen_results, seen_coordinates = set(), set()
+        for _ in range(min(40, budget * 3)):
+            level, origin, index, count = observed
+            scope = (level, origin, count)
+            if not index or not count or observed in seen_results or self.scheduled_work_due():
                 return
-        seen_indexes, seen_coordinates = set(), set()
-        for _ in range(budget):
-            _, _, index, count = observed
-            if count != budget or index in seen_indexes:
-                return
-            seen_indexes.add(index)
-            self.tap(MOB)
-            frame = self.wait_for(lambda image: self.r.card(image) is not None, limit=3)
-            candidate = self.r.card(frame) if frame is not None else None
-            if candidate is not None and candidate[0] == level:
+            seen_results.add(observed)
+            with self.watch_screen("search result focus", 15):
+                candidate = self.open_search_candidate(observed)
+                if candidate is None and self.restore_search_index(observed) == observed:
+                    candidate = self.open_search_candidate(observed)
+            if candidate is not None:
                 coordinates = candidate[1]
-                if coordinates in seen_coordinates:
+                if (scope, coordinates) in seen_coordinates:
                     return
-                seen_coordinates.add(coordinates)
+                seen_coordinates.add((scope, coordinates))
                 fresh = coordinates not in visited
                 visited.add(coordinates)
                 if (fresh and not occupied(self.journal["marches"], coordinates=coordinates)
                         and self.now() > self.used.get(coordinates, 0)):
                     self.anchor = anchor
-                    self.search_cursors[key] = (index % budget + 1, budget, self.now())
+                    self.search_cursors[(anchor, level, origin)] = (index % count + 1, count, self.now())
                     yield candidate
-            if len(seen_indexes) >= budget:
+            if self.scheduled_work_due():
                 return
-            # An opened mob card closes Search in this client. Reopen the same scope when possible.
-            view = self.shot()
-            if self.r.screen(view) != "search":
-                if self.open_search(level) != level:
-                    return
-                view = self.last_im
-            panel = self.r.panel(view)
-            if panel[:2] != (level, origin):
-                if self.probe(anchor, level) != (level, budget):
-                    return
-                panel = self.search_result
-                if panel is None or panel[1] != origin:
-                    return
-            elif panel[3] not in (None, budget):
+            same_scope_left = sum((l, point, total) == scope for l, point, _, total in seen_results) < count
+            if not same_scope_left:
                 return
-            if panel[2] is None:
-                view = self.search_once(panel)
-                if view is None:
-                    return
-                panel = self.r.panel(view)
-            if panel[3] != budget or not panel[2]:
+            with self.watch_screen("next search result", 18):
+                observed = self.restore_search_index((level, origin, index % count + 1, count))
+                if observed is None:
+                    # Opening a card can shift the client's starting point. Read the new scope in
+                    # place. Its first result may be the card already read; visited deduplicates it.
+                    frame = self.last_im if self.frame_current else self.shot()
+                    if self.r.screen(frame) != "search":
+                        return
+                    panel = self.r.panel(frame)
+                    if panel[:2] == (level, origin) or panel[0] != level or panel[1] is None:
+                        return
+                    frame = self.search_once(panel) if not panel[2] else frame
+                    observed = self.r.panel(frame) if frame is not None else None
+            if observed is None:
                 return
-            next_index = index % budget + 1
-            for _ in range((next_index - panel[2]) % budget):
-                view = self.search_once(panel, same_count=True)
-                if view is None or (panel := self.r.panel(view))[3] != budget:
-                    return
-            observed = panel
 
     def step_down(self, lv):
         """Press minus once. Returns the new level, or None at the bottom."""
@@ -1388,10 +1443,12 @@ class Sweeper:
         retry = self.cfg["empty_spot_retry_minutes"] * 60
         top, tried = allowed_max, set()
         spots = [a for a in self.anchors() if self.now() - self.empty.get((a, "all"), -1e9) > retry]
-        spots.sort(key=lambda a: a != self.anchor)
+        spots.sort(key=lambda a: (a != "current", a != self.anchor))
         best, looked = None, 0
         queue = list(spots)
         while queue or best:
+            if self.scheduled_work_due():
+                return
             if best and (not queue or looked >= max(1, int(self.cfg["spots_to_compare"]))):
                 a, lv = best[2], best[0]
                 with self.watch_screen("mob search", 27):
@@ -1408,7 +1465,7 @@ class Sweeper:
                     self.log(f"{a}: {got[1]} mob(s) at level {got[0]}")
                     if best is None or (got[0], got[1]) > best[:2]:
                         best = (got[0], got[1], a)
-                    if not (got[0] >= self.top_seen and best[2] == a):
+                    if a != "current" and not (got[0] >= self.top_seen and best[2] == a):
                         continue                 # compare with another spot first
                     best = None
                 else:
@@ -1560,29 +1617,41 @@ class Sweeper:
         if occupied(self.journal["marches"], coordinates=mob[1]):
             return "skip"
         frame = self.last_im if self.frame_current else self.shot()
-        if self.r.card(frame) != mob:
-            return "error"
+        actual_card = self.r.card(frame)
+        if actual_card != mob:
+            self.log(f"Sweep skipped: verified mob card changed or became unreadable (expected {mob[0]} at {mob[1]})")
+            return "unreadable"
         started = self.monotonic()
         first_capture = self.capture_count
         first_ocr = getattr(self.r, "ocr_calls", 0)
         self.tap(SWEEP)
         im = self.wait_for_screen("armies")
         if im is None:
-            return "error"
+            self.log("Sweep skipped: Choose Army did not become readable after opening the verified mob")
+            return "unreadable"
         best, blocked, unsuited, far, out_of_range = None, 0, 0, 0, 0
+        included, _ = selection_lists(self.plan)
+        auto = self.plan.get("selection", {}).get("auto_fill", False)
+        checked = set()
         x, y = mob[1]
-        for page in range(4):
+        for page in range(5):
             rows = [r for r in self.r.armies(im) if r["y"] < 640]
             def recent_travel(row):
                 seconds, seen = self.travel_observations.get((normalized(row["name"]), x, y), (float("inf"), 0))
                 return seconds if self.now() - seen < 300 else float("inf")
 
             for row in sorted(rows, key=recent_travel):
+                name = normalized(row["name"])
+                if name in checked:
+                    continue
+                checked.add(name)
                 rule, why = self.check_row(row, mob)
                 if rule is None:
+                    if name in included:
+                        self.cmd.setdefault(row["name"], {"sweeps": 0})["waiting_for"] = why
                     continue
                 if why:
-                    unsuited += why not in ("low stamina", "could not read stamina or power")
+                    unsuited += why in ("mob level", "mob type")
                     continue
                 selected = self.select_order(im, row["name"], row["y"])
                 if selected is None:
@@ -1619,10 +1688,12 @@ class Sweeper:
                     rank = (score if score is not None else 0, -secs)
                     if best is None or rank > best[3]:
                         best = (row["name"], secs, rule["commander"], rank)
-            if best or len(rows) < 3:
+            if best or (included and included <= checked and not auto):
                 break
             names = {r["name"] for r in rows}
-            moved = self.scroll_armies(names)
+            moved = self.scroll_armies(names, up=True) if page == 0 else None
+            if moved is None and len(rows) >= 3:
+                moved = self.scroll_armies(names)
             if moved is None:
                 break
             im = moved
@@ -1643,8 +1714,9 @@ class Sweeper:
         im = self.select_order(im, name, row["y"])
         return self.commit_dispatch(im, mob, who, secs) if im is not None else "error"
 
-    def scroll_armies(self, previous_names):
-        self.swipe(pt(243, 640), pt(243, 200))
+    def scroll_armies(self, previous_names, *, up=False):
+        high, low = pt(243, 200), pt(243, 640)
+        self.swipe(high, low) if up else self.swipe(low, high)
         return self.wait_for(lambda frame: self.is_army_screen(frame) and
                              bool({row["name"] for row in self.r.armies(frame) if row["y"] < 640}
                                   - previous_names), limit=3)
@@ -2189,6 +2261,11 @@ class Sweeper:
         self.next_maintenance_check = min((due(task) for task in tasks), default=None)
         return False
 
+    def scheduled_work_due(self):
+        now = self.now()
+        return ((now >= self.next_report_check and any(march["eta_at"] <= now for march in self.journal["marches"]))
+                or (self.next_maintenance_check is not None and now >= self.next_maintenance_check))
+
     def nap_until_work(self, seconds):
         if self.next_maintenance_check is not None:
             seconds = min(seconds, max(0, self.next_maintenance_check - self.now()))
@@ -2236,12 +2313,13 @@ class Sweeper:
             with self.watch_screen("maintenance", 22):
                 if self.handle_maintenance():
                     return
-        if must_wait:
+        if must_wait or (limit and marches):
             if not self.once and len(marches) == self.concurrency() and self.review_deferred_losses():
                 return
             wait_seconds = max(0, min(10, max(oldest["eta_at"], self.next_report_check) - self.now()))
-            self.report(f"waiting for confirmed marches; next report check in {wait_seconds:.0f}s")
-            if self.once and self.now() > oldest["eta_at"] + 120:
+            state = limit or "waiting for confirmed marches"
+            self.report(f"{state}; next report check in {wait_seconds:.0f}s")
+            if (self.once or limit) and self.now() > oldest["eta_at"] + 120:
                 self.finished_once, self.exit_code = True, 1
             else:
                 self.nap_until_work(max(1, wait_seconds))
@@ -2274,11 +2352,8 @@ class Sweeper:
             return
         self.report("looking for a mob")
         for mob in self.candidates(rules):
-            if marches and self.now() >= max(oldest["eta_at"], self.next_report_check):
-                self.report("battle report due; yielding target search")
-                return
-            if self.next_maintenance_check is not None and self.now() >= self.next_maintenance_check:
-                self.report("maintenance due; yielding target search")
+            if self.scheduled_work_due():
+                self.report("scheduled work due; yielding target search")
                 return
             with self.watch_screen("army selection", 18):
                 outcome = self.try_send(mob)
@@ -2300,6 +2375,9 @@ class Sweeper:
             self.mark_idle(True)
             self.report()
         self.save_search()
+        if self.scheduled_work_due():
+            self.report("scheduled work due; yielding target search")
+            return
         if not self.once and self.review_deferred_losses():
             self.report("deferred battle losses verified")
             return

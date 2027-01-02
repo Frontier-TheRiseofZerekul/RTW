@@ -11,7 +11,9 @@
 - Deduplicates return speedup receipts by application ID even when the visible timer changes.
 - Army-list scrolling waits for a changed, readable row instead of a fixed delay. An unreadable order has a short retry window. The live report includes capture and OCR counts per submitted order and completed sweeps per session minute.
 - Compared live raw, PNG and gzip-compressed raw captures on the same map. Raw had the lowest median capture-to-decision time.
-- Passed 97 local tests and headless plan validation.
+- Uses current-location search first and disables directional swipes by default. Opens the selected mob after its centered marker is visible, retries the same verified index once, and reads a new scope in place if opening a card changes the starting point. Due reports and maintenance can interrupt between search results.
+- Keeps confirmed marches eligible for report reconciliation after a session cap stops new orders.
+- Passed 102 local tests and headless plan validation.
 
 # Training drafts and labelled report inspection
 
